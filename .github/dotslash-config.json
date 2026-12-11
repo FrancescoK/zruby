@@ -1,0 +1,20 @@
+{
+  "outputs": {
+    "zruby": {
+      "platforms": {
+        "macos-aarch64": {
+          "regex": "^zruby-aarch64-macos\\.tar\\.gz$",
+          "path": "zruby-aarch64-macos/bin/zruby"
+        }
+      }
+    },
+    "zruby-mmtk": {
+      "platforms": {
+        "macos-aarch64": {
+          "regex": "^zruby-mmtk-aarch64-macos\\.tar\\.gz$",
+          "path": "zruby-mmtk-aarch64-macos/bin/zruby"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- gated below to successful Test runs from pushes to main; fork PRs never publish.
+    workflows: [Test]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: false
+
+env:
+  # workflow_run's github.sha is main's tip, not the commit Test passed.
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  version:
+    name: version
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # One job stamps the time so every matrix build agrees on it.
+      - name: Calculate version
+        id: version
+        run: echo "version=$(date -u +%Y-%m-%d-%H%M)+${SHA::7}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read # checkout.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - gc: zig
+            name: zruby-aarch64-macos
+          - gc: mmtk
+            name: zruby-mmtk-aarch64-macos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.18.0-dev.1452+1261d08ff
+      # Prism's templates render through Ruby at build time.
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.4"
+      # -Dgc=mmtk runs cargo, which the macOS runner image ships.
+      - name: Build
+        env:
+          GC: ${{ matrix.gc }}
+          NAME: ${{ matrix.name }}
+        run: zig build -Doptimize=ReleaseSafe "-Dgc=$GC" --prefix "$RUNNER_TEMP/$NAME"
+      # Requiring rbconfig proves the binary finds lib/ relative to itself.
+      - name: Smoke test
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          "$RUNNER_TEMP/$NAME/bin/zruby" --version
+          "$RUNNER_TEMP/$NAME/bin/zruby" -e 'require "rbconfig"; puts RbConfig::CONFIG["arch"]'
+      - name: Package
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir dist
+          tar -C "$RUNNER_TEMP" -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: publish
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: zruby-*
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --target "$SHA" \
+            --title "v$VERSION" \
+            --generate-notes
+
+  dotslash:
+    name: dotslash
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # upload release assets.
+    steps:
+      # Reads its config through the API at github.sha, so no checkout.
+      - uses: facebook/dotslash-publish-release@9c9ec027515c34db9282a09a25a9cab5880b2c52 # v2
+        with:
+          config: .github/dotslash-config.json
+          tag: v${{ needs.version.outputs.version }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
