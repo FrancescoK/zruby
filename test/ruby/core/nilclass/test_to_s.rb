@@ -1,6 +1,7 @@
 require_relative "../../helper"
 
-# nil, true and false each return one shared frozen string; inspect stays a fresh one.
+# nil, true and false each return one shared frozen string. true and false alias
+# inspect to to_s; nil.inspect stays a fresh one.
 class TestSpecialConstToS < ZRuby::TestCase
   def test_values
     assert_equal "", nil.to_s
@@ -20,10 +21,14 @@ class TestSpecialConstToS < ZRuby::TestCase
     assert_raise(TypeError) { nil.to_s.singleton_class }
   end
 
-  def test_inspect_is_fresh
-    [nil, true, false].each do |v|
-      refute_predicate v.inspect, :frozen?
-      refute_same v.inspect, v.inspect
+  def test_nil_inspect_is_fresh
+    refute_predicate nil.inspect, :frozen?
+    refute_same nil.inspect, nil.inspect
+  end
+
+  def test_true_and_false_inspect_is_to_s
+    [true, false].each do |v|
+      assert_same v.to_s, v.inspect
     end
   end
 

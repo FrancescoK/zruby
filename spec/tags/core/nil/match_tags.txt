@@ -1,2 +1,0 @@
-fails:NilClass#=~ returns nil matching any object
-fails:NilClass#=~ should not warn
