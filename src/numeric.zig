@@ -358,8 +358,9 @@ pub const RNumeric = struct {
 
     fn intString(rt: *Runtime, recv: Value, base: u8) Error!Value {
         if (recv.isFixnum()) {
-            var buf: [66]u8 = undefined;
             const n = recv.toInt();
+            if (base == 10) if (runtime.StringLut.int(rt, n)) |s| return s;
+            var buf: [66]u8 = undefined;
             var len: usize = 0;
             if (n < 0) {
                 buf[0] = '-';

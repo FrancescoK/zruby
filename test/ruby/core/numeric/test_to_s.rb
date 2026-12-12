@@ -8,6 +8,18 @@ class TestNumericToS < ZRuby::TestCase
     assert_equal "ff", 255.to_s(16)
   end
 
+  # 0 through 19 come from a table built at boot, so each is one shared string.
+  def test_small_fixnum_to_s_is_shared
+    20.times { |i| assert_same i.to_s, i.to_s }
+    assert_equal "19", 19.to_s
+    assert_same(-"7", 7.to_s)
+    assert_raise(TypeError) { 7.to_s.singleton_class }
+    refute_same 20.to_s, 20.to_s
+    refute_same(-1.to_s, -1.to_s)
+    assert_equal "f", 15.to_s(16)
+    assert_equal "11", 3.to_s(2)
+  end
+
   def test_bignum_to_s_is_frozen
     assert_predicate (2**70).to_s, :frozen?
     assert_predicate (-(2**70)).to_s(36), :frozen?
