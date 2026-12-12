@@ -7,6 +7,7 @@ const object = @import("object.zig");
 const RArray = @import("array.zig").RArray;
 const encoding = @import("encoding.zig");
 const regexp = @import("regexp.zig");
+const fstring = @import("fstring.zig");
 const ObjectHeader = object.ObjectHeader;
 const Gc = @import("gc.zig").Gc;
 const Heap = @import("heap.zig").Heap;
@@ -1338,18 +1339,15 @@ pub const RString = extern struct {
         return strCopy(rt, recv);
     }
 
-    /// `String#-@`: a frozen version, the string itself when it already is one. CRuby
-    /// also deduplicates it through the fstring table, which ZRuby doesn't have.
+    /// `String#-@`: the interned copy for a plain String. A subclass instance or one
+    /// with ivars is only frozen, copied first when it isn't already.
     fn strUminus(rt: *Runtime, recv: Value) Error!Value {
-        if (recv.isFrozen() and recv.classOf() == rt.cString) {
-            object.markFstring(recv);
-            return recv;
-        }
+        if (fstring.isBare(rt, recv)) return fstring.intern(rt, recv);
+        if (recv.isFrozen()) return recv;
         const scope = rt.newScope();
         defer scope.release();
         const copy = scope.holdRef(try strCopy(rt, recv));
         try object.freeze(rt, copy.get());
-        object.markFstring(copy.get());
         return copy.get();
     }
 

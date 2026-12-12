@@ -49,6 +49,7 @@ const RThread = @import("thread.zig").RThread;
 const RFiber = @import("fiber.zig").RFiber;
 const IdTable = @import("id_table.zig").IdTable;
 const WeakList = @import("weak_list.zig").WeakList;
+const FstringTable = @import("fstring.zig").FstringTable;
 
 pub const Layout = enum(u8) {
     string,
@@ -80,6 +81,7 @@ pub const Layout = enum(u8) {
     fiber,
     bignum,
     weak_list,
+    fstring_table,
     float,
     struct_,
     ivar_type,
@@ -1461,7 +1463,7 @@ const hash_from_address: u8 = 1 << 0;
 const has_hash_field: u8 = 1 << 1;
 /// Set once a Ractor finds the object deep-frozen, and never cleared.
 const shareable_flag: u8 = 1 << 2;
-/// Set on strings returned by `String#-@` / `String#dedup`; cannot have a singleton class.
+/// Set on strings in the fstring table; cannot have a singleton class.
 const fstring_flag: u8 = 1 << 3;
 
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
@@ -1637,6 +1639,7 @@ fn baseSizeOf(v: Value) usize {
         .ractor => @sizeOf(RRactor),
         .port => @sizeOf(RPort),
         .weak_list => WeakList.cellSize(v.cast(WeakList).cap),
+        .fstring_table => FstringTable.cellSize(v.cast(FstringTable).cap),
         .iseq => RISeq.cellSize(
             v.cast(RISeq).insn_len,
             v.cast(RISeq).catch_len,
@@ -1763,7 +1766,7 @@ pub fn forEachReference(
         // Keys are `SymbolId`s; only the values are references.
         .id_table => v.cast(IdTable).forEachRef(ctx, visit),
         // Only through `forEachWeakReference`.
-        .weak_list => {},
+        .weak_list, .fstring_table => {},
         .array => {
             // The elements live in, and are scanned by, the buffer.
             const a = v.cast(RArray);
@@ -1942,13 +1945,14 @@ pub fn forEachWeakReference(
 ) void {
     switch (v.header().bits.layout) {
         .weak_list => v.cast(WeakList).forEachWeakRef(ctx, visit),
+        .fstring_table => v.cast(FstringTable).forEachWeakRef(ctx, visit),
         else => {},
     }
 }
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),

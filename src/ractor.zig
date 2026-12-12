@@ -896,7 +896,7 @@ fn kind(v: Value) Kind {
         .block => .proc,
         .io, .data, .thread, .fiber, .bound_method => .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
-        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
+        .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
         .string, .array, .hash, .set, .object, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
     };
 }
