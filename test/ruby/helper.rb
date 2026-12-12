@@ -11,63 +11,71 @@
 #   end
 #
 # A passing file prints nothing. A failing one reports each failure on stderr and
-# exits 1. `-n NAME` or `-n /PATTERN/` runs only the matching tests.
+# exits 1. `-n NAME` or `-n /PATTERN/` runs only the matching tests, and fails when
+# none match.
 
 module ZRuby
   # Not a StandardError, so a test's own `rescue => e` doesn't swallow a failure.
   class AssertionFailed < Exception; end
 
+  # A default failure message is a block, so a passing assertion never builds it:
+  # `inspect` on a large or broken object only runs when there is something to say.
   module Assertions
     def flunk(msg = "Failed") = raise(AssertionFailed, msg)
 
     def assert(test, msg = nil)
-      flunk(msg || "Expected #{test.inspect} to be truthy") unless test
+      flunk(msg || (block_given? ? yield : "Expected #{test.inspect} to be truthy")) unless test
       true
     end
 
     def refute(test, msg = nil)
-      flunk(msg || "Expected #{test.inspect} to be falsy") if test
+      flunk(msg || (block_given? ? yield : "Expected #{test.inspect} to be falsy")) if test
       true
     end
 
     def assert_equal(exp, act, msg = nil)
-      assert exp == act, msg || "Expected #{exp.inspect}, got #{act.inspect}"
+      assert(exp == act, msg) { "Expected #{exp.inspect}, got #{act.inspect}" }
     end
 
     def refute_equal(exp, act, msg = nil)
-      refute exp == act, msg || "Expected #{act.inspect} not to equal #{exp.inspect}"
+      refute(exp == act, msg) { "Expected #{act.inspect} not to equal #{exp.inspect}" }
     end
 
     def assert_same(exp, act, msg = nil)
-      assert exp.equal?(act), msg || "Expected #{act.inspect} to be the same object as #{exp.inspect}"
+      assert(exp.equal?(act), msg) { "Expected #{act.inspect} to be the same object as #{exp.inspect}" }
     end
 
     def refute_same(exp, act, msg = nil)
-      refute exp.equal?(act), msg || "Expected #{act.inspect} not to be the same object as #{exp.inspect}"
+      refute(exp.equal?(act), msg) { "Expected #{act.inspect} not to be the same object as #{exp.inspect}" }
     end
 
-    def assert_nil(obj, msg = nil) = assert_same(nil, obj, msg || "Expected #{obj.inspect} to be nil")
-    def refute_nil(obj, msg = nil) = refute_same(nil, obj, msg || "Expected #{obj.inspect} not to be nil")
+    def assert_nil(obj, msg = nil)
+      assert(nil.equal?(obj), msg) { "Expected #{obj.inspect} to be nil" }
+    end
+
+    def refute_nil(obj, msg = nil)
+      refute(nil.equal?(obj), msg) { "Expected #{obj.inspect} not to be nil" }
+    end
 
     def assert_predicate(obj, pred, msg = nil)
-      assert obj.__send__(pred), msg || "Expected #{obj.inspect} to be #{pred}"
+      assert(obj.__send__(pred), msg) { "Expected #{obj.inspect} to be #{pred}" }
     end
 
     def refute_predicate(obj, pred, msg = nil)
-      refute obj.__send__(pred), msg || "Expected #{obj.inspect} not to be #{pred}"
+      refute(obj.__send__(pred), msg) { "Expected #{obj.inspect} not to be #{pred}" }
     end
 
     def assert_kind_of(klass, obj, msg = nil)
-      assert obj.kind_of?(klass), msg || "Expected #{obj.inspect} to be a kind of #{klass}, not #{obj.class}"
+      assert(obj.kind_of?(klass), msg) { "Expected #{obj.inspect} to be a kind of #{klass}, not #{obj.class}" }
     end
 
     def assert_instance_of(klass, obj, msg = nil)
-      assert obj.instance_of?(klass), msg || "Expected #{obj.inspect} to be an instance of #{klass}, not #{obj.class}"
+      assert(obj.instance_of?(klass), msg) { "Expected #{obj.inspect} to be an instance of #{klass}, not #{obj.class}" }
     end
 
     def assert_match(pattern, str, msg = nil)
       pattern = Regexp.new(Regexp.escape(pattern)) if pattern.is_a?(String)
-      assert pattern.match?(str), msg || "Expected #{pattern.inspect} to match #{str.inspect}"
+      assert(pattern.match?(str), msg) { "Expected #{pattern.inspect} to match #{str.inspect}" }
     end
 
     # Returns the exception, so its message can be checked too.
@@ -88,9 +96,9 @@ module ZRuby
     # none reaches stderr.
     def assert_warning(*patterns)
       warnings = Warnings.capture { yield }
-      assert warnings.size == patterns.size &&
-          patterns.zip(warnings).all? { |pat, w| pat.is_a?(Regexp) ? pat.match?(w) : pat == w },
-        "Expected warnings #{patterns.inspect}, got #{warnings.inspect}"
+      matched = warnings.size == patterns.size &&
+        patterns.zip(warnings).all? { |pat, w| pat.is_a?(Regexp) ? pat.match?(w) : pat == w }
+      assert(matched) { "Expected warnings #{patterns.inspect}, got #{warnings.inspect}" }
     end
   end
 
@@ -142,15 +150,25 @@ module ZRuby
     def self.run(argv)
       filter = parse(argv)
       failures = []
+      ran = 0
       TestCase.cases.each do |klass|
         klass.tests.each do |test|
           name = "#{klass}##{test}"
           next if filter && !filter.match?(test.to_s) && !filter.match?(name)
+          ran += 1
           error = run_one(klass, test)
           failures << Failure.new(name, error) if error
         end
       end
       failures.each_with_index { |f, i| report(i + 1, f) }
+      # A typo in `-n` shouldn't pass. `zig build rtest` hands every file the same
+      # `-n` and asks for `--count=FILE`, then checks the total across files.
+      if (count_file = argv.find { |a| a.start_with?("--count=") })
+        File.write(count_file.delete_prefix("--count="), ran.to_s)
+      elsif filter && ran.zero?
+        $stderr.puts "No tests match -n #{argv[argv.index("-n") + 1]}"
+        return false
+      end
       failures.empty?
     end
 

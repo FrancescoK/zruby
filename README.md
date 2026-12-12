@@ -120,7 +120,8 @@ $ zig build rtest -Doptimize=ReleaseSafe
 ```
 
 Each file is its own build step, so files run in parallel, and a passing file isn't rerun until it or ZRuby changes.
-A passing run prints nothing. `-Drtest-filter='substring of path'` picks files, and `zig build rtest -- -n test_name` (or `-n /pattern/`) picks tests.
+A passing run prints nothing. `-Drtest-filter='substring of path'` picks files, and `-Drtest-name=test_name` (or `-Drtest-name=/pattern/`) picks tests.
+To run one file directly, use `zig-out/bin/zruby run test/ruby/core/numeric/test_to_s.rb -n test_name`.
 
 CRuby's bootstrap tests run against ZRuby too, from the `test/cruby` submodule:
 

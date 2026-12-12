@@ -351,12 +351,29 @@ fn isPrismGenerated(name: []const u8) bool {
 }
 
 /// One cached run step per test/ruby/**/test_*.rb, all hung off `step`.
-fn addRubyTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step, filter: ?[]const u8) void {
+fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name: ?[]const u8) void {
     const io = b.graph.io;
     const root = "test/ruby";
     var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
     defer dir.close(io);
     b.dependOnDirectoryContents(b.path(root));
+
+    // Under `-n`, each file writes how many tests it ran, and `check` below fails
+    // the suite when none did: a single file matching nothing is normal there.
+    const zruby = b.graph.path(.install_bin, "zruby");
+    const check = if (name) |n| blk: {
+        const check = std.Build.Step.Run.create(b, "rtest: some test matches -n");
+        check.addFileArg(zruby);
+        check.step.dependOn(b.getInstallStep());
+        const script =
+            \\name = ARGV.shift
+            \\abort "No tests match -n #{name}" if ARGV.sum { |f| File.read(f).to_i }.zero?
+        ;
+        check.addArgs(&.{ "run", "-e", script, n });
+        check.expectExitCode(0);
+        step.dependOn(&check.step);
+        break :blk check;
+    } else null;
 
     var walker = dir.walk(b.allocator) catch @panic("OOM");
     defer walker.deinit(io);
@@ -368,13 +385,19 @@ fn addRubyTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.St
         if (!std.mem.startsWith(u8, entry.basename, "test_") or !std.mem.endsWith(u8, entry.basename, ".rb")) continue;
         if (filter) |f| if (std.mem.indexOf(u8, path, f) == null) continue;
 
-        const run = b.addRunArtifact(exe);
-        run.setName(path);
+        // The installed zruby, not the cache copy: it finds its library relative to
+        // its own path. As a file argument, the binary is hashed into the cache key.
+        // Edits to the installed library don't invalidate a cached pass.
+        const run = std.Build.Step.Run.create(b, path);
+        run.addFileArg(zruby);
+        run.step.dependOn(b.getInstallStep());
         run.addArg("run");
         run.addFileArg(b.path(path));
-        run.addPassthruArgs();
+        if (name) |n| run.addArgs(&.{ "-n", n });
+        if (check) |c| c.addFileArg(run.addPrefixedOutputFileArg("--count=", "count"));
         run.addFileInput(b.path(root ++ "/helper.rb"));
         // Checking the exit code makes the step cacheable rather than always rerun.
+        // `addPassthruArgs` would undo that, which is why `-n` is an option.
         run.expectExitCode(0);
         step.dependOn(&run.step);
     }
@@ -930,11 +953,11 @@ pub fn build(b: *std.Build) void {
 
     // zruby's own Ruby-level tests, test/ruby/**/test_*.rb on test/ruby/helper.rb.
     // Each file is its own step, so the build runner runs them in parallel and
-    // caches a pass until zruby or the file changes. Pass runner flags after `--`,
-    // e.g. `zig build rtest -- -n /frozen/`.
+    // caches a pass until zruby or the file changes.
     const rtest_filter = b.option([]const u8, "rtest-filter", "Only run test/ruby files whose path contains this substring");
+    const rtest_name = b.option([]const u8, "rtest-name", "Only run tests with this name, or matching /pattern/");
     const rtest_step = b.step("rtest", "Run zruby's Ruby-level tests in test/ruby");
-    addRubyTests(b, exe, rtest_step, rtest_filter);
+    addRubyTests(b, rtest_step, rtest_filter, rtest_name);
 
     // Creates a step for unit testing. This only builds the test executable
     // but does not run it.
