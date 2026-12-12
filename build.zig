@@ -350,6 +350,36 @@ fn isPrismGenerated(name: []const u8) bool {
     return false;
 }
 
+/// One cached run step per test/ruby/**/test_*.rb, all hung off `step`.
+fn addRubyTests(b: *std.Build, exe: *std.Build.Step.Compile, step: *std.Build.Step, filter: ?[]const u8) void {
+    const io = b.graph.io;
+    const root = "test/ruby";
+    var dir = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    b.dependOnDirectoryContents(b.path(root));
+
+    var walker = dir.walk(b.allocator) catch @panic("OOM");
+    defer walker.deinit(io);
+    while (walker.next(io) catch |err| std.debug.panic("walking {s}: {t}", .{ root, err })) |entry| {
+        const path = b.pathJoin(&.{ root, entry.path });
+        // A new file in a subdirectory has to reconfigure, like one at the top.
+        if (entry.kind == .directory) b.dependOnDirectoryContents(b.path(path));
+        if (entry.kind != .file) continue;
+        if (!std.mem.startsWith(u8, entry.basename, "test_") or !std.mem.endsWith(u8, entry.basename, ".rb")) continue;
+        if (filter) |f| if (std.mem.indexOf(u8, path, f) == null) continue;
+
+        const run = b.addRunArtifact(exe);
+        run.setName(path);
+        run.addArg("run");
+        run.addFileArg(b.path(path));
+        run.addPassthruArgs();
+        run.addFileInput(b.path(root ++ "/helper.rb"));
+        // Checking the exit code makes the step cacheable rather than always rerun.
+        run.expectExitCode(0);
+        step.dependOn(&run.step);
+    }
+}
+
 pub fn addPrismSource(b: *std.Build, mod: *std.Build.Module, prism_path: []const u8) void {
     const io = b.graph.io;
     var iter_dir = std.Io.Dir.cwd().openDir(
@@ -897,6 +927,14 @@ pub fn build(b: *std.Build) void {
     spec_ci_cmd.step.dependOn(b.getInstallStep());
     const spec_ci_step = b.step("spec-ci", "Run tagged ruby/spec CI suite against zruby");
     spec_ci_step.dependOn(&spec_ci_cmd.step);
+
+    // zruby's own Ruby-level tests, test/ruby/**/test_*.rb on test/ruby/helper.rb.
+    // Each file is its own step, so the build runner runs them in parallel and
+    // caches a pass until zruby or the file changes. Pass runner flags after `--`,
+    // e.g. `zig build rtest -- -n /frozen/`.
+    const rtest_filter = b.option([]const u8, "rtest-filter", "Only run test/ruby files whose path contains this substring");
+    const rtest_step = b.step("rtest", "Run zruby's Ruby-level tests in test/ruby");
+    addRubyTests(b, exe, rtest_step, rtest_filter);
 
     // Creates a step for unit testing. This only builds the test executable
     // but does not run it.

@@ -113,6 +113,15 @@ To run a subset of unit tests, pass `-Dtest-filter`:
 $ zig build test -Doptimize=ReleaseSafe -Dtest-filter='substring of test name'
 ```
 
+ZRuby's own Ruby-level tests live in `test/ruby`, one `test_*.rb` file per area, written against the small runner in `test/ruby/helper.rb`:
+
+```
+$ zig build rtest -Doptimize=ReleaseSafe
+```
+
+Each file is its own build step, so files run in parallel, and a passing file isn't rerun until it or ZRuby changes.
+A passing run prints nothing. `-Drtest-filter='substring of path'` picks files, and `zig build rtest -- -n test_name` (or `-n /pattern/`) picks tests.
+
 CRuby's bootstrap tests run against ZRuby too, from the `test/cruby` submodule:
 
 ```

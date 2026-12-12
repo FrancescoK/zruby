@@ -52,6 +52,7 @@ jobs:
         run: cargo build --release --manifest-path mmtk-zruby/Cargo.toml
       - run: zig version
       - run: zig build test $FLAGS
+      - run: zig build rtest $FLAGS
       - if: env.BTEST == 'true'
         run: zig build btest $FLAGS
       - if: env.SPEC == 'true'

@@ -413,7 +413,7 @@ class Rational
   # @frozen
   #: () -> String
   def to_s
-    "#{@numerator}/#{@denominator}"
+    "#{@numerator}/#{@denominator}".freeze
   end
 
   # @frozen

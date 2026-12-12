@@ -366,13 +366,13 @@ pub const RNumeric = struct {
                 len = 1;
             }
             len += std.fmt.printInt(buf[len..], @abs(n), base, .lower, .{});
-            return rt.newString(buf[0..len]);
+            return rt.newFrozenString(buf[0..len]);
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(rt.mem);
         if (recv.cast(RBignum).isNegative()) try out.append(rt.mem, '-');
         try bignum.appendMagnitude(rt.mem, &out, recv, base, .lower);
-        return rt.newString(out.items);
+        return rt.newFrozenString(out.items);
     }
 
     fn intBitCount(rt: *Runtime, recv: Value) Error!Value {
@@ -620,7 +620,7 @@ pub const RNumeric = struct {
     fn floatToS(rt: *Runtime, recv: Value) Error!Value {
         // `newString` copies, so the stack buffer is fine to hand it.
         var buf: [66]u8 = undefined;
-        return rt.newString(formatFloat(&buf, recv.floatValue()));
+        return rt.newFrozenString(formatFloat(&buf, recv.floatValue()));
     }
 
     /// Ruby's Float#to_s, CRuby's `flo_to_s`: the shortest round-tripping digits, in

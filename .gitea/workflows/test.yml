@@ -60,6 +60,7 @@ jobs:
         run: cargo build --release --manifest-path mmtk-zruby/Cargo.toml
       - run: zig version
       - run: zig build test ${{ matrix.flags }}
+      - run: zig build rtest ${{ matrix.flags }}
       - if: matrix.btest
         run: zig build btest ${{ matrix.flags }}
       - if: matrix.spec
