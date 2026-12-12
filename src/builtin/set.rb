@@ -24,6 +24,7 @@ class Set
   # @frozen
   #: (*untyped) -> self
   def merge *enums
+    modify_check "cannot add to set during iteration"
     enums.each do |enum|
       if enum.is_a?(Set)
         enum.each { |o| add(o) }
@@ -45,12 +46,14 @@ class Set
   #: (Set) -> self
   def initialize_copy orig
     raise TypeError, "initialize_copy should take same class object" unless self.class.equal?(orig.class)
+    modify_check "cannot replace set during iteration"
     Primitive.rb_hash_initialize_copy(self, orig)
   end
 
   # @frozen
   #: (untyped) -> self
   def replace enum
+    modify_check "cannot replace set during iteration"
     if enum.is_a?(Set)
       Primitive.rb_hash_initialize_copy(self, enum)
     else
@@ -68,10 +71,23 @@ class Set
   #: () ?{ (untyped) -> void } -> self
   def each
     return to_enum(:each) { size } unless block_given?
-    to_a.each do |item|
-      yield item
+    Primitive.rb_set_iter_lev(self, 1)
+    begin
+      to_a.each do |item|
+        yield item
+      end
+    ensure
+      Primitive.rb_set_iter_lev(self, -1)
     end
     self
+  end
+
+  # @frozen
+  #: () -> self
+  def compare_by_identity
+    return self if compare_by_identity?
+    modify_check "compare_by_identity during iteration"
+    Primitive.rb_set_compare_by_identity(self)
   end
 
   # @frozen
@@ -364,6 +380,12 @@ class Set
   alias to_s inspect
 
   private
+
+  #: (String) -> void
+  def modify_check iterating_message
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    raise RuntimeError, iterating_message if Primitive.rb_set_iter_lev(self, 0) > 0
+  end
 
   #: (untyped) { (untyped) -> void } -> void
   def do_with_enum enum, &block

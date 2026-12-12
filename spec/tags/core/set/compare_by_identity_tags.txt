@@ -1,1 +1,0 @@
-fails:Set#compare_by_identity raises a FrozenError on frozen sets

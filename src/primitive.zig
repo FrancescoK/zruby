@@ -271,6 +271,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_hash_initialize_copy", hash.primHashInitializeCopy, .initOne(.hash)),
     Builtin.of("rb_hash_entry_bound", hash.primHashEntryBound, .initOne(.fixnum)),
     Builtin.of("rb_hash_rebuilds", hash.primHashRebuilds, .initOne(.fixnum)),
+    Builtin.of("rb_set_iter_lev", hash.primSetIterLev, .initOne(.fixnum)).leaf(),
+    Builtin.of("rb_set_compare_by_identity", hash.primSetCompareByIdentity, .top),
     Builtin.of("rb_hash_entry_next", hash.primHashEntryNext, .initMany(&.{ .fixnum, .nil })),
     Builtin.of("rb_hash_entry_key", hash.primHashEntryKey, .top),
     Builtin.of("rb_hash_entry_value", hash.primHashEntryValue, .top),
