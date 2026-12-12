@@ -1,4 +1,8 @@
 class NilClass
+  class << self
+    undef_method :new if method_defined?(:new)
+  end
+
   # @frozen
   #: () -> fix
   def to_i
@@ -9,6 +13,41 @@ class NilClass
   #: () -> Array
   def to_a
     []
+  end
+
+  # @frozen
+  #: () -> Float
+  def to_f
+    0.0
+  end
+
+  # @frozen
+  #: () -> Hash
+  def to_h
+    {}
+  end
+
+  # @frozen
+  #: () -> Rational
+  def to_r
+    Primitive.rb_rational_raw(0, 1)
+  end
+
+  # @frozen
+  #: (?untyped) -> Rational
+  def rationalize eps = nil
+    to_r
+  end
+
+  # @frozen
+  #: () -> Complex
+  def to_c
+    Primitive.rb_complex_raw(0, 0)
+  end
+
+  #: (untyped) -> nil
+  def =~ other
+    nil
   end
 
   # @frozen
@@ -39,24 +78,21 @@ class NilClass
     obj ? true : false
   end
 
-  #: (untyped) -> bool
-  def ^(obj)
-    obj ? true : false
-  end
+  alias ^ |
 end
 
 class TrueClass
+  class << self
+    undef_method :new if method_defined?(:new)
+  end
+
   # @frozen
   #: () -> String
   def to_s
     "true".freeze
   end
 
-  # @frozen
-  #: () -> String
-  def inspect
-    "true"
-  end
+  alias inspect to_s
 
   #: (untyped) -> bool
   def &(obj)
@@ -75,17 +111,17 @@ class TrueClass
 end
 
 class FalseClass
+  class << self
+    undef_method :new if method_defined?(:new)
+  end
+
   # @frozen
   #: () -> String
   def to_s
     "false".freeze
   end
 
-  # @frozen
-  #: () -> String
-  def inspect
-    "false"
-  end
+  alias inspect to_s
 
   #: (untyped) -> false
   def &(obj)
@@ -97,10 +133,7 @@ class FalseClass
     obj ? true : false
   end
 
-  #: (untyped) -> bool
-  def ^(obj)
-    obj ? true : false
-  end
+  alias ^ |
 end
 
 class Object

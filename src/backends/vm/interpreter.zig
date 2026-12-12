@@ -12682,7 +12682,7 @@ test "a class with no allocator refuses rather than inheriting one" {
     // `Integer.new` a plain object. `Module` is here too: its `new` builds a real
     // module cell, but minting a non-module cell that claims `Module` as its class
     // would make `isModule` disagree with a value's own header.
-    for ([_][]const u8{ "Integer.new", "NilClass.new", "Module.allocate" }) |src| {
+    for ([_][]const u8{ "Integer.new", "NilClass.allocate", "Module.allocate" }) |src| {
         const name = src[0..std.mem.indexOfScalar(u8, src, '.').?];
         var msg: [64]u8 = undefined;
         const ex = try vm.expectRaises(mem, vm.eTypeError(), src);
