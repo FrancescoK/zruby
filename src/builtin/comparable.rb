@@ -1,12 +1,17 @@
 # frozen_string_literal: true
 
 module Comparable
-  # FIXME: prevent infinite recursion
   # @frozen
   #: (untyped) -> bool
   def ==(other)
     return true if equal?(other)
-    c = self <=> other
+    # Object#<=> calls ==, so a <=> that reaches it would recurse forever
+    return false unless Primitive.rb_recursion_push(:==, self, other)
+    begin
+      c = self <=> other
+    ensure
+      Primitive.rb_recursion_pop(:==, self, other)
+    end
     return false if c.nil?
     c = Primitive.rb_builtin_is_fixnum(c) ? Primitive.rb_builtin_fixsign(c) : Primitive.rb_cmpint(c, self, other)
     c == 0
