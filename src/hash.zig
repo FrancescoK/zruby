@@ -256,6 +256,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
         ifnone: Value = Value.qnil,
         by_identity: bool = false,
         has_default_proc: bool = false,
+        /// `Set` only: how many `Set#each` walks are live. Atomic because a frozen set
+        /// is shareable, so two Ractors can walk it at once.
+        iter_lev: u32 = 0,
 
         const Self = @This();
 
@@ -897,7 +900,6 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             try rt.defineFrozenMethod(rt.cSet, "empty?", setEmpty);
             try rt.defineFrozenMethod(rt.cSet, "clear", setClear);
             try rt.defineFrozenMethod(rt.cSet, "to_a", setToA);
-            try rt.defineFrozenMethod(rt.cSet, "compare_by_identity", hashCompareById);
             try rt.defineFrozenMethod(rt.cSet, "compare_by_identity?", hashComparesById);
         }
 
@@ -945,8 +947,18 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             const scope = rt.newScope();
             defer scope.release();
             const s = scope.hold(Self, recv);
-            try s.ptr().put(rt, item, {});
+            const it = scope.holdRef(item);
+            try s.ptr().checkAddDuringIteration(rt, it.get());
+            try s.ptr().put(rt, it.get(), {});
             return s.get();
+        }
+
+        /// Adding a member the set already has is fine mid-walk; only a new one raises.
+        fn checkAddDuringIteration(self: *Self, rt: *Runtime, item: Value) Error!void {
+            comptime std.debug.assert(is_set);
+            if (@atomicLoad(u32, &self.iter_lev, .monotonic) == 0) return;
+            if (try self.includes(rt, item)) return;
+            return rt.raiseWith(rt.eRuntimeError, "can't add a new item into set during iteration");
         }
 
         /// `Set#add?`: the set, or `nil` when the element was already a member.
@@ -960,6 +972,9 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
 
             // Two dispatching calls, so `s` is re-derived for the second.
             if (try s.ptr().includes(rt, it.get())) return Value.qnil;
+            if (@atomicLoad(u32, &s.ptr().iter_lev, .monotonic) > 0) {
+                return rt.raiseWith(rt.eRuntimeError, "can't add a new item into set during iteration");
+            }
             try s.ptr().put(rt, it.get(), {});
             return s.get();
         }
@@ -1562,6 +1577,21 @@ pub fn primHashEntryBound(rt: *Runtime, hash_arg: Value) Error!Value {
     return Value.fromInt(@intCast(h.cast(RHash).entryBound()));
 }
 
+/// Adds `delta` to the set's live-walk count and returns the new count; `0` reads it.
+/// A leaf, so it asserts rather than raises: `set.rb` only hands it `self`.
+pub fn primSetIterLev(_: *Runtime, set_arg: Value, delta: Value) Error!Value {
+    std.debug.assert(set_arg.isHeapObject() and set_arg.header().bits.layout == .set);
+    const d: u32 = @bitCast(@as(i32, @intCast(delta.toInt())));
+    const before = @atomicRmw(u32, &set_arg.cast(RSet).iter_lev, .Add, d, .monotonic);
+    return Value.fromInt(before +% d);
+}
+
+pub fn primSetCompareByIdentity(rt: *Runtime, set_arg: Value) Error!Value {
+    const s = try expectSet(rt, set_arg);
+    try s.cast(RSet).compareByIdentity(rt);
+    return s;
+}
+
 pub fn primHashRebuilds(rt: *Runtime, hash_arg: Value) Error!Value {
     const h = try expectHash(rt, hash_arg);
     return Value.fromInt(@intCast(h.cast(RHash).rebuilds()));
@@ -1625,6 +1655,13 @@ fn walkState(rt: *Runtime, v: Value) Error!usize {
 
 fn expectHash(rt: *Runtime, v: Value) Error!Value {
     if (!v.isHash()) return rt.raisef(rt.eTypeError, "expected a Hash, got {s}", .{rt.nameOfClassOf(v)});
+    return v;
+}
+
+fn expectSet(rt: *Runtime, v: Value) Error!Value {
+    if (!v.isHeapObject() or v.header().bits.layout != .set) {
+        return rt.raisef(rt.eTypeError, "expected a Set, got {s}", .{rt.nameOfClassOf(v)});
+    }
     return v;
 }
 
@@ -3496,6 +3533,47 @@ test "Set: each yields every member once, in insertion order" {
         \\out
     );
     try testing.expectEqualStrings("312", seen.cast(RString).slice());
+}
+
+test "Set: adding a new member, merging, or replacing during each raises" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const v = try vm.evalString(mem,
+        \\s = Set[:a, :b]
+        \\out = []
+        \\try = ->(&b) { begin; b.call; :ok; rescue RuntimeError => e; e.message; end }
+        \\s.each do
+        \\  out << try.call { s << 1 }
+        \\  out << try.call { s << :a }
+        \\  out << try.call { s.add?(1) }
+        \\  out << try.call { s.merge([]) }
+        \\  out << try.call { s.replace([1]) }
+        \\  out << try.call { s.compare_by_identity }
+        \\  out << try.call { s.delete(:zz) }
+        \\  s.each { out << try.call { s << 2 } ; break }
+        \\  break
+        \\end
+        \\begin; s.each { raise "x" }; rescue; end
+        \\s << 3
+        \\out << s.to_a
+        \\out.inspect
+    );
+    try testing.expectEqualStrings(
+        \\["can't add a new item into set during iteration", :ok, "can't add a new item into set during iteration", "cannot add to set during iteration", "cannot replace set during iteration", "compare_by_identity during iteration", :ok, "can't add a new item into set during iteration", [:a, :b, 3]]
+    , v.cast(RString).slice());
+}
+
+test "Set: compare_by_identity on a frozen set names the set" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const v = try vm.evalString(mem,
+        \\begin; Set[1].freeze.compare_by_identity; rescue FrozenError => e; e.message; end
+    );
+    try testing.expectEqualStrings("can't modify frozen Set: Set[1]", v.cast(RString).slice());
 }
 
 test "Set: inspect and to_s read Set[...]" {
