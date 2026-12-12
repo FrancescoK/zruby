@@ -168,6 +168,36 @@ pub const global_setters = std.StaticStringMap(GlobalSetter).initComptime(.{
     .{ "$-i", .inplace },               .{ "$VERBOSE", .verbose },
 });
 
+/// The strings `rt.string_lut` holds: `0.to_s` through `(len - 1).to_s`, interned. A
+/// literal like `nil.to_s`'s is already one interned string in its method's bytecode,
+/// but an Integer's has no literal to live in.
+pub const StringLut = struct {
+    pub const len = 20;
+
+    fn initialize(rt: *Runtime) !void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const lut = scope.holdRef(try rt.newArray(len));
+        // Published first, so a collection during the allocations below finds it.
+        rt.string_lut = lut.get();
+        for (0..len) |i| {
+            var buf: [8]u8 = undefined;
+            const bytes = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
+            const str = try @import("fstring.zig").internBytes(rt, bytes, encoding.Enc.utf_8);
+            // `str` is pushed before anything else allocates, and `lut` is re-read
+            // after the allocation that may have moved it.
+            try lut.get().cast(RArray).push(rt, str);
+        }
+        rt.string_lut = lut.get();
+    }
+
+    /// `n.to_s` in base 10, or null when `n` is not in the table.
+    pub fn int(rt: *Runtime, n: i64) ?Value {
+        if (n < 0 or n >= len) return null;
+        return rt.string_lut.cast(RArray).slice()[@intCast(n)];
+    }
+};
+
 pub const Runtime = struct {
     /// One entry of the constant table. Flat rather than a `SymbolId`-keyed map: the
     /// values are roots, so the walk wants a contiguous array, and there is no lookup
@@ -244,6 +274,8 @@ pub const Runtime = struct {
     /// `Value` field, so `forEachRoot` keeps them alive by reflection.
     encodings: Value = Value.absent,
     locale_charmap_str: Value = Value.absent,
+    // Lut for small integers#to_s
+    string_lut: Value = Value.absent,
 
     cException: Value = Value.absent,
     eStandardError: Value = Value.absent,
@@ -637,6 +669,7 @@ pub const Runtime = struct {
         try @import("errno.zig").initialize(self);
         try RNumeric.initialize(self);
         try RString.initialize(self);
+        try StringLut.initialize(self);
         try Sprintf.initialize(self);
         try RArray.initialize(self);
         try RRange.initialize(self);

@@ -1066,7 +1066,11 @@ test "Array#index finds by identity-then-==, or by block, and an argument wins" 
     defer vm.deinit(mem);
     vm.setRelaxed();
 
+    // `index(2) { true }` warns that the block goes unused; catch it rather than
+    // letting it reach stderr.
     const v = try vm.evalString(mem,
+        \\$w = []
+        \\def Warning.warn(msg, category: nil) = $w << msg
         \\def t
         \\  yield
         \\rescue => e
@@ -1081,6 +1085,7 @@ test "Array#index finds by identity-then-==, or by block, and an argument wins" 
     try testing.expectEqualStrings(
         \\[1, nil, 1, nil, 0, 0, 0, 1, nil, 2, 1, [ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]]
     , v.cast(RString).slice());
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "$w == [\"warning: given block not used\\n\"]"));
 }
 
 test "Array#clear empties the array in place, and a frozen one raises even when empty" {
@@ -1620,12 +1625,19 @@ test "Array.new fills a fresh Array" {
     defer vm.deinit(mem);
 
     // A size alone fills with nil; a second argument is the element; a block is
-    // asked for each index and supersedes the default.
+    // asked for each index and supersedes the default, with a warning we catch
+    // rather than let reach stderr.
+    _ = try vm.evalString(mem,
+        \\$w = []
+        \\def Warning.warn(msg, category: nil) = $w << msg
+    );
     try expectInts(&.{ 0, 3, 7, 7, 4 }, try vm.evalString(mem,
         \\ [Array.new.length, Array.new(3).length,
         \\  Array.new(3, 7)[0], Array.new(3, 7)[2],
         \\  Array.new(3, 7) { |i| i + 2 }[2]]
     ));
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "$w == [\"warning: block supersedes default value argument\\n\"]"));
 
     try testing.expectEqual(Value.qnil, try vm.evalString(mem, "Array.new(3)[1]"));
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "Array.new(2).is_a?(Array)"));

@@ -387,7 +387,7 @@ class Complex
   # @frozen
   #: () -> String
   def to_s
-    format_parts @real.to_s, @imaginary.abs.to_s
+    format_parts(@real.to_s, @imaginary.abs.to_s).freeze
   end
 
   # @frozen

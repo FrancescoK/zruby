@@ -20,7 +20,7 @@ class NilClass
   # @frozen
   #: () -> String
   def to_s
-    ""
+    "".freeze
   end
 
   # @frozen
@@ -49,7 +49,7 @@ class TrueClass
   # @frozen
   #: () -> String
   def to_s
-    "true"
+    "true".freeze
   end
 
   # @frozen
@@ -78,7 +78,7 @@ class FalseClass
   # @frozen
   #: () -> String
   def to_s
-    "false"
+    "false".freeze
   end
 
   # @frozen
