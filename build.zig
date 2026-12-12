@@ -358,6 +358,23 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
     defer dir.close(io);
     b.dependOnDirectoryContents(b.path(root));
 
+    // Under `-n`, each file writes how many tests it ran, and `check` below fails
+    // the suite when none did: a single file matching nothing is normal there.
+    const zruby = b.graph.path(.install_bin, "zruby");
+    const check = if (name) |n| blk: {
+        const check = std.Build.Step.Run.create(b, "rtest: some test matches -n");
+        check.addFileArg(zruby);
+        check.step.dependOn(b.getInstallStep());
+        const script =
+            \\name = ARGV.shift
+            \\abort "No tests match -n #{name}" if ARGV.sum { |f| File.read(f).to_i }.zero?
+        ;
+        check.addArgs(&.{ "run", "-e", script, n });
+        check.expectExitCode(0);
+        step.dependOn(&check.step);
+        break :blk check;
+    } else null;
+
     var walker = dir.walk(b.allocator) catch @panic("OOM");
     defer walker.deinit(io);
     while (walker.next(io) catch |err| std.debug.panic("walking {s}: {t}", .{ root, err })) |entry| {
@@ -372,14 +389,13 @@ fn addRubyTests(b: *std.Build, step: *std.Build.Step, filter: ?[]const u8, name:
         // its own path. As a file argument, the binary is hashed into the cache key.
         // Edits to the installed library don't invalidate a cached pass.
         const run = std.Build.Step.Run.create(b, path);
-        run.addFileArg(b.graph.path(.install_bin, "zruby"));
+        run.addFileArg(zruby);
         run.step.dependOn(b.getInstallStep());
         run.addArg("run");
         run.addFileArg(b.path(path));
         if (name) |n| run.addArgs(&.{ "-n", n });
+        if (check) |c| c.addFileArg(run.addPrefixedOutputFileArg("--count=", "count"));
         run.addFileInput(b.path(root ++ "/helper.rb"));
-        // Let a file that has no test matching `-n` pass; most don't under a filter.
-        run.setEnvironmentVariable("ZRUBY_RTEST_ALLOW_EMPTY", "1");
         // Checking the exit code makes the step cacheable rather than always rerun.
         // `addPassthruArgs` would undo that, which is why `-n` is an option.
         run.expectExitCode(0);

@@ -162,8 +162,10 @@ module ZRuby
       end
       failures.each_with_index { |f, i| report(i + 1, f) }
       # A typo in `-n` shouldn't pass. `zig build rtest` hands every file the same
-      # `-n`, so it sets ZRUBY_RTEST_ALLOW_EMPTY for the files with no such test.
-      if filter && ran.zero? && !ENV["ZRUBY_RTEST_ALLOW_EMPTY"]
+      # `-n` and asks for `--count=FILE`, then checks the total across files.
+      if (count_file = argv.find { |a| a.start_with?("--count=") })
+        File.write(count_file.delete_prefix("--count="), ran.to_s)
+      elsif filter && ran.zero?
         $stderr.puts "No tests match -n #{argv[argv.index("-n") + 1]}"
         return false
       end
