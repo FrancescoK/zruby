@@ -81,6 +81,7 @@ const lir = @import("lir.zig");
 const ir = @import("../../frontend/ir.zig");
 const encoding = @import("../../encoding.zig");
 const regexp = @import("../../regexp.zig");
+const fstring = @import("../../fstring.zig");
 const RRegexp = regexp.RRegexp;
 const Value = @import("../../value.zig").Value;
 const function_mod = @import("../../frontend/function.zig");
@@ -5888,8 +5889,8 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
 
     // A string literal becomes its `RString` only once there is a rooted buffer to put
     // it in, so a fresh string is never left unrooted across the following allocation.
-    // Frozen, and one cell per distinct literal: `ldrimm` hands out the pool's own
-    // object, so nothing may mutate it.
+    // Interned: `ldrimm` hands out the pool's own object, so nothing may mutate it, and
+    // the same literal in two sequences is one object.
     const consts_ref = scope.holdRef(if (encoded.consts.len == 0)
         Value.absent
     else
@@ -5897,7 +5898,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
     for (encoded.consts) |k| {
         const val = switch (k) {
             .imm => |v| v,
-            .str => |x| try rt.newFrozenStringIn(x.bytes, x.enc),
+            .str => |x| try fstring.internBytes(rt, x.bytes, x.enc),
             .big => |x| try RBignum.fromDigits(rt, x.digits, x.negative),
             .float => |d| try RFloat.init(rt, d),
             .encoding => |e| encoding.REncoding.of(rt, e),
@@ -12907,11 +12908,11 @@ test "the frozen_string_literal comment reaches the objects a program hands out"
     try expectStringEval(mem, "\"x\".frozen?.to_s", "true");
     try expectStringEval(mem, "# frozen_string_literal: false\n\"x\".frozen?.to_s", "false");
 
-    // Deduped by bytes within one sequence, so two frozen occurrences are one object.
-    // Across sequences they are not — the pool is per-ISeq, where CRuby's fstring table
-    // is global — which is the one place this diverges from Ruby.
+    // Interned, so two frozen occurrences are one object, in one sequence or two.
     try expectStringEval(mem, "# frozen_string_literal: true\n\"x\".equal?(\"x\").to_s", "true");
+    try expectStringEval(mem, "# frozen_string_literal: true\ndef m = \"x\"\nm.equal?(\"x\").to_s", "true");
     try expectStringEval(mem, "# frozen_string_literal: false\n\"x\".equal?(\"x\").to_s", "false");
+    try expectStringEval(mem, "# frozen_string_literal: false\n\"x\".freeze.equal?(\"x\".freeze).to_s", "true");
 
     // Adjacent literals follow the comment because they are joined into one literal;
     // an interpolation never does, because it always allocates.

@@ -1674,6 +1674,18 @@ pub const Compiler = struct {
             if (try cc.compileInlineEval(scope, node)) |value| return value;
         }
 
+        // `"lit".freeze` and `-"lit"` are the interned literal itself, whatever the
+        // file's `frozen_string_literal` says.
+        if (node.*.arguments == null and node.*.block == null and
+            (std.mem.eql(u8, method_name, "freeze") or std.mem.eql(u8, method_name, "-@")))
+        {
+            if (node.*.receiver) |recv| if (c.PM_NODE_TYPE(recv) == c.PM_STRING_NODE and
+                (node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) == 0)
+            {
+                return try cc.compileStaticString(scope, @ptrCast(@alignCast(recv)));
+            };
+        }
+
         // A call reaches a private method only when its receiver is `self`: either
         // implicit (no receiver written) or an explicit `self.foo`. Any other explicit
         // receiver makes a private target a NoMethodError at dispatch.

@@ -918,14 +918,17 @@ pub const RCRef = struct {
     }
 
     /// The scope `instance_eval` and `instance_exec` run code in: `obj`'s singleton
-    /// class, or for an immediate that can't have one, its class with nothing to be
-    /// defined there.
+    /// class, or for an immediate or interned String that can't have one, its class
+    /// with nothing to be defined there.
     pub fn forInstance(rt: *Runtime, obj: Value, enclosing: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const o = scope.holdRef(obj);
         const out = scope.holdRef(enclosing);
-        const special = !o.get().isHeapObject() and !o.get().isNil() and o.get() != Value.qtrue and o.get() != Value.qfalse;
+        const special = if (o.get().isHeapObject())
+            o.get().isString() and object.isFstring(o.get())
+        else
+            !o.get().isNil() and o.get() != Value.qtrue and o.get() != Value.qfalse;
         const target = if (special) rt.classOf(o.get()) else try rt.singletonClassOf(o.get());
         const cref = try RCRef.init(rt, target, out.get(), .public);
         cref.cast(RCRef).no_singleton = special;

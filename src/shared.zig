@@ -27,6 +27,10 @@ pub const Shared = struct {
     shapes: ShapeTree,
     // A `WeakList` of the classes used in the shape tree.
     bound_type_classes: Value = Value.absent,
+    /// The `FstringTable`, made on first intern.
+    fstrings: Value = Value.absent,
+    /// Held to add to `fstrings`. Readers take no lock.
+    fstring_lock: std.Io.Mutex = .init,
 
     profiler: ?*Profiler = null,
 
