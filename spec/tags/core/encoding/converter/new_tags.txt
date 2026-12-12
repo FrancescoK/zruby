@@ -1,4 +1,4 @@
-fails:Encoding::Converter.new calls #to_hash to convert the options argument to a Hash if not an Integer
+incompatible(utf8-only):Encoding::Converter.new calls #to_hash to convert the options argument to a Hash if not an Integer
 incompatible(utf8-only):Encoding::Converter.new accepts a String for the source encoding
 incompatible(utf8-only):Encoding::Converter.new accepts a String for the destination encoding
 incompatible(utf8-only):Encoding::Converter.new accepts an Encoding object for the source encoding

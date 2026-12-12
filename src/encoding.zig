@@ -310,12 +310,27 @@ pub const REncoding = struct {
     fn nameList(rt: *Runtime, _: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
-        const out = scope.holdRef(try rt.newArray(table.names.len));
+        const out = scope.holdRef(try rt.newArray(table.names.len + 4));
         for (table.names) |n| {
             const s = try rt.newString(n.name);
             try out.get().cast(RArray).push(rt, s);
         }
+        for (specials(rt)) |sp| {
+            const s = try rt.newString(sp[0]);
+            try out.get().cast(RArray).push(rt, s);
+        }
         return out.get();
+    }
+
+    /// The special names and the encodings they currently stand for; "internal" is null when unset.
+    fn specials(rt: *Runtime) [4]struct { []const u8, ?Index } {
+        const ext_idx = indexOf(rt.shared.defaultExternal()).?;
+        return .{
+            .{ "locale", fromName(rt.locale_charmap_str.cast(RString).slice()) orelse .utf_8 },
+            .{ "external", ext_idx },
+            .{ "filesystem", ext_idx },
+            .{ "internal", indexOf(rt.shared.defaultInternal()) },
+        };
     }
 
     /// `Encoding.aliases` — alias name => the name it resolves to.
@@ -328,21 +343,10 @@ pub const REncoding = struct {
             const v = try rt.newString(name(a.index));
             try h.get().cast(RHash).put(rt, k.get(), v);
         }
-        const locale_idx = fromName(rt.locale_charmap_str.cast(RString).slice()) orelse .utf_8;
-        const ext_name = name(indexOf(rt.shared.defaultExternal()).?);
-        const specials = [_]struct { []const u8, []const u8 }{
-            .{ "locale", name(locale_idx) },
-            .{ "external", ext_name },
-            .{ "filesystem", ext_name },
-        };
-        for (specials) |sp| {
+        for (specials(rt)) |sp| {
+            const idx = sp[1] orelse continue;
             const k = scope.holdRef(try rt.newString(sp[0]));
-            const v = try rt.newString(sp[1]);
-            try h.get().cast(RHash).put(rt, k.get(), v);
-        }
-        if (indexOf(rt.shared.defaultInternal())) |int_idx| {
-            const k = scope.holdRef(try rt.newString("internal"));
-            const v = try rt.newString(name(int_idx));
+            const v = try rt.newString(name(idx));
             try h.get().cast(RHash).put(rt, k.get(), v);
         }
         return h.get();
@@ -363,6 +367,11 @@ pub const REncoding = struct {
         for (table.aliases) |a| {
             if (a.index != idx) continue;
             const s = try rt.newString(a.name);
+            try out.get().cast(RArray).push(rt, s);
+        }
+        for (specials(rt)) |sp| {
+            if (sp[1] != idx) continue;
+            const s = try rt.newString(sp[0]);
             try out.get().cast(RArray).push(rt, s);
         }
         return out.get();
