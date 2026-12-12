@@ -88,6 +88,7 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
     const vm = rt.vm;
     const iseq = vm.callerIseq() orelse
         return rt.raiseWith(rt.eLoadError, "cannot infer basepath of caller file");
+    if (std.fs.path.isAbsolute(feature_arg.cast(RString).slice())) return feature_arg;
 
     // Absolutize the calling file so the join below starts with '/' (pathish),
     // letting `require`'s resolver canonicalize the `..` away. realpath succeeds
@@ -1069,6 +1070,29 @@ test "required and loaded files label their top level as <top (required)>" {
     try testing.expectEqualStrings(
         \\[[true, [["<top (required)>", "<top (required)>"], ["Kernel#require", "require"]], "block in <top (required)>"], [true, [["<top (required)>", "<top (required)>"], ["Kernel#load", "load"]], "block in <top (required)>"]]
     , out.cast(RString).slice());
+}
+
+test "require_relative uses an absolute path as given" {
+    const mem = testing.allocator;
+
+    var fx = try Fixture.init(mem);
+    defer fx.deinit(mem);
+    try fx.write("abs_dep.rb", "$abs_dep = :loaded\n");
+    try fx.write("abs_caller.rb", "require_relative File.expand_path(\"abs_dep\", $abs_dir)\n");
+
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    try vm.pushIncludePath(fx.dir);
+
+    const src = try fx.script(mem,
+        \\$abs_dir = File.expand_path("{[dir]s}")
+        \\require "abs_caller"
+        \\$abs_dep.inspect
+    );
+    defer mem.free(src);
+
+    const out = try vm.evalString(mem, src);
+    try testing.expectEqualStrings(":loaded", out.cast(RString).slice());
 }
 
 test "File.expand_path keeps the encoding of the path, or of dir for a relative one" {
