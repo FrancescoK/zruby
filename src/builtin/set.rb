@@ -85,8 +85,8 @@ class Set
   # @frozen
   #: () -> self
   def compare_by_identity
-    return self if compare_by_identity?
     modify_check "compare_by_identity during iteration"
+    return self if compare_by_identity?
     Primitive.rb_set_compare_by_identity(self)
   end
 
