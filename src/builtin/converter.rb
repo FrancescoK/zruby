@@ -21,7 +21,7 @@ class Encoding::Converter
   #: (String) -> String
   def convert source_string
     source_string = Primitive.coerce_to(source_string, :str)
-    dst = "".force_encoding(Encoding::BINARY)
+    dst = "".b
     ret = Primitive.rb_econv_primitive_convert(self, source_string.dup, dst, nil, nil, PARTIAL_INPUT)
     if ret == :invalid_byte_sequence || ret == :undefined_conversion || ret == :incomplete_input
       Primitive.rb_econv_raise(self)
@@ -33,7 +33,7 @@ class Encoding::Converter
   # @frozen
   #: () -> String
   def finish
-    dst = "".force_encoding(Encoding::BINARY)
+    dst = "".b
     ret = Primitive.rb_econv_primitive_convert(self, nil, dst, nil, nil, 0)
     if ret == :invalid_byte_sequence || ret == :undefined_conversion || ret == :incomplete_input
       Primitive.rb_econv_raise(self)

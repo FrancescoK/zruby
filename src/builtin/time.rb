@@ -1,9 +1,9 @@
 class Time
   include Comparable
 
-  STR_UTC = "UTC".freeze
-  STRFTIME_DAYS = %w[Sunday Monday Tuesday Wednesday Thursday Friday Saturday].map(&:freeze).freeze
-  STRFTIME_MONTHS = %w[January February March April May June July August September October November December].map(&:freeze).freeze
+  STR_UTC = "UTC"
+  STRFTIME_DAYS = %w[Sunday Monday Tuesday Wednesday Thursday Friday Saturday].freeze
+  STRFTIME_MONTHS = %w[January February March April May June July August September October November December].freeze
   COMPAT_COMMON_YEARS = [
     [2017, 2018, 2019, 2014, 2015, 2010, 2011].freeze,
     [2015, 2010, 2011, 2017, 2018, 2019, 2014].freeze,

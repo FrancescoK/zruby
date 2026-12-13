@@ -4491,7 +4491,10 @@ fn compileScopeInner(allocator: std.mem.Allocator, file: []const u8, code: []con
 }
 
 fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin, sealed: bool) !*Function {
-    const parser = try prism.Prism.init(allocator, code, null);
+    const pm_opts = try prism.Options.init();
+    defer pm_opts.deinit();
+    pm_opts.frozenStringLiteral(true);
+    const parser = try prism.Prism.init(allocator, code, pm_opts);
     defer parser.deinit();
     const root = parser.parse();
 
