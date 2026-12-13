@@ -389,6 +389,40 @@ module Enumerable
   end
 
   # @frozen
+  #: () ?{ (untyped, untyped) -> untyped } -> [untyped, untyped]
+  def minmax
+    lo = nil
+    hi = nil
+    seen = false
+    if block_given?
+      each do |item, argc|
+        Primitive.pack_args
+        if seen
+          lo = item if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(yield(item, lo), item, lo), item, lo) < 0
+          hi = item if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(yield(item, hi), item, hi), item, hi) > 0
+        else
+          lo = item
+          hi = item
+          seen = true
+        end
+      end
+    else
+      each do |item, argc|
+        Primitive.pack_args
+        if seen
+          lo = item if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(item <=> lo, item, lo), item, lo) < 0
+          hi = item if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(item <=> hi, item, hi), item, hi) > 0
+        else
+          lo = item
+          hi = item
+          seen = true
+        end
+      end
+    end
+    [lo, hi]
+  end
+
+  # @frozen
   #: (?Integer?) ?{ (untyped) -> untyped } -> (untyped | Enumerator)
   def min_by n = nil
     return to_enum(:min_by, n) { enum_size } unless block_given?
