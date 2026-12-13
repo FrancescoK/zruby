@@ -1,4 +1,4 @@
-$/ = "\n".freeze
+$/ = "\n"
 
 class String
   # The natives in `src/string.zig`. `[]` and the match methods answer with a
