@@ -270,6 +270,11 @@ end
 String literals default to frozen.
 If you want them to not be frozen, you need to opt in by adding `# frozen_string_literal: false` to the top of your scripts.
 
+### Immutable `Time` objects
+
+`Time` objects are frozen by default (and Ractor-shareable unless attached to a non-shareable custom timezone object).
+Zone conversion methods such as `Time#utc`, `Time#gmtime`, and `Time#localtime` return a new `Time` instance instead of mutating the receiver in place. `Time#utc` and `Time#gmtime` return `self` when already UTC; `Time#localtime` returns `self` when called without an argument on a local-zone time.
+
 ### Removing deprecations
 
 ZRuby doesn't support `ruby2_keywords`.  You can call `ruby2_keywords`, but it doesn't do anything.

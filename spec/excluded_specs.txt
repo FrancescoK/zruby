@@ -659,7 +659,6 @@ combined_error	spec/ruby/core/process/status/wait_spec.rb
 combined_error	spec/ruby/core/process/uid_spec.rb
 combined_error	spec/ruby/core/process/wait_spec.rb
 combined_error	spec/ruby/core/process/waitall_spec.rb
-combined_error	spec/ruby/core/time/utc_spec.rb
 combined_error	spec/ruby/core/unboundmethod/equal_value_spec.rb
 combined_error	spec/ruby/library/delegate/delegate_class/instance_method_spec.rb
 combined_error	spec/ruby/library/delegate/delegate_class/instance_methods_spec.rb
