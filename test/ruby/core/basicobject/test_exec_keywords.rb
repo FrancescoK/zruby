@@ -167,6 +167,11 @@ class TestExecKeywords < ZRuby::TestCase
     assert_equal 11, helper.with_proc_return
   end
 
+  def test_proc_call_is_frozen
+    assert_raise(RuntimeError) { Proc.define_method(:call) { :nope } }
+    assert_raise(RuntimeError) { Proc.prepend(Module.new { def call; :nope; end }) }
+  end
+
   def test_proc_subclass_call_not_dispatched
     p = SubProc.new { |a:| a }
     assert_equal 1, Object.new.instance_exec(a: 1, &p)

@@ -1165,7 +1165,7 @@ pub const RBlock = struct {
         // can be a `when` condition, and `case/when` calls `===` on the condition.
         for ([_][]const u8{ "call", "()", "[]", "yield", "===" }) |name| {
             const id = try rt.intern(name);
-            try rt.defineEntry(rt.cProc, id, .{ .frame_special = .{ .kind = .block_call, .arity = -1 } }, .public);
+            try rt.defineEntry(rt.cProc, id, .{ .frame_special = .{ .kind = .block_call, .arity = -1, .lock = .frozen } }, .public);
         }
     }
 };
