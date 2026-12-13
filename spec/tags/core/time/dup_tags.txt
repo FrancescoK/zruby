@@ -1,4 +1,1 @@
-fails:Time#dup returns a Time object that represents the same time
-fails:Time#dup copies the gmt state flag
-fails:Time#dup returns an independent Time object
-fails:Time#dup returns a clone of Time instance
+incompatible(immutable-time):Time#dup does not copy frozen status from the original

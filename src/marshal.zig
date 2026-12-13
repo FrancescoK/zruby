@@ -55,7 +55,7 @@ const FIXNUM_MARSHAL_MAX: i64 = (1 << 30) - 1;
 const FIXNUM_MARSHAL_MIN: i64 = -(1 << 30);
 
 // Names only: a value held here would go stale while the dump allocates.
-fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId)) !void {
+fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId), include_internal: bool) !void {
     if (!v.isHeapObject()) return;
     const sw = v.header().shape();
     const id_E = try rt.intern("E");
@@ -65,6 +65,7 @@ fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId)) !voi
         var it = v.header().complexTable().iterator();
         while (it.next()) |e| {
             if (e.key == id_E or e.key == id_encoding or e.key == id_K) continue;
+            if (!include_internal and !Value.isInstanceVarName(rt, e.key)) continue;
             if (e.value.* == Value.qundef) continue;
             try out.append(rt.mem, e.key);
         }
@@ -80,6 +81,7 @@ fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId)) !voi
     while (it.next()) |f| temp[f.slot] = f.name;
     for (temp[0..count], base[0..count]) |name, val| {
         if (name == id_E or name == id_encoding or name == id_K) continue;
+        if (!include_internal and !Value.isInstanceVarName(rt, name)) continue;
         if (val == Value.qundef) continue;
         try out.append(rt.mem, name);
     }
@@ -88,7 +90,7 @@ fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId)) !voi
 fn shapeIvarCount(rt: *Runtime, v: Value) !usize {
     var list: std.ArrayList(SymbolId) = .empty;
     defer list.deinit(rt.mem);
-    try collectShapeIvars(rt, v, &list);
+    try collectShapeIvars(rt, v, &list, false);
     return list.items.len;
 }
 
@@ -423,23 +425,26 @@ const Dumper = struct {
             if (!v.get().isString()) {
                 return self.rt.raiseWith(self.rt.eTypeError, "_dump() must return string");
             }
-            var ivars: std.ArrayList(SymbolId) = .empty;
-            defer ivars.deinit(self.rt.mem);
-            try collectShapeIvars(self.rt, obj.get(), &ivars);
             var str_ivars: std.ArrayList(SymbolId) = .empty;
             defer str_ivars.deinit(self.rt.mem);
-            if (ivars.items.len == 0) {
-                try collectShapeIvars(self.rt, v.get(), &str_ivars);
+            try collectShapeIvars(self.rt, v.get(), &str_ivars, true);
+            const v_enc = scope.holdRef(try self.encodingValue(v.get()));
+            const has_str_iv = str_ivars.items.len > 0 or !v_enc.get().isNil();
+
+            var obj_ivars: std.ArrayList(SymbolId) = .empty;
+            defer obj_ivars.deinit(self.rt.mem);
+            if (!has_str_iv) {
+                try collectShapeIvars(self.rt, obj.get(), &obj_ivars, false);
             }
-            const active_ivars = if (ivars.items.len > 0) ivars.items else str_ivars.items;
-            const enc_val = scope.holdRef(try self.encodingValue(v.get()));
-            const has_iv = active_ivars.len > 0 or !enc_val.get().isNil();
+            const active_ivars = if (has_str_iv) str_ivars.items else obj_ivars.items;
+            const enc_val = if (has_str_iv) v_enc.get() else Value.qnil;
+            const has_iv = has_str_iv or obj_ivars.items.len > 0;
 
             if (has_iv) try self.writeByte(TYPE_IVAR);
             try self.writeClass(TYPE_USERDEF, obj.get(), false);
             try self.writeBytes(v.get().cast(RString).slice());
             if (has_iv) {
-                try self.writeIvars(if (ivars.items.len > 0) obj else v, active_ivars, enc_val.get(), limit);
+                try self.writeIvars(if (has_str_iv) v else obj, active_ivars, enc_val, limit);
             }
             try self.registerObj(obj.get());
             return;
@@ -451,7 +456,7 @@ const Dumper = struct {
         defer ivars.deinit(self.rt.mem);
         const is_plain_obj = obj.get().isLayout(.object) or obj.get().isLayout(.exception) or obj.get().isLayout(.range) or obj.get().isLayout(.set);
         if (!is_plain_obj and !obj.get().isClass() and !obj.get().isModule()) {
-            try collectShapeIvars(self.rt, obj.get(), &ivars);
+            try collectShapeIvars(self.rt, obj.get(), &ivars, false);
         }
         const enc_val = scope.holdRef(try self.encodingValue(obj.get()));
         const has_iv = (!is_plain_obj and !obj.get().isClass() and !obj.get().isModule()) and (ivars.items.len > 0 or !enc_val.get().isNil());
@@ -588,7 +593,7 @@ const Dumper = struct {
             return;
         } else if (obj.get().isLayout(.exception)) {
             try self.writeClass(TYPE_OBJECT, obj.get(), true);
-            try collectShapeIvars(self.rt, obj.get(), &ivars);
+            try collectShapeIvars(self.rt, obj.get(), &ivars, false);
             const msg = scope.holdRef(obj.get().cast(RException).message);
             const bt = scope.holdRef(obj.get().cast(RException).backtrace);
             try self.writeLong(@intCast(2 + ivars.items.len));
@@ -600,7 +605,7 @@ const Dumper = struct {
             return;
         } else if (obj.get().isLayout(.object)) {
             try self.writeClass(TYPE_OBJECT, obj.get(), true);
-            try collectShapeIvars(self.rt, obj.get(), &ivars);
+            try collectShapeIvars(self.rt, obj.get(), &ivars, false);
             try self.writeLong(@intCast(ivars.items.len));
             try self.writeIvarList(obj, ivars.items, limit);
             return;

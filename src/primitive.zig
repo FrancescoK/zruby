@@ -449,7 +449,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_gc_total_time", @import("heap.zig").primGcTotalTime, .top),
     Builtin.of("rb_define_finalizer", @import("heap.zig").primDefineFinalizer, .initOne(.array)),
     Builtin.of("rb_undefine_finalizer", @import("heap.zig").primUndefineFinalizer, .top),
-    Builtin.of("rb_time_fields", @import("time.zig").builtinTimeFields, .initOne(.array)),
+    Builtin.of("rb_time_fields", @import("time.zig").builtinTimeFields, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_random_urandom", @import("random.zig").builtinRandomUrandom, .top),
     Builtin.of("rb_random_seed_set", @import("random.zig").builtinRandomSeedSet, .top),
     Builtin.of("rb_random_seed", @import("random.zig").builtinRandomSeed, .top),
