@@ -8,6 +8,9 @@ const RArray = @import("array.zig").RArray;
 const errno = @import("errno.zig");
 const io = @import("io.zig");
 
+// std.c has no chroot; std.os.linux.chroot is Linux-only.
+extern "c" fn chroot(path: [*:0]const u8) c_int;
+
 pub const FNM_NOESCAPE = 0x01;
 pub const FNM_PATHNAME = 0x02;
 pub const FNM_DOTMATCH = 0x04;
@@ -31,32 +34,68 @@ pub fn builtinDirRmdir(rt: *Runtime, path_arg: Value) Error!Value {
     return Value.fromInt(0);
 }
 
-pub fn builtinDirChdir(rt: *Runtime, path_arg: Value) Error!Value {
+/// `Primitive.rb_dir_chdir(path_or_fd)`: an Integer goes through fchdir.
+pub fn builtinDirChdir(rt: *Runtime, target: Value) Error!Value {
+    if (target.isFixnum()) {
+        const rc = std.c.fchdir(@truncate(target.toInt()));
+        if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "fchdir");
+        return Value.fromInt(0);
+    }
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try io.cPath(rt, path_arg, &pathbuf);
+    const path = try io.cPath(rt, target, &pathbuf);
     const rc = std.c.chdir(@ptrCast(&pathbuf));
     if (rc != 0) return errno.raise(rt, std.c.errno(rc), "chdir", path);
     return Value.fromInt(0);
 }
 
-pub fn builtinDirEntries(rt: *Runtime, path_arg: Value, quiet: Value) Error!Value {
-    if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
+pub fn builtinDirChroot(rt: *Runtime, path_arg: Value) Error!Value {
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try io.cPath(rt, path_arg, &pathbuf);
+    const rc = chroot(@ptrCast(&pathbuf));
+    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "chroot", path);
+    return Value.fromInt(0);
+}
 
-    var names: std.ArrayList([]u8) = .empty;
+/// `Primitive.rb_dir_open(path)`: a close-on-exec directory fd.
+pub fn builtinDirOpen(rt: *Runtime, path_arg: Value) Error!Value {
+    if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
+    const path = path_arg.cast(RString).slice();
+    const dir = std.Io.Dir.cwd().openDir(rt.io, path, .{ .iterate = true }) catch |err|
+        return errno.raise(rt, openErrno(err), "dir_initialize", path);
+    return Value.fromInt(dir.handle);
+}
+
+pub fn builtinDirClose(rt: *Runtime, fd: Value) Error!Value {
+    const rc = std.c.close(@truncate(fd.toInt()));
+    if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "closedir");
+    return Value.qnil;
+}
+
+/// `Primitive.rb_dir_entries(path_or_fd, quiet, types)`: the names in a directory,
+/// sorted, or with `types` `[name, type]` pairs. `quiet` returns nil instead of raising.
+pub fn builtinDirEntries(rt: *Runtime, target: Value, quiet: Value, types: Value) Error!Value {
+    if (!target.isFixnum() and !target.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(target)});
+
+    const Name = struct { name: []u8, kind: std.Io.File.Kind };
+    var names: std.ArrayList(Name) = .empty;
     defer {
-        for (names.items) |n| rt.mem.free(n);
+        for (names.items) |n| rt.mem.free(n.name);
         names.deinit(rt.mem);
     }
-    try names.append(rt.mem, try rt.mem.dupe(u8, "."));
-    try names.append(rt.mem, try rt.mem.dupe(u8, ".."));
+    try names.append(rt.mem, .{ .name = try rt.mem.dupe(u8, "."), .kind = .directory });
+    try names.append(rt.mem, .{ .name = try rt.mem.dupe(u8, ".."), .kind = .directory });
 
     {
-        const path = path_arg.cast(RString).slice();
-        var dir = std.Io.Dir.cwd().openDir(rt.io, path, .{ .iterate = true }) catch |err| {
-            if (quiet.isTruthy()) return Value.qnil;
-            return errno.raise(rt, openErrno(err), "dir_initialize", path);
-        };
-        defer dir.close(rt.io);
+        const path = if (target.isString()) target.cast(RString).slice() else "";
+        const owned = target.isString();
+        var dir: std.Io.Dir = if (owned)
+            std.Io.Dir.cwd().openDir(rt.io, path, .{ .iterate = true }) catch |err| {
+                if (quiet.isTruthy()) return Value.qnil;
+                return errno.raise(rt, openErrno(err), "dir_initialize", path);
+            }
+        else
+            .{ .handle = @truncate(target.toInt()) };
+        defer if (owned) dir.close(rt.io);
         var it = dir.iterate();
         while (it.next(rt.io) catch |err| {
             if (quiet.isTruthy()) return Value.qnil;
@@ -67,13 +106,13 @@ pub fn builtinDirEntries(rt: *Runtime, path_arg: Value, quiet: Value) Error!Valu
                 else => .IO,
             }, "dir_initialize", path);
         }) |entry| {
-            try names.append(rt.mem, try rt.mem.dupe(u8, entry.name));
+            try names.append(rt.mem, .{ .name = try rt.mem.dupe(u8, entry.name), .kind = entry.kind });
         }
     }
 
-    std.mem.sort([]u8, names.items, {}, struct {
-        fn lessThan(_: void, a: []u8, b: []u8) bool {
-            return std.mem.order(u8, a, b) == .lt;
+    std.mem.sort(Name, names.items, {}, struct {
+        fn lessThan(_: void, a: Name, b: Name) bool {
+            return std.mem.order(u8, a.name, b.name) == .lt;
         }
     }.lessThan);
 
@@ -81,10 +120,35 @@ pub fn builtinDirEntries(rt: *Runtime, path_arg: Value, quiet: Value) Error!Valu
     defer scope.release();
     const out = scope.holdRef(try RArray.init(rt, names.items.len, rt.cArray));
     for (names.items) |n| {
-        const str = try rt.newString(n);
-        try out.get().cast(RArray).push(rt, str);
+        if (types.isTruthy()) {
+            if (std.mem.eql(u8, n.name, ".") or std.mem.eql(u8, n.name, "..")) continue;
+            const sym = Value.fromSymbolId(try rt.intern(kindName(n.kind)));
+            const inner = rt.newScope();
+            defer inner.release();
+            const pair = inner.holdRef(try RArray.init(rt, 2, rt.cArray));
+            const str = try rt.newString(n.name);
+            try pair.get().cast(RArray).push(rt, str);
+            try pair.get().cast(RArray).push(rt, sym);
+            try out.get().cast(RArray).push(rt, pair.get());
+        } else {
+            const str = try rt.newString(n.name);
+            try out.get().cast(RArray).push(rt, str);
+        }
     }
     return out.get();
+}
+
+fn kindName(kind: std.Io.File.Kind) []const u8 {
+    return switch (kind) {
+        .block_device => "blockSpecial",
+        .character_device => "characterSpecial",
+        .directory => "directory",
+        .named_pipe => "fifo",
+        .sym_link => "link",
+        .file => "file",
+        .unix_domain_socket => "socket",
+        else => "unknown",
+    };
 }
 
 fn openErrno(err: std.Io.Dir.OpenError) std.c.E {
@@ -428,7 +492,7 @@ test "Dir.glob's ** descends real directories only, and dotfiles only under FNM_
     defer vm.deinit(mem);
 
     try expectGlob(vm, mem, scratch,
-        \\[["a.c", "b.c", "other/h.c", "sub/d.c", "sub/deep/f.c", "x[1].c"], ["other/", "sub/", "sub/deep/"], [".", ".hid.c"], [".hid.c", "sub/.hdir"], [".hid.c", "a.c", "b.c", "other/h.c", "sub/.hdir/g.c", "sub/d.c", "sub/deep/f.c", "x[1].c"], ["sub/d.c", "sub/deep", "sub/e.h"]]
+        \\[["a.c", "b.c", "other/h.c", "sub/d.c", "sub/deep/f.c", "x[1].c"], ["/", "other/", "sub/", "sub/deep/"], [".", ".hid.c"], [".hid.c", "sub/.hdir"], [".hid.c", "a.c", "b.c", "other/h.c", "sub/.hdir/g.c", "sub/d.c", "sub/deep/f.c", "x[1].c"], ["sub/d.c", "sub/deep", "sub/e.h"]]
     ,
         \\[Dir.glob("**/*.c", base: base), Dir.glob("**/", base: base), Dir.glob(".*", base: base),
         \\ Dir.glob("**/.*", base: base), Dir.glob("**/*.c", File::FNM_DOTMATCH, base: base), Dir.glob("sub/**", base: base)].inspect

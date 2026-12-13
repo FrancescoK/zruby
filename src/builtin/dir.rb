@@ -85,14 +85,45 @@ class Dir
   end
 
   # @frozen
+  #: (Integer) -> Integer
+  #: (Integer) { () -> untyped } -> untyped
+  def self.fchdir fd
+    fd = Primitive.coerce_to(fd, :long)
+    return Primitive.rb_dir_chdir(fd) unless block_given?
+    prev = Primitive.rb_dir_open(".")
+    done = false
+    begin
+      Primitive.rb_dir_chdir(fd)
+      done = true
+      yield
+    ensure
+      Primitive.rb_dir_chdir(prev) if done
+      Primitive.rb_dir_close(prev)
+    end
+  end
+
+  # @frozen
+  #: (untyped) -> Integer
+  def self.chroot path
+    Primitive.rb_dir_chroot(File.path(path))
+  end
+
+  # @frozen
   #: (?String) -> String
   def self.home user = nil
     if user.nil?
       h = ENV["HOME"]
       return h.dup if h
-      raise ArgumentError, "couldn't find HOME environment -- expanding '~'"
+      login = Primitive.rb_etc_getlogin
+      pw = login && Primitive.rb_etc_passwd(0, login)
+      pw ||= Primitive.rb_etc_passwd(0, Process.uid)
+      raise ArgumentError, "couldn't find HOME environment -- expanding '~'" if pw.nil?
+      return pw[5]
     end
-    raise ArgumentError, "user #{user} doesn't exist"
+    user = Primitive.coerce_to(user, :str)
+    pw = Primitive.rb_etc_passwd(0, user)
+    raise ArgumentError, "user #{user} doesn't exist" if pw.nil?
+    pw[5]
   end
 
   # @frozen
@@ -117,18 +148,31 @@ class Dir
   end
 
   # @frozen
+  #: (Integer) -> Dir
+  def self.for_fd fd
+    dir = allocate
+    Primitive.send(dir, :init_fd, Primitive.coerce_to(fd, :long), nil, nil)
+    dir
+  end
+
+  # @frozen
+  #: (untyped, ?untyped) { (String, Symbol) -> void } -> nil
+  #: (untyped, ?untyped) -> Array[[String, Symbol]]
+  def self.scan dirname, encoding: nil, &block
+    open(dirname, encoding: encoding) { |dir| dir.scan(&block) }
+  end
+
+  # @frozen
   #: (String, ?encoding: Encoding | String | nil) -> void
   def initialize dirname, encoding: nil
-    @path = File.path(dirname).dup
-    @entries = Dir.entries(@path, encoding: encoding)
-    @pos = 0
-    @closed = false
+    path = File.path(dirname).dup
+    init_fd Primitive.rb_dir_open(path), path, encoding
   end
 
   # @frozen
   #: () -> String?
   def read
-    raise IOError, "closed directory" if @closed
+    raise IOError, "closed directory" if @fd.nil?
     return nil if @pos >= @entries.size
     entry = @entries[@pos]
     @pos += 1
@@ -139,7 +183,7 @@ class Dir
   #: () { (String) -> void } -> self
   def each
     return to_enum(:each) unless block_given?
-    raise IOError, "closed directory" if @closed
+    rewind
     while (entry = read)
       yield entry
     end
@@ -150,7 +194,7 @@ class Dir
   #: () { (String) -> void } -> self
   def each_child
     return to_enum(:each_child) unless block_given?
-    raise IOError, "closed directory" if @closed
+    rewind
     while (entry = read)
       next if entry == "." || entry == ".."
       yield entry
@@ -161,7 +205,7 @@ class Dir
   # @frozen
   #: () -> Array[String]
   def children
-    raise IOError, "closed directory" if @closed
+    rewind
     out = []
     while (entry = read)
       out << entry unless entry == "." || entry == ".."
@@ -170,16 +214,46 @@ class Dir
   end
 
   # @frozen
+  #: () { (String, Symbol) -> void } -> nil
+  #: () -> Array[[String, Symbol]]
+  def scan
+    raise IOError, "closed directory" if @fd.nil?
+    pairs = Primitive.rb_dir_entries(@fd, false, true)
+    pairs.each { |pair| pair[0] = pair[0].b } if @binary
+    return pairs unless block_given?
+    pairs.each { |name, type| yield name, type }
+    nil
+  end
+
+  # @frozen
+  #: () -> Integer
+  def fileno
+    raise IOError, "closed directory" if @fd.nil?
+    @fd
+  end
+
+  # @frozen
+  #: () -> Integer
+  #: () { () -> untyped } -> untyped
+  def chdir
+    return Dir.fchdir(fileno) unless block_given?
+    Dir.fchdir(fileno) { yield }
+  end
+
+  # @frozen
   #: () -> nil
   def close
-    @closed = true
-    nil
+    return nil if @fd.nil?
+    fd = @fd
+    @fd = nil
+    Primitive.rb_dir_close(fd)
   end
 
   # @frozen
   #: () -> self
   def rewind
-    raise IOError, "closed directory" if @closed
+    raise IOError, "closed directory" if @fd.nil?
+    @entries = read_entries
     @pos = 0
     self
   end
@@ -187,7 +261,7 @@ class Dir
   # @frozen
   #: () -> Integer
   def tell
-    raise IOError, "closed directory" if @closed
+    raise IOError, "closed directory" if @fd.nil?
     @pos
   end
 
@@ -196,7 +270,7 @@ class Dir
   # @frozen
   #: (Integer) -> self
   def seek pos
-    raise IOError, "closed directory" if @closed
+    raise IOError, "closed directory" if @fd.nil?
     p = Primitive.coerce_to(pos, :long)
     @pos = p < 0 ? 0 : (p > @entries.size ? @entries.size : p)
     self
@@ -220,22 +294,42 @@ class Dir
   # @frozen
   #: () -> String
   def inspect
+    return to_s if @path.nil?
     "#<#{self.class}:#{@path}>"
   end
+
+  private
+
+  # @frozen
+  #: (Integer, String?, untyped) -> void
+  def init_fd fd, path, encoding
+    @binary = Primitive.send(Dir, :binary_encoding?, encoding)
+    @path = path
+    @fd = fd
+    @entries = read_entries
+    @pos = 0
+  end
+
+  # @frozen
+  #: () -> Array[String]
+  def read_entries
+    names = Primitive.rb_dir_entries(@fd, false, false)
+    @binary ? names.map(&:b) : names
+  end
+
+  public
 
   # @frozen
   #: (untyped, ?Integer) -> Integer
   def self.mkdir path, mode = 0777
-    Primitive.rb_dir_mkdir(File.path(path), mode)
+    Primitive.rb_dir_mkdir(File.path(path), Primitive.coerce_to(mode, :long))
   end
 
   # @frozen
   #: (untyped, ?encoding: Encoding | String | nil) -> Array[String]
   def self.entries dirname, encoding: nil
-    names = Primitive.rb_dir_entries(File.path(dirname), false)
-    return names if encoding.nil?
-    # Strings are only UTF-8 or binary, so any other encoding leaves the names UTF-8.
-    Encoding.find(encoding) == Encoding::BINARY ? names.map(&:b) : names
+    names = Primitive.rb_dir_entries(File.path(dirname), false, false)
+    binary_encoding?(encoding) ? names.map(&:b) : names
   end
 
   # @frozen
@@ -260,9 +354,10 @@ class Dir
 
   # Matches are sorted whatever `sort:` says: directories are always read in order.
   # @frozen
-  #: (untyped, ?Integer, ?base: untyped, ?sort: bool) ?{ (String) -> void } -> Array[String]?
-  def self.glob pattern, flags = 0, base: nil, sort: true
-    flags = Primitive.coerce_to(flags, :int)
+  #: (untyped, ?Integer, ?flags: Integer?, ?base: untyped, ?sort: bool) ?{ (String) -> void } -> Array[String]?
+  def self.glob pattern, positional_flags = 0, flags: nil, base: nil, sort: true
+    raise ArgumentError, "expected true or false as sort: #{sort.inspect}" unless sort == true || sort == false
+    flags = Primitive.coerce_to(flags.nil? ? positional_flags : flags, :int)
     if Primitive.rb_builtin_is_array(pattern)
       patterns = pattern
     else
@@ -290,6 +385,13 @@ class Dir
 
   class << self
     private
+
+    # Strings are only UTF-8 or binary, so any encoding but binary leaves names UTF-8.
+    # @frozen
+    #: (untyped) -> bool
+    def binary_encoding? encoding
+      !encoding.nil? && Encoding.find(encoding) == Encoding::BINARY
+    end
 
     # Each `{a,b}` alternative, outermost brace first. An unclosed brace expands to
     # nothing.
@@ -431,8 +533,13 @@ class Dir
       expanded = []
       lists.each do |segments|
         expanded << segments
-        # A `**/` matches no directories too.
-        expanded << segments[1, segments.size - 1] if segments.first&.first == :recursive
+        # A `**/` matches no directories too, joined by the separator before the `**`.
+        if segments.first&.first == :recursive
+          rest = segments[1, segments.size - 1]
+          sep = segments[0][2]
+          rest[0] = [rest[0][0], rest[0][1], sep] unless sep.empty? || rest.empty?
+          expanded << rest
+        end
       end
 
       match_all = false
@@ -456,10 +563,12 @@ class Dir
       unless path.empty?
         out << path if match_all && (known || !Primitive.rb_file_stat_mode(glob_fs(path, base), false).nil?)
         out << path + dir_sep if dir_sep && File.directory?(glob_fs(path, base))
+      else
+        out << dir_sep if dir_sep && base
       end
 
       if magic || recursive
-        names = Primitive.rb_dir_entries(path.empty? ? (base || ".") : glob_fs(path, base), true)
+        names = Primitive.rb_dir_entries(path.empty? ? (base || ".") : glob_fs(path, base), true, false)
         return if names.nil?
         dotmatch = flags & File::FNM_DOTMATCH != 0
         names.each do |name|
@@ -479,8 +588,9 @@ class Dir
                 real_dir = !mode.nil? && (mode & File::Stat::S_IFMT) == File::Stat::S_IFDIR
               end
               next unless real_dir
-              sub << segments
-              sep ||= "/"
+              # Only the first level below keeps the separator written before the `**`.
+              sub << (seg_sep == "/" ? segments : [[kind, text, "/"]] + segments[1, segments.size - 1])
+              sep ||= seg_sep.empty? ? "/" : seg_sep
             elsif (kind == :magic && Primitive.rb_file_fnmatch(text, name, flags)) || (kind == :plain && text == name)
               sub << segments[1, segments.size - 1]
               sep ||= seg_sep
