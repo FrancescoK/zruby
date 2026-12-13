@@ -20,7 +20,6 @@ timeout	spec/ruby/core/module/alias_method_spec.rb
 timeout	spec/ruby/core/numeric/comparison_spec.rb
 load_error	spec/ruby/core/proc/parameters_spec.rb
 timeout	spec/ruby/core/process/exit_spec.rb
-timeout	spec/ruby/core/random/rand_spec.rb
 load_error	spec/ruby/core/regexp/source_spec.rb
 load_error	spec/ruby/core/string/match_spec.rb
 NotImplemented	spec/ruby/core/string/modulo_spec.rb
@@ -577,7 +576,6 @@ no_finish ()	spec/ruby/core/math/sqrt_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
-no_finish ()	spec/ruby/core/random/rand_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
 no_finish ()	spec/ruby/language/retry_spec.rb
