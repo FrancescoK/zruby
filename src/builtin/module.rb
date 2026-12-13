@@ -17,7 +17,7 @@ class Module
       return Primitive.rb_eval_under(self, args[0], args[1], args[2], true).call
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
-    Primitive.rb_module_exec(self, blk, [self])
+    Primitive.rb_module_exec(self, blk).call(self)
   end
 
   # Not an alias of `module_eval`: the string form reads the locals of the frame
@@ -32,21 +32,31 @@ class Module
       return Primitive.rb_eval_under(self, args[0], args[1], args[2], true).call
     end
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
-    Primitive.rb_module_exec(self, blk, [self])
+    Primitive.rb_module_exec(self, blk).call(self)
   end
 
   # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> untyped
-  def module_exec *args, &blk
+  #: (*untyped, **untyped) { (*untyped) -> untyped } -> untyped
+  def module_exec *args, **kwargs, &blk
     raise LocalJumpError, "no block given" if blk.nil?
-    Primitive.rb_module_exec(self, blk, args)
+    run = Primitive.rb_module_exec(self, blk)
+    if kwargs.empty?
+      run.call(*args)
+    else
+      run.call(*args, **kwargs)
+    end
   end
 
   # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> untyped
-  def class_exec *args, &blk
+  #: (*untyped, **untyped) { (*untyped) -> untyped } -> untyped
+  def class_exec *args, **kwargs, &blk
     raise LocalJumpError, "no block given" if blk.nil?
-    Primitive.rb_module_exec(self, blk, args)
+    run = Primitive.rb_module_exec(self, blk)
+    if kwargs.empty?
+      run.call(*args)
+    else
+      run.call(*args, **kwargs)
+    end
   end
 
   # @frozen
