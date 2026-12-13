@@ -980,13 +980,12 @@ pub fn primitiveBlockLambda(rt: *Runtime, strict: Value) Error!Value {
     return reified;
 }
 
-fn execUnder(rt: *Runtime, obj: Value, blk: Value, args: Value, module_exec: bool) Error!Value {
+fn execUnder(rt: *Runtime, obj: Value, blk: Value, module_exec: bool) Error!Value {
     if (!blk.isLayout(.block)) return rt.raiseWith(rt.eLocalJumpError, "no block given");
     const scope = rt.newScope();
     defer scope.release();
     const o = scope.holdRef(obj);
     const b = scope.holdRef(blk);
-    const a = scope.holdRef(args);
 
     const cref = scope.holdRef(if (module_exec)
         try RCRef.init(rt, o.get(), b.get().cast(RBlock).cref, .public)
@@ -994,17 +993,16 @@ fn execUnder(rt: *Runtime, obj: Value, blk: Value, args: Value, module_exec: boo
         try RCRef.forInstance(rt, o.get(), b.get().cast(RBlock).cref));
     const src = b.get().cast(RBlock);
     cref.get().cast(RCRef).pushed_by_eval = true;
-    const run = scope.holdRef(try RBlock.init(rt, src.header.class, src.iseq, cref.get(), o.get(), src.block, src.ep));
-    run.get().cast(RBlock).header.bits.payload = b.get().cast(RBlock).header.bits.payload;
-    rt.heap.writeRef(run.get(), &run.get().cast(RBlock).home, b.get().cast(RBlock).home);
-    // `callISeqMethodWithBlock` copies the arguments out before it allocates.
-    return rt.vm.callISeqMethodWithBlock(run.get(), o.get(), a.get().cast(RArray).slice(), run.get().cast(RBlock).block);
+    const run = try RBlock.init(rt, rt.cProc, src.iseq, cref.get(), o.get(), src.block, src.ep);
+    run.cast(RBlock).header.bits.payload = b.get().cast(RBlock).header.bits.payload;
+    rt.heap.writeRef(run, &run.cast(RBlock).home, b.get().cast(RBlock).home);
+    return run;
 }
 
-/// `Primitive.rb_instance_exec(obj, blk, args)`: `blk` run with `obj` as self, its
+/// `Primitive.rb_instance_exec(obj, blk)`: `blk` rebound with `obj` as self, its
 /// `def`s landing on `obj`'s singleton class.
-pub fn primitiveInstanceExec(rt: *Runtime, obj: Value, blk: Value, args: Value) Error!Value {
-    return execUnder(rt, obj, blk, args, false);
+pub fn primitiveInstanceExec(rt: *Runtime, obj: Value, blk: Value) Error!Value {
+    return execUnder(rt, obj, blk, false);
 }
 
 /// `Primitive.rb_proc_new(klass, blk)`: `blk` as an instance of `klass`, which is
@@ -1036,9 +1034,9 @@ pub fn primitiveProcNew(rt: *Runtime, klass: Value, blk: Value) Error!Value {
     return copy;
 }
 
-/// `Primitive.rb_module_exec(mod, blk, args)`: `blk` run as if in `mod`'s body.
-pub fn primitiveModuleExec(rt: *Runtime, mod: Value, blk: Value, args: Value) Error!Value {
-    return execUnder(rt, mod, blk, args, true);
+/// `Primitive.rb_module_exec(mod, blk)`: `blk` rebound to run as if in `mod`'s body.
+pub fn primitiveModuleExec(rt: *Runtime, mod: Value, blk: Value) Error!Value {
+    return execUnder(rt, mod, blk, true);
 }
 
 pub fn primitiveCallerCref(rt: *Runtime) Error!Value {
