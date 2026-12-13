@@ -1,2 +1,0 @@
-fails:Data is a new constant
-fails:Data is not deprecated
