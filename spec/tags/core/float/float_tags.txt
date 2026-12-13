@@ -1,2 +1,1 @@
-fails:Float includes Comparable
 fails:Float .new is undefined

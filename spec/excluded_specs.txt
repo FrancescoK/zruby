@@ -1,7 +1,6 @@
 load_error	spec/ruby/core/binding/implicit_parameter_defined_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameter_get_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameters_spec.rb
-timeout	spec/ruby/core/complex/equal_value_spec.rb
 load_error	spec/ruby/core/dir/chroot_spec.rb
 load_error	spec/ruby/core/dir/mkdir_spec.rb
 load_error	spec/ruby/core/enumerator/product_spec.rb
@@ -580,7 +579,6 @@ load_error	spec/ruby/library/yaml/parse_file_spec.rb
 load_error	spec/ruby/library/yaml/parse_spec.rb
 load_error	spec/ruby/library/yaml/to_yaml_spec.rb
 load_error	spec/ruby/library/yaml/unsafe_load_spec.rb
-no_finish ()	spec/ruby/core/complex/equal_value_spec.rb
 no_finish ()	spec/ruby/core/kernel/exit_spec.rb
 no_finish ()	spec/ruby/core/kernel/printf_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb

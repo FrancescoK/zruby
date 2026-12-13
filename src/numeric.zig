@@ -773,6 +773,23 @@ pub const RNumeric = struct {
         return newFloat(rt, @sin(realToF64(f)));
     }
 
+    pub fn builtinMathAtan2(rt: *Runtime, y: Value, x: Value) Error!Value {
+        return newFloat(rt, std.math.atan2(realToF64(y), realToF64(x)));
+    }
+
+    pub fn builtinMathExp(rt: *Runtime, f: Value) Error!Value {
+        return newFloat(rt, @exp(realToF64(f)));
+    }
+
+    /// `log(f) + numbits * ln 2`, fused the way CRuby's compiler fuses it.
+    pub fn builtinMathLog(rt: *Runtime, f: Value, numbits: Value) Error!Value {
+        return newFloat(rt, @mulAdd(f64, realToF64(numbits), std.math.ln2, @log(realToF64(f))));
+    }
+
+    pub fn builtinMathLog2(rt: *Runtime, f: Value) Error!Value {
+        return newFloat(rt, @log2(realToF64(f)));
+    }
+
     fn newPair(rt: *Runtime, class: Value, comptime a_name: []const u8, a: Value, comptime b_name: []const u8, b: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();

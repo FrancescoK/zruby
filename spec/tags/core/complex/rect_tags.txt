@@ -1,2 +1,0 @@
-fails:Complex#rect is an alias of Complex#rectangular
-fails:Complex.rect is an alias of Complex.rectangular
