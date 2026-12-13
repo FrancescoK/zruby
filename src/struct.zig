@@ -68,27 +68,35 @@ pub fn aset(rt: *Runtime, recv: Value, index: usize, value: Value) Error!Value {
     return value;
 }
 
-/// `Primitive.rb_struct_define(klass, members)`: install the allocator, and a
-/// reader and writer per member that index straight into the values.
-pub fn primDefine(rt: *Runtime, klass: Value, members: Value) Error!Value {
+/// `Primitive.rb_struct_define(klass, members, writers)`: install the allocator
+/// and member accessors (readers, plus writers when `writers` is truthy), or
+/// undefine the allocator when `members` is `nil`.
+pub fn primDefine(rt: *Runtime, klass: Value, members: Value, writers: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const cls = scope.holdRef(klass);
+    if (members.isNil()) {
+        try rt.undefAllocFunc(cls.get());
+        return Value.qnil;
+    }
     const mems = scope.holdRef(members);
 
     try rt.defineAllocFunc(cls.get(), RStruct.alloc);
 
+    const add_writers = writers.isTruthy();
     var i: usize = 0;
     while (i < mems.get().cast(RArray).len()) : (i += 1) {
         const id = (try mems.get().cast(RArray).get(@intCast(i))).toSymbolId();
         try rt.defineEntry(cls.get(), id, .{ .struct_access = .{ .kind = .struct_aref, .index = @intCast(i) } }, .public);
 
-        // Copied out first: `id2name` points into the symbol table, which the
-        // intern can move.
-        const setter_name = try std.mem.concat(rt.mem, u8, &.{ rt.id2name(id), "=" });
-        defer rt.mem.free(setter_name);
-        const setter = try rt.intern(setter_name);
-        try rt.defineEntry(cls.get(), setter, .{ .struct_access = .{ .kind = .struct_aset, .index = @intCast(i) } }, .public);
+        if (add_writers) {
+            // Copied out first: `id2name` points into the symbol table, which the
+            // intern can move.
+            const setter_name = try std.mem.concat(rt.mem, u8, &.{ rt.id2name(id), "=" });
+            defer rt.mem.free(setter_name);
+            const setter = try rt.intern(setter_name);
+            try rt.defineEntry(cls.get(), setter, .{ .struct_access = .{ .kind = .struct_aset, .index = @intCast(i) } }, .public);
+        }
     }
     return Value.qnil;
 }

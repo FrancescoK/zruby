@@ -69,6 +69,7 @@ pub const core_features = [_]Feature{
     .{ .name = "regexp", .file = "<internal:regexp>", .source = @embedFile("builtin/regexp.rb") },
     .{ .name = "converter", .file = "<internal:converter>", .source = @embedFile("builtin/converter.rb") },
     .{ .name = "struct", .file = "<internal:struct>", .source = @embedFile("builtin/struct.rb") },
+    .{ .name = "data", .file = "<internal:data>", .source = @embedFile("builtin/data.rb") },
     .{ .name = "gc", .file = "<internal:gc>", .source = @embedFile("builtin/gc.rb") },
     .{ .name = "ractor", .file = "<internal:ractor>", .source = @embedFile("builtin/ractor.rb") },
     .{ .name = "math", .file = "<internal:math>", .source = @embedFile("builtin/math.rb") },

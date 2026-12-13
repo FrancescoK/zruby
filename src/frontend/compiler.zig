@@ -5094,13 +5094,21 @@ pub const Compiler = struct {
         var params = try cc.compileArgumentsFrom(scope, argnode, &flags, 2, null);
         defer params.deinit(cc.allocator);
 
-        // Forward this frame's block when the tail is `...`.
+        var literal_block = false;
         const forwards = (argnode.*.base.flags & c.PM_ARGUMENTS_NODE_FLAGS_CONTAINS_FORWARDING) != 0;
-        const block_op: ?*Insn = if (forwards)
+        const block_op: ?*Insn = if (node.*.block) |blk_node|
+            try cc.compileBlockOperand(scope, blk_node, &literal_block)
+        else if (forwards)
             try cc.forwardedBlock(scope)
         else
             null;
 
+        if (block_op != null and literal_block) {
+            try cc.spillLocals(scope);
+            const call = try scope.pushCallWithBlock(recv, selector, params.items, block_op, flags);
+            try cc.reloadLocals(scope);
+            return call;
+        }
         return try scope.pushCallWithBlock(recv, selector, params.items, block_op, flags);
     }
 

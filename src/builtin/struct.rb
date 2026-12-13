@@ -2,46 +2,13 @@
 
 class Struct
   include Enumerable
+  Primitive.rb_struct_define(self, nil, true)
 
   class << self
     # @frozen
-    #: (*untyped, **untyped) ?{ (Class) -> untyped } -> untyped
+    #: (*untyped, **untyped) ?{ (Class) -> untyped } -> Class
     def new(...)
-      if Primitive.send(Struct, :struct_root, self).nil?
-        Primitive.send(Struct, :define, self, ...)
-      else
-        obj = allocate
-        Primitive.send(obj, :initialize, ...)
-        obj
-      end
-    end
-
-    #: (*untyped, **untyped) ?{ () -> untyped } -> Struct
-    def [](...)
-      new(...)
-    end
-
-    # @frozen
-    #: () -> Array[Symbol]
-    def members
-      root = Primitive.send(Struct, :struct_root, self)
-      raise TypeError, "uninitialized struct" if root.nil?
-      [].concat(Primitive.rb_getiv(root, :__members__))
-    end
-
-    # @frozen
-    #: () -> bool?
-    def keyword_init?
-      root = Primitive.send(Struct, :struct_root, self)
-      root.nil? ? nil : Primitive.rb_getiv(root, :__keyword_init__)
-    end
-
-    # @frozen
-    #: () -> String
-    def inspect
-      str = super
-      str += "(keyword_init: true)" if keyword_init?
-      str
+      Primitive.send(Struct, :define, self, ...)
     end
 
     private
@@ -97,7 +64,30 @@ class Struct
       Primitive.send(parent, :inherited, klass)
       Primitive.rb_setiv(klass, :__members__, members)
       Primitive.rb_setiv(klass, :__keyword_init__, keyword_init)
-      Primitive.rb_struct_define(klass, members)
+      Primitive.rb_struct_define(klass, members, true)
+
+      class << klass
+        def new(...)
+          obj = Primitive.rb_class_alloc(self)
+          Primitive.send(obj, :initialize, ...)
+          obj
+        end
+        alias [] new
+
+        def members
+          [].concat(Primitive.rb_getiv(Primitive.send(Struct, :struct_root, self), :__members__))
+        end
+
+        def keyword_init?
+          Primitive.rb_getiv(Primitive.send(Struct, :struct_root, self), :__keyword_init__)
+        end
+
+        def inspect
+          str = super
+          str += "(keyword_init: true)" if keyword_init?
+          str
+        end
+      end
 
       klass.class_exec(klass, &blk) unless blk.nil?
       klass
@@ -156,7 +146,7 @@ class Struct
   # @frozen
   #: () -> Array[Symbol]
   def members
-    self.class.members
+    [].concat(struct_members)
   end
 
   # @frozen
@@ -172,6 +162,7 @@ class Struct
     out
   end
   alias deconstruct to_a
+  alias values to_a
 
   # @frozen
   #: () -> Integer
@@ -266,9 +257,10 @@ class Struct
       value = Primitive.rb_struct_aref(self, i)
       if block_given?
         pair = yield members[i], value
-        raise TypeError, "wrong element type #{pair.class} (expected array)" unless pair.is_a?(Array)
-        raise ArgumentError, "element has wrong array length (expected 2, was #{pair.size})" unless pair.size == 2
-        h[pair[0]] = pair[1]
+        ary = Array.try_convert(pair)
+        raise TypeError, "wrong element type #{pair.class} (expected array)" if ary.nil?
+        raise ArgumentError, "element has wrong array length (expected 2, was #{ary.length})" unless ary.length.equal?(2)
+        h[ary[0]] = ary[1]
       else
         h[members[i]] = value
       end
@@ -335,7 +327,12 @@ class Struct
   # @frozen
   #: () -> fix
   def hash
-    return 0 unless Primitive.rb_recursion_push(:hash, self, nil)
+    outer = Primitive.rb_recursion_outer(:hash)
+    unless Primitive.rb_recursion_push(:hash, self, nil)
+      Primitive.rb_throw(:__recursive_hash__, 0) unless outer
+      return 0
+    end
+    Primitive.rb_catch_push(:__recursive_hash__) if outer
     begin
       h = Primitive.rb_hash_start(self.class.hash)
       i = 0
@@ -345,6 +342,7 @@ class Struct
       end
       h
     ensure
+      Primitive.rb_catch_pop if outer
       Primitive.rb_recursion_pop(:hash, self, nil)
     end
   end
