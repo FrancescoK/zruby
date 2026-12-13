@@ -175,12 +175,15 @@ class Enumerator
 
   class ArithmeticSequence < Enumerator
     # @frozen
-    #: (untyped, untyped, untyped, boolish) -> void
-    def initialize beg, fin, step, exclude_end = false
+    #: (untyped, untyped, untyped, ?boolish, ?untyped, ?Symbol, ?Array[untyped]?) -> void
+    def initialize beg, fin, step, exclude_end = false, receiver = nil, meth = :step, args = nil
       @begin = beg
       @end = fin
       @step = step
       @exclude_end = exclude_end ? true : false
+      @receiver = receiver
+      @meth = meth
+      @args = args
     end
 
     # @frozen
@@ -238,6 +241,11 @@ class Enumerator
     # @frozen
     #: () -> String
     def inspect
+      unless @receiver.nil?
+        s = "((" + @receiver.inspect + ")." + @meth.to_s
+        s += "(" + @args.map(&:inspect).join(", ") + ")" unless @args.empty?
+        return s + ")"
+      end
       op = @exclude_end ? "..." : ".."
       "((#{@begin.inspect}#{op}#{@end.inspect}).step(#{@step.inspect}))"
     end
