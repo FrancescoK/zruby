@@ -5068,3 +5068,32 @@ test "case/in binds through nested patterns, tries each offset of a find pattern
         \\[t([1, [2, 3]]), t([0, :x, 9, 10]), t({name: "B", z: 1}), t(500), picked, ($calls == 1), (5 in String), first, missing, key].inspect
     );
 }
+
+test "a parenthesized pattern groups, and an arm after the first can hold a begin/ensure" {
+    try expectEvalString(
+        \\[["!=", 2, [1], :none], [1, 5, :e]]
+    ,
+        \\def g(x)
+        \\  case x
+        \\  in {op: ("==" | "!=") => op} then op
+        \\  in (1 | 2) => n then n
+        \\  in [([_] | [_, _]) => inner] then inner
+        \\  else :none
+        \\  end
+        \\end
+        \\def f(x)
+        \\  case x
+        \\  in 1 then 1
+        \\  in Integer
+        \\    begin
+        \\      raise "boom"
+        \\    rescue
+        \\      5
+        \\    ensure
+        \\      $ran = :e
+        \\    end
+        \\  end
+        \\end
+        \\[[g({op: "!="}), g(2), g([[1]]), g(:x)], [f(1), f(2), $ran]].inspect
+    );
+}
