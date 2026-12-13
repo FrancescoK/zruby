@@ -5,20 +5,31 @@ class Complex
     # @frozen
     #: (?Numeric, ?Numeric) -> (Complex | [Numeric, Numeric])
     def rectangular real, imag = 0
-      raise TypeError, "not a real" unless real?(real) && real?(imag)
-      Primitive.rb_complex_raw(real, imag)
+      Primitive.rb_complex_raw(real_check(real), real_check(imag))
     end
-
-    # @frozen
-    #: (?Numeric, ?Numeric) -> (Complex | [Numeric, Numeric])
-    def rect real, imag = 0
-      rectangular real, imag
-    end
+    alias rect rectangular
 
     # @frozen
     #: (Numeric, ?Numeric) -> Complex
     def polar abs, arg = 0
-      raise TypeError, "not a real" unless real?(abs) && real?(arg)
+      polar_real real_check(abs), real_check(arg)
+    end
+
+    # CRuby's `nucomp_real_check`: a Complex on the real line stands for its
+    # real part.
+    # @frozen
+    #: (untyped) -> Numeric
+    def real_check x
+      return x if x.is_a?(Integer) || x.is_a?(Float) || x.is_a?(Rational)
+      return x.real if x.is_a?(Complex) && x.imaginary == 0
+      raise TypeError, "not a real" unless x.is_a?(Numeric) && x.real?
+      x
+    end
+
+    # CRuby's `f_complex_polar_real`.
+    # @frozen
+    #: (Numeric, Numeric) -> Complex
+    def polar_real abs, arg
       if abs == 0 || arg == 0
         return Primitive.rb_complex_raw(abs, 0.0)
       end
@@ -27,19 +38,13 @@ class Complex
           return Primitive.rb_complex_raw(-abs, 0.0)
         elsif arg == Math::PI / 2.0
           return Primitive.rb_complex_raw(0.0, abs)
-        elsif arg == Math::PI * 1.5
+        elsif arg == Math::PI / 2.0 + Math::PI
           return Primitive.rb_complex_raw(0.0, -abs)
         end
       end
       Primitive.rb_complex_raw(abs * Math.cos(arg), abs * Math.sin(arg))
     end
-
-    # @frozen
-    #: (?untyped) -> bool
-    def real? x
-      x.is_a?(Numeric) && x.real?
-    end
-    private :real?
+    private :real_check, :polar_real
 
     # @frozen
     #: (String) -> Complex
@@ -110,29 +115,34 @@ class Complex
     @imaginary
   end
 
-  # @frozen
-  #: () -> Numeric
-  def imag
-    @imaginary
-  end
+  alias imag imaginary
 
   # @frozen
-  #: (?Numeric, ?Numeric) -> (Complex | [Numeric, Numeric])
+  #: () -> [Numeric, Numeric]
   def rectangular
     [@real, @imaginary]
   end
+  alias rect rectangular
 
   # @frozen
-  #: (?Numeric, ?Numeric) -> (Complex | [Numeric, Numeric])
-  def rect
-    rectangular
+  #: () -> Float
+  def arg
+    Math.atan2(@imaginary, @real)
+  end
+  alias angle arg
+  alias phase arg
+
+  # @frozen
+  #: () -> [Numeric, Float]
+  def polar
+    [abs, arg]
   end
 
   #: (Numeric) -> Complex
   def + other
     if other.is_a?(Complex)
       Primitive.rb_complex_raw(@real + other.real, @imaginary + other.imaginary)
-    elsif other.is_a?(Numeric)
+    elsif other.is_a?(Numeric) && other.real?
       Primitive.rb_complex_raw(@real + other, @imaginary)
     else
       coerce_bin other, :+
@@ -143,7 +153,7 @@ class Complex
   def - other
     if other.is_a?(Complex)
       Primitive.rb_complex_raw(@real - other.real, @imaginary - other.imaginary)
-    elsif other.is_a?(Numeric)
+    elsif other.is_a?(Numeric) && other.real?
       Primitive.rb_complex_raw(@real - other, @imaginary)
     else
       coerce_bin other, :-
@@ -153,12 +163,8 @@ class Complex
   #: (Numeric) -> Complex
   def * other
     if other.is_a?(Complex)
-      a = @real
-      b = @imaginary
-      c = other.real
-      d = other.imaginary
-      Primitive.rb_complex_raw(a * c - b * d, a * d + b * c)
-    elsif other.is_a?(Numeric)
+      comp_mul @real, @imaginary, other.real, other.imaginary
+    elsif other.is_a?(Numeric) && other.real?
       Primitive.rb_complex_raw(@real * other, @imaginary * other)
     else
       coerce_bin other, :*
@@ -186,18 +192,14 @@ class Complex
       end
       x, y = canonical(x), canonical(y) unless flo
       Primitive.rb_complex_raw(x, y)
-    elsif other.is_a?(Numeric)
+    elsif other.is_a?(Numeric) && other.real?
       Primitive.rb_complex_raw(canonical(@real.quo(other)), canonical(@imaginary.quo(other)))
     else
-      coerce_bin other, :/
+      coerce_bin other, :quo
     end
   end
 
-  # @frozen
-  #: (Numeric) -> Complex
-  def quo other
-    self / other
-  end
+  alias quo /
 
   # @frozen
   #: (Numeric) -> Complex
@@ -206,28 +208,55 @@ class Complex
     Primitive.rb_complex_raw(@real.fdiv(other), @imaginary.fdiv(other))
   end
 
+  # CRuby's `rb_complex_pow`.
   #: (Numeric) -> Complex
   def ** other
+    if other.is_a?(Numeric) && !other.is_a?(Float) && other == 0
+      return Primitive.rb_complex_raw(1, 0)
+    end
     if other.is_a?(Rational) && other.denominator == 1
       other = other.numerator
     end
     if other.is_a?(Complex) && !other.imaginary.is_a?(Float) && other.imaginary == 0
       other = other.real
     end
+    return Primitive.rb_complex_raw(@real, @imaginary) if other.equal?(1)
 
     if other.is_a?(Integer)
-      base = other < 0 ? Primitive.rb_complex_raw(1, 0) / self : self
-      n = other.abs
-      result = Primitive.rb_complex_raw(1, 0)
-      while n > 0
-        result *= base if n.odd?
-        n >>= 1
-        base *= base if n > 0
+      result = pow_for_special_angle other
+      return result unless result.nil?
+    end
+
+    if other.is_a?(Complex)
+      r = abs
+      theta = arg
+      log_r = Math.log(r)
+      nr = Math.exp(other.real * log_r - other.imaginary * theta)
+      ntheta = theta * other.real + other.imaginary * log_r
+      Primitive.send(Complex, :polar, nr, ntheta)
+    elsif Primitive.rb_builtin_is_fixnum(other)
+      base = self
+      n = other
+      if n < 0
+        base = Primitive.rb_complex_raw(1, 0) / self
+        n = -n
       end
-      result
-    elsif other.is_a?(Numeric)
-      # The polar form wants Math.atan2, exp and log.
-      raise NotImplementedError, "Complex#** with a non-integer exponent"
+      xr = base.real
+      xi = base.imaginary
+      z = base
+      n -= 1
+      while n != 0
+        while n.even?
+          xr, xi = xr * xr - xi * xi, 2 * xr * xi
+          n >>= 1
+        end
+        z = comp_mul(z.real, z.imaginary, xr, xi)
+        n -= 1
+      end
+      z
+    elsif other.is_a?(Numeric) && other.real?
+      warn "in a**b, b may be too big", uplevel: 0 if other.is_a?(Integer)
+      Primitive.send(Complex, :polar, abs ** other, arg * other)
     else
       coerce_bin other, :**
     end
@@ -238,7 +267,7 @@ class Complex
   def == other
     if other.is_a?(Complex)
       @real == other.real && @imaginary == other.imaginary
-    elsif other.is_a?(Numeric)
+    elsif other.is_a?(Numeric) && other.real?
       @real == other && @imaginary == 0
     else
       other == self
@@ -261,7 +290,7 @@ class Complex
   def coerce other
     if other.is_a?(Complex)
       [other, self]
-    elsif other.is_a?(Numeric)
+    elsif other.is_a?(Numeric) && other.real?
       [Primitive.rb_complex_raw(other, 0), self]
     else
       raise TypeError, "#{other.class} can't be coerced into Complex"
@@ -277,7 +306,8 @@ class Complex
   # @frozen
   #: (untyped) -> bool
   def eql? other
-    other.is_a?(Complex) && @real.eql?(other.real) && @imaginary.eql?(other.imaginary)
+    other.is_a?(Complex) && @real.class == other.real.class &&
+      @imaginary.class == other.imaginary.class && self == other
   end
 
   #: () -> Complex
@@ -291,11 +321,7 @@ class Complex
     Primitive.rb_complex_raw(@real, -@imaginary)
   end
 
-  # @frozen
-  #: () -> Complex
-  def conj
-    conjugate
-  end
+  alias conj conjugate
 
   # Exact when a part is zero, as CRuby's `rb_complex_abs`.
   # @frozen
@@ -312,11 +338,7 @@ class Complex
     end
   end
 
-  # @frozen
-  #: () -> Numeric
-  def magnitude
-    abs
-  end
+  alias magnitude abs
 
   # @frozen
   #: () -> Numeric
@@ -339,7 +361,7 @@ class Complex
   # @frozen
   #: () -> nil
   def infinite?
-    finite? ? nil : 1
+    @real.infinite? || @imaginary.infinite? ? 1 : nil
   end
 
   # @frozen
@@ -375,7 +397,11 @@ class Complex
   # @frozen
   #: () -> Rational
   def to_r
-    real_part("Rational").to_r
+    # Unlike the other conversions, a Float zero imaginary part is fine here.
+    unless @imaginary.is_a?(Float) ? @imaginary.zero? : @imaginary == 0
+      raise RangeError, "can't convert #{self} into Rational"
+    end
+    @real.to_r
   end
 
   # @frozen
@@ -409,6 +435,83 @@ class Complex
     a.__send__(op, b)
   end
 
+  # CRuby's `comp_mul`: a zero part times a finite Float stays a signed zero
+  # instead of becoming NaN when the other factor is infinite.
+  # @frozen
+  #: (Numeric, Numeric, Numeric, Numeric) -> Complex
+  def comp_mul ar, ai, br, bi
+    arz = ar == 0
+    aiz = ai == 0
+    brz = br == 0
+    biz = bi == 0
+    Primitive.rb_complex_raw(
+      safe_mul(ar, br, arz, brz) - safe_mul(ai, bi, aiz, biz),
+      safe_mul(ar, bi, arz, biz) + safe_mul(ai, br, aiz, brz)
+    )
+  end
+
+  # @frozen
+  #: (Numeric, Numeric, bool, bool) -> Numeric
+  def safe_mul a, b, az, bz
+    a = a < 0 ? -1.0 : 1.0 if !az && bz && a.is_a?(Float) && !a.nan?
+    b = b < 0 ? -1.0 : 1.0 if !bz && az && b.is_a?(Float) && !b.nan?
+    a * b
+  end
+
+  # CRuby's `complex_pow_for_special_angle`: on an axis or a diagonal the
+  # power is exact, nil anywhere else.
+  # @frozen
+  #: (Integer) -> Complex?
+  def pow_for_special_angle other
+    if @imaginary == 0
+      x = @real
+      dir = 0
+    elsif @real == 0
+      x = @imaginary
+      dir = 2
+    elsif @real == @imaginary
+      x = @real
+      dir = 1
+    elsif @real == -@imaginary
+      x = @imaginary
+      dir = 3
+    else
+      return nil
+    end
+    if x < 0
+      x = -x
+      dir += 4
+    end
+    if dir.even?
+      zx = x ** other
+    else
+      zx = (2 * x * x) ** (other / 2)
+      zx *= x if other.odd?
+    end
+    # The (real, imag) signs of each of the eight directions.
+    z_dir = (dir * other) % 8
+    Primitive.rb_complex_raw(
+      special_part(zx, [1, 1, 0, -1, -1, -1, 0, 1][z_dir]),
+      special_part(zx, [0, 1, 1, 1, 0, -1, -1, -1][z_dir])
+    )
+  end
+
+  # @frozen
+  #: (Numeric, Integer) -> Numeric
+  def special_part zx, sign
+    if sign > 0
+      zx
+    elsif sign < 0
+      -zx
+    elsif zx.is_a?(Float)
+      0.0
+    elsif zx.is_a?(Rational)
+      Primitive.rb_rational_raw(0, 1)
+    else
+      0
+    end
+  end
+
   # CRuby's `rb_rational_canonicalize`: a whole Rational is an Integer.
   # @frozen
   #: (untyped) -> Numeric
@@ -421,7 +524,11 @@ class Complex
   # @frozen
   #: (Numeric, Numeric) -> String
   def format_parts re, im
-    neg = @imaginary.is_a?(Float) && @imaginary.zero? ? (1.0 / @imaginary).negative? : @imaginary.negative?
+    neg = if @imaginary.is_a?(Float)
+      !@imaginary.nan? && (@imaginary < 0.0 || (@imaginary.zero? && 1.0 / @imaginary < 0.0))
+    else
+      @imaginary < 0
+    end
     sign = neg ? "-" : "+"
     star = im.end_with?("0", "1", "2", "3", "4", "5", "6", "7", "8", "9") ? "" : "*"
     "#{re}#{sign}#{im}#{star}i"
@@ -456,6 +563,13 @@ class Complex
 end
 
 class Numeric
+  # @frozen
+  #: () -> Numeric
+  def abs
+    Primitive.send(self, :<, 0) ? Primitive.send(self, :-@) : self
+  end
+  alias magnitude abs
+
   # @frozen
   #: () -> bool
   def real?
