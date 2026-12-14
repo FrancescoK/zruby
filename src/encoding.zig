@@ -941,6 +941,12 @@ pub const REncoding = struct {
         for (table.consts) |c| {
             _ = try rt.constSet(rt.cEncoding, try rt.intern(c.name), of(rt, c.index));
         }
+        {
+            const uv = scope.holdRef(try rt.newFrozenString(@import("build_options").unicode_version));
+            @import("object.zig").markShareable(uv.get());
+            const id_uv = try rt.intern("UNICODE_VERSION");
+            try rt.constSet(rt.cEncoding, id_uv, uv.get());
+        }
 
         _ = setlocale(LC_CTYPE, "");
         const codeset_z = nl_langinfo(CODESET);

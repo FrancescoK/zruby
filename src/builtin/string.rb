@@ -1690,4 +1690,24 @@ class String
       out
     end
   end
+
+  # @frozen
+  #: (?untyped) -> String
+  def unicode_normalize form = :nfc
+    ::Kernel.require "unicode_normalize/normalize.rb" unless defined?(::UnicodeNormalize::REGEXP_C)
+    ::UnicodeNormalize.normalize(self, form)
+  end
+
+  # @frozen
+  #: (?untyped) -> self
+  def unicode_normalize! form = :nfc
+    replace(unicode_normalize(form))
+  end
+
+  # @frozen
+  #: (?untyped) -> bool
+  def unicode_normalized? form = :nfc
+    ::Kernel.require "unicode_normalize/normalize.rb" unless defined?(::UnicodeNormalize::REGEXP_C)
+    ::UnicodeNormalize.normalized?(self, form)
+  end
 end
