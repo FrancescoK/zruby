@@ -56,9 +56,9 @@ pub const RMethodType = struct {
         return Value.fromHeapPtr(mt);
     }
 
-    pub fn format(self: *const RMethodType, rt: *const Runtime, buf: []u8) []const u8 {
+    pub fn format(self: *const RMethodType, rt: *const Runtime, lock: Lock, buf: []u8) []const u8 {
         var w = std.Io.Writer.fixed(buf);
-        switch (self.lock) {
+        switch (lock) {
             .final => w.writeAll("@final ") catch {},
             .frozen => w.writeAll("@frozen ") catch {},
             .none => {},

@@ -19,7 +19,15 @@ pub const Param = struct {
     check: Check,
 };
 
-pub const Lock = enum(u8) { none, frozen, final };
+pub const Lock = enum(u8) {
+    none,
+    frozen,
+    final,
+
+    pub fn merge(a: Lock, b: Lock) Lock {
+        return if (@intFromEnum(a) > @intFromEnum(b)) a else b;
+    }
+};
 
 pub const Annotations = struct {
     params: []const Param = &.{},
@@ -323,7 +331,7 @@ pub fn read(arena: std.mem.Allocator, comments: []const []const u8, shape: Shape
         const body = if (text.len > 0 and text[0] == '#') text[1..] else continue;
         const trimmed = std.mem.trimStart(u8, body, " \t");
         if (tagLock(trimmed)) |tagged| {
-            if (@backingInt(tagged) > @backingInt(lock)) lock = tagged;
+            lock = lock.merge(tagged);
             continue;
         }
         // Prose stays prose: only a line that starts like an annotation is parsed, and

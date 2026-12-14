@@ -681,6 +681,44 @@ test "@frozen stops redefinition, and @final overriding too" {
     ));
 }
 
+test "@frozen and @final work on alias, leaving the original method's lock unchanged" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    // Rational#quo and Complex#quo are frozen aliases of unlocked `/`.
+    const got = try vm.evalString(mem,
+        \\def try_it
+        \\  yield
+        \\  :allowed
+        \\rescue => e
+        \\  e.message
+        \\end
+        \\[
+        \\  Rational.instance_method(:quo) == Rational.instance_method(:/),
+        \\  Complex.instance_method(:quo) == Complex.instance_method(:/),
+        \\  try_it { class Rational; def quo(o) = 1; end },
+        \\  try_it { class Complex; def quo(o) = 1; end },
+        \\  try_it { class Rational; def /(o) = 1; end },
+        \\  try_it { class Complex; def /(o) = 1; end },
+        \\].inspect
+    );
+    try testing.expectEqualStrings("[true, true, \"can't redefine frozen method Rational#quo\", \"can't redefine frozen method Complex#quo\", :allowed, :allowed]", got.cast(RString).slice());
+
+    const open = try Process.init(mem);
+    defer open.deinit(mem);
+    open.setRelaxed();
+    try testing.expectEqual(Value.fromInt(99), try open.evalString(mem,
+        \\class A
+        \\  def orig = 1
+        \\  # @final
+        \\  alias fin orig
+        \\end
+        \\class A; def fin = 99; end
+        \\A.new.fin
+    ));
+}
+
 test "is_a?, kind_of?, and Module#=== are final" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);

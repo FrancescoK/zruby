@@ -158,6 +158,7 @@ class Rational
     end
   end
 
+  # @frozen
   alias quo /
 
   #: (Numeric) -> Numeric

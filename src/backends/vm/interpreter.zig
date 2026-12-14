@@ -2261,7 +2261,7 @@ pub const VM = struct {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
-                self.rt.aliasMethod(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId()) catch |err| {
+                self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4803,7 +4803,7 @@ pub const PushArg = bitpack struct(u64) { op: Op, src: u8, _pad: u48 = 0 };
 pub const PushCount = bitpack struct(u64) { op: Op, _pad0: u8 = 0, count: u16, _pad: u32 = 0 };
 pub const LoadIncoming = bitpack struct(u64) { op: Op, dst: u8, back: u16, _pad: u32 = 0 };
 pub const DropArgs = bitpack struct(u64) { op: Op, dynamic: bool, _pad0: u7 = 0, count: u16, _pad: u32 = 0 };
-pub const Alias = bitpack struct(u64) { op: Op, cref: u8, new_name: u8, old_name: u8, _pad: u32 = 0 };
+pub const Alias = bitpack struct(u64) { op: Op, cref: u8, new_name: u8, old_name: u8, lock: function_mod.Lock = .none, _pad: u24 = 0 };
 
 pub const Encoded = union(Op) {
     alen: Mov,
@@ -5622,6 +5622,7 @@ const Pools = struct {
                 .cref = try p.reg(x.cref),
                 .new_name = try p.reg(x.new_name),
                 .old_name = try p.reg(x.old_name),
+                .lock = x.lock,
             }),
             .invokebuiltin => |x| @bitCast(InvokeBuiltin{
                 .op = .invokebuiltin,
@@ -6336,7 +6337,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .hget => |x| .{ .hget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
-        .alias => |x| .{ .alias = .{ .cref = x.cref, .new_name = x.new_name, .old_name = x.old_name } },
+        .alias => |x| .{ .alias = .{ .cref = x.cref, .new_name = x.new_name, .old_name = x.old_name, .lock = x.lock } },
         .strivar => |x| .{ .strivar = .{
             .recv = x.recv,
             .name = try symbolAt(rt, iseq, x.sym),
@@ -6918,6 +6919,8 @@ test "every instruction survives a trip through the ISeq" {
         .{ .hset = .{ .recv = 1, .key = 2, .value = 3 } },
         .{ .hget = .{ .recv = 1, .key = 2 } },
         .{ .alias = .{ .cref = 1, .new_name = 2, .old_name = 3 } },
+        .{ .alias = .{ .cref = 1, .new_name = 2, .old_name = 3, .lock = .frozen } },
+        .{ .alias = .{ .cref = 1, .new_name = 2, .old_name = 3, .lock = .final } },
         .{ .strivar = .{ .recv = 1, .name = "@ivar", .src = 2 } },
         .{ .ldrivar = .{ .dst = 1, .recv = 2, .name = "@ivar" } },
         .{ .strselfivar = .{ .name = "@ivar", .src = 2 } },
@@ -9615,6 +9618,53 @@ test "ZRuby::Types.of introspects ivar and method types in debug builds" {
         \\   ZRuby::Types.of(Foo.instance_method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
         \\   ZRuby::Types.of(Foo.new.method(:go)) == "@final (n: Integer, s: String) -> M::Bar" &&
         \\   ZRuby::Types.of(Foo.instance_method(:untyped_m)).nil?
+    ));
+}
+
+test "ZRuby::Types.of reports each alias's own lock" {
+    if (!build_options.debug_types) return error.SkipZigTest;
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+        \\ class A
+        \\   # @final
+        \\   #: (Integer) -> Integer
+        \\   def fin(n) = n
+        \\
+        \\   alias copy_fin fin
+        \\
+        \\   #: (Integer) -> Integer
+        \\   def typed(n) = n
+        \\
+        \\   # @frozen
+        \\   alias fro_typed typed
+        \\
+        \\   def untyped = 1
+        \\
+        \\   # @frozen
+        \\   alias fro_untyped untyped
+        \\
+        \\   # @final
+        \\   def untyped_fin = 2
+        \\
+        \\   alias copy_untyped_fin untyped_fin
+        \\ end
+        \\ ZRuby::Types.of(A.instance_method(:fin)) == "@final (n: Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:copy_fin)) == "(n: Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:fro_typed)) == "@frozen (n: Integer) -> Integer" &&
+        \\   ZRuby::Types.of(A.instance_method(:fro_untyped)) == "@frozen () -> untyped" &&
+        \\   ZRuby::Types.of(A.instance_method(:copy_untyped_fin)).nil? &&
+        \\   ZRuby::Types.of(A)[:methods] == {
+        \\     fin: "@final (n: Integer) -> Integer",
+        \\     copy_fin: "(n: Integer) -> Integer",
+        \\     typed: "(n: Integer) -> Integer",
+        \\     fro_typed: "@frozen (n: Integer) -> Integer",
+        \\     fro_untyped: "@frozen () -> untyped",
+        \\     untyped_fin: "@final () -> untyped",
+        \\   }
     ));
 }
 

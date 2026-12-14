@@ -3444,11 +3444,18 @@ pub const Compiler = struct {
     }
 
     fn taggedFinal(cc: *const Compiler, node: *const c.pm_node_t) bool {
+        return cc.leadingLock(node) == .final;
+    }
+
+    fn leadingLock(cc: *const Compiler, node: *const c.pm_node_t) rbs.Lock {
+        var lock: rbs.Lock = .none;
         var it = prism.leadingComments(cc.parser, node);
         while (it.next()) |cm| {
-            if (rbs.tagOf(cm.text) == .final) return true;
+            const tag = rbs.tagOf(cm.text) orelse continue;
+            lock = lock.merge(tag);
+            if (lock == .final) return .final;
         }
-        return false;
+        return lock;
     }
 
     /// The rbs-inline annotations on a method. A user method's are checks: each
@@ -5255,7 +5262,7 @@ pub const Compiler = struct {
         const cref = try scope.pushLoadCref();
         const new_name = try self.compileNode(scope, node.*.new_name);
         const old_name = try self.compileNode(scope, node.*.old_name);
-        try scope.pushAliasMethod(cref, new_name, old_name);
+        try scope.pushAliasMethod(cref, new_name, old_name, self.leadingLock(@ptrCast(node)));
         // The LIR op writes no register, so returning the insn would leave `leave`
         // reading a slot nothing defines. CRuby's `set_method_alias` returns nil too.
         return scope.pushLoadNil();
