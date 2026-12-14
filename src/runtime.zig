@@ -3626,8 +3626,13 @@ pub const Runtime = struct {
     }
 
     pub fn findMethodMissing(self: *Runtime, recv: Value) ?Value {
-        const m = self.findMethod(recv, self.id_method_missing) orelse return null;
-        const def = m.cast(RMethod).body();
+        const class = self.classOf(recv);
+        var m = self.findInstanceMethod(class, self.id_method_missing) orelse return null;
+        var def = m.cast(RMethod).body();
+        if (def.kind == .zsuper) {
+            m = self.resolveZSuper(class, m) orelse return null;
+            def = m.cast(RMethod).body();
+        }
         if (def.kind == .native and def.func() == @intFromPtr(comptime nativeWrap(methodMissingDefault).func)) return null;
         return m;
     }
