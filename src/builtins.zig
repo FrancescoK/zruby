@@ -5071,7 +5071,7 @@ test "case/in binds through nested patterns, tries each offset of a find pattern
 
 test "a parenthesized pattern groups, and an arm after the first can hold a begin/ensure" {
     try expectEvalString(
-        \\[["!=", 2, [1], :none], [1, 5, :e]]
+        \\[["!=", 2, [1], :none], [1, 5, :e], [2, 1]]
     ,
         \\def g(x)
         \\  case x
@@ -5094,6 +5094,13 @@ test "a parenthesized pattern groups, and an arm after the first can hold a begi
         \\    end
         \\  end
         \\end
-        \\[[g({op: "!="}), g(2), g([[1]]), g(:x)], [f(1), f(2), $ran]].inspect
+        \\o = Object.new
+        \\$calls = 0
+        \\def o.deconstruct = ($calls += 1; [1, 2])
+        \\picked = case o
+        \\         in ([0, _] | [9]) then :no
+        \\         in ([1, y]) then y
+        \\         end
+        \\[[g({op: "!="}), g(2), g([[1]]), g(:x)], [f(1), f(2), $ran], [picked, $calls]].inspect
     );
 }
