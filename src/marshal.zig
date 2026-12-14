@@ -1186,6 +1186,18 @@ const Loader = struct {
                     const elem = try self.readObject();
                     self.rt.heap.writeRef(v.get(), &v.get().cast(RStruct).values()[i], elem);
                 }
+                // The instance variables come before `leave`, which may freeze.
+                if (ivp) |p| {
+                    if (p.*) {
+                        var has_enc = false;
+                        try self.readIvars(v.get(), &has_enc);
+                        p.* = false;
+                    }
+                }
+                // Data#initialize freezes, and CRuby's rb_struct_initialize does too.
+                if (self.rt.lookupConstant("Data")) |data| {
+                    if (isSubclassOf(klass.get(), data)) try object.freeze(self.rt, v.get());
+                }
                 return self.leave(v.get(), false);
             },
             TYPE_USRMARSHAL => {

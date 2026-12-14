@@ -5071,7 +5071,7 @@ test "case/in binds through nested patterns, tries each offset of a find pattern
 
 test "Marshal dumps and loads a Struct with its members, links and instance variables" {
     try expectEvalString(
-        \\["\x04\b[\aS:\x06P\a:\x06ai\x06:\x06b[\x06i\a@\x06", true, 9, [1, [2]], [:x], true, true]
+        \\["\x04\b[\aS:\x06P\a:\x06ai\x06:\x06b[\x06i\a@\x06", true, 9, [1, [2]], [:x], true, true, [true, 9], [true, false]]
     ,
         \\P = Struct.new(:a, :b)
         \\K = Struct.new(:x, keyword_init: true)
@@ -5084,7 +5084,11 @@ test "Marshal dumps and loads a Struct with its members, links and instance vari
         \\Q = renamed
         \\bad = Marshal.dump(Q.new(1, 2)).sub("\x06Q", "\x06P")
         \\clash = (Marshal.load(bad) rescue $!.class)
+        \\frozen = Marshal.load(Marshal.dump(s), freeze: true)
+        \\D = Data.define(:a)
+        \\data = Marshal.load(Marshal.dump(D.new(a: [1])))
         \\[dumped, back[0].equal?(back[1]), back[0].instance_variable_get(:@iv), back[0].to_a, back[2].to_a,
-        \\ clash == TypeError, Marshal.load(Marshal.dump(P.new(1, 2)), freeze: true).frozen?].inspect
+        \\ clash == TypeError, Marshal.load(Marshal.dump(P.new(1, 2)), freeze: true).frozen?,
+        \\ [frozen.frozen?, frozen.instance_variable_get(:@iv)], [data.frozen?, data.a.frozen?]].inspect
     );
 }
