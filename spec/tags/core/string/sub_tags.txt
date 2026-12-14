@@ -1,2 +1,0 @@
-fails:String#sub with pattern and block sets $~ for access from the block
-fails:String#sub! with pattern and block sets $~ for access from the block

@@ -2813,6 +2813,11 @@ pub const Runtime = struct {
         switch (def.kind) {
             .native => {
                 const func: NativeFn = @ptrFromInt(def.func());
+                const scope = self.newScope();
+                defer scope.release();
+                const saved_blk = scope.holdRef(self.ec().passed_block);
+                self.ec().passed_block = blk;
+                defer self.ec().passed_block = saved_blk.get();
                 return func(self, recv, args);
             },
             .cext => {

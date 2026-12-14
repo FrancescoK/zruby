@@ -1306,6 +1306,16 @@ pub const RString = extern struct {
     }
 
     fn strToSym(rt: *Runtime, recv: Value) Error!Value {
+        if (recv.coderange() == .broken) {
+            const scope = rt.newScope();
+            defer scope.release();
+            const enc_name = recv.encodingIndex().inspectName();
+            const shown = scope.holdRef(try strInspect(rt, recv));
+            return rt.raisef(rt.eEncodingError, "invalid symbol in encoding {s} :{s}", .{
+                enc_name,
+                shown.get().cast(RString).slice(),
+            });
+        }
         return Value.fromSymbolId(try rt.internWithEncoding(recv.cast(RString).slice(), recv.encodingIndex()));
     }
 
@@ -1408,11 +1418,17 @@ pub const RString = extern struct {
         defer scope.release();
         const recv_h = scope.holdRef(recv);
         const pat_h = scope.holdRef(args[0]);
-        const pos = if (args.len == 2) try toIndex(rt, args[1]) else 0;
-        const m = try regexp.reverseMatch(rt, pat_h.get(), recv_h.get(), pos, .match_data);
-        const blk = rt.vm.ec.passed_block;
-        if (!m.isNil() and !blk.isNil()) {
-            return rt.vm.callBlock(blk, &.{m});
+        const pos_h = if (args.len == 2) scope.holdRef(args[1]) else null;
+        const blk_h = scope.holdRef(rt.vm.ec.passed_block);
+
+        const re_h = scope.holdRef(try regexp.toRegexp(rt, pat_h.get(), recv_h.get()));
+        const id_match = try rt.intern("match");
+        const m = if (pos_h) |p|
+            try rt.funcall(re_h.get(), id_match, &.{ recv_h.get(), p.get() })
+        else
+            try rt.funcall(re_h.get(), id_match, &.{recv_h.get()});
+        if (!m.isNil() and !blk_h.get().isNil()) {
+            return rt.vm.callBlock(blk_h.get(), &.{m});
         }
         return m;
     }
@@ -1748,13 +1764,31 @@ pub const RString = extern struct {
     }
 
     fn strFormat(rt: *Runtime, recv: Value, arg: Value) Error!Value {
-        const fmt = recv.cast(RString).slice();
-        // CRuby's `rb_str_format_m`: an Array argument *is* the argument list, so
-        // `"%s-%s" % [a, b]` fills both directives rather than printing the Array.
-        if (arg.isArray()) {
-            return @import("sprintf.zig").format(rt, fmt, arg.cast(RArray).slice());
+        const scope = rt.newScope();
+        defer scope.release();
+        const fmt_h = scope.holdRef(recv);
+        const arg_h = scope.holdRef(arg);
+        // CRuby's `rb_str_format_m`: an Array argument (or `#to_ary`) *is* the argument
+        // list, so `"%s-%s" % [a, b]` fills both directives rather than printing the Array.
+        if (arg_h.get().isArray()) {
+            return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .array = arg_h });
         }
-        return @import("sprintf.zig").format(rt, fmt, &.{arg});
+        const id_to_ary = try rt.intern("to_ary");
+        if (try object.RObject.checkRespondTo(rt, arg_h.get(), Value.fromSymbolId(id_to_ary))) {
+            const converted = try rt.dispatch(id_to_ary, arg_h.get(), &.{});
+            if (!converted.isNil()) {
+                if (!converted.isArray()) {
+                    return rt.raisef(rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{
+                        rt.nameOfClassOf(arg_h.get()),
+                        rt.nameOfClassOf(arg_h.get()),
+                        rt.nameOfClassOf(converted),
+                    });
+                }
+                const ary_h = scope.holdRef(converted);
+                return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .array = ary_h });
+            }
+        }
+        return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .single = arg_h });
     }
 
     pub fn init(rt: *Runtime, bytes: []const u8, class: Value) !Value {
