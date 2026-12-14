@@ -11,7 +11,6 @@ load_error	spec/ruby/core/kernel/eval_spec.rb
 timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
-NotImplemented	spec/ruby/core/kernel/sprintf_spec.rb
 load_error	spec/ruby/core/marshal/dump_spec.rb
 load_error	spec/ruby/core/marshal/load_spec.rb
 timeout	spec/ruby/core/math/sqrt_spec.rb

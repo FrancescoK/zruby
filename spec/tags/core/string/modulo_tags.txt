@@ -1,0 +1,6 @@
+incompatible(utf8-only):String#% returns a String in the same encoding as the format String if compatible
+incompatible(utf8-only):String#% raises Encoding::CompatibilityError if both encodings are ASCII compatible and there are not ASCII characters
+incompatible(utf8-only):String#% %c raises error when a codepoint isn't representable in an encoding of a format string
+incompatible(utf8-only):String#% %c uses the encoding of the format string to interpret codepoints
+incompatible(utf8-only):String#% output's encoding is the same as the format string if passed value is encoding-compatible
+incompatible(utf8-only):String#% output's encoding raises if a compatible encoding can't be found
