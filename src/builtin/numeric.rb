@@ -634,6 +634,12 @@ class Numeric
   end
 
   # @frozen
+  #: () -> self?
+  def nonzero?
+    Primitive.send(self, :zero?) ? nil : self
+  end
+
+  # @frozen
   #: (untyped) -> [Numeric, Numeric]
   def coerce other
     return [other, self] if instance_of?(other.class)
