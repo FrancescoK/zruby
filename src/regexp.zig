@@ -928,16 +928,21 @@ pub fn charPosToByte(rt: *Runtime, subject: Value, pos: i64) Error!?usize {
 
 /// The `String`-side spelling: the pattern is the argument. A String pattern is
 /// compiled on the spot, which is what makes `"ab".match("a")` work.
+pub fn toRegexp(rt: *Runtime, pattern: Value, subject: Value) Error!Value {
+    if (isRegexp(pattern)) return pattern;
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(subject);
+    const pat = if (pattern.isString()) pattern else try encoding.REncoding.coerceToStr(rt, pattern);
+    const src = try rt.dupFrozenString(pat);
+    return RRegexp.init(rt, src, .{ .fixed_encoding = !held.get().asciiOnly() });
+}
+
 pub fn reverseMatch(rt: *Runtime, pattern: Value, subject: Value, pos: i64, want: MatchWant) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(subject);
-    const re = if (isRegexp(pattern)) pattern else blk: {
-        const pat = if (pattern.isString()) pattern else try encoding.REncoding.coerceToStr(rt, pattern);
-        const src = try rt.dupFrozenString(pat);
-        break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !held.get().asciiOnly() });
-    };
-    const re_h = scope.holdRef(re);
+    const re_h = scope.holdRef(try toRegexp(rt, pattern, held.get()));
     const from = try charPosToByte(rt, held.get(), pos) orelse {
         if (want == .boolean) return Value.qfalse;
         return rt.setBackref(Value.qnil);

@@ -1418,11 +1418,17 @@ pub const RString = extern struct {
         defer scope.release();
         const recv_h = scope.holdRef(recv);
         const pat_h = scope.holdRef(args[0]);
-        const pos = if (args.len == 2) try toIndex(rt, args[1]) else 0;
-        const m = try regexp.reverseMatch(rt, pat_h.get(), recv_h.get(), pos, .match_data);
-        const blk = rt.vm.ec.passed_block;
-        if (!m.isNil() and !blk.isNil()) {
-            return rt.vm.callBlock(blk, &.{m});
+        const pos_h = if (args.len == 2) scope.holdRef(args[1]) else null;
+        const blk_h = scope.holdRef(rt.vm.ec.passed_block);
+
+        const re_h = scope.holdRef(try regexp.toRegexp(rt, pat_h.get(), recv_h.get()));
+        const id_match = try rt.intern("match");
+        const m = if (pos_h) |p|
+            try rt.funcall(re_h.get(), id_match, &.{ recv_h.get(), p.get() })
+        else
+            try rt.funcall(re_h.get(), id_match, &.{recv_h.get()});
+        if (!m.isNil() and !blk_h.get().isNil()) {
+            return rt.vm.callBlock(blk_h.get(), &.{m});
         }
         return m;
     }
