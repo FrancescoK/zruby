@@ -1290,7 +1290,10 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
         const item = if (ngroups == 1)
             try RString.substr(rt, subject.get(), range[0], range[1] - range[0])
         else blk: {
-            const inner = scope.holdRef(try rt.newArray(ngroups - 1));
+            // Its own scope: a handle per match would overflow the handle stack.
+            const match_scope = rt.newScope();
+            defer match_scope.release();
+            const inner = match_scope.holdRef(try rt.newArray(ngroups - 1));
             for (groups.items[i * (ngroups - 1) ..][0 .. ngroups - 1]) |g| {
                 const v = if (g[0] > g[1]) Value.qnil else try RString.substr(rt, subject.get(), g[0], g[1] - g[0]);
                 try inner.get().cast(RArray).push(rt, v);

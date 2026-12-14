@@ -5068,3 +5068,12 @@ test "case/in binds through nested patterns, tries each offset of a find pattern
         \\[t([1, [2, 3]]), t([0, :x, 9, 10]), t({name: "B", z: 1}), t(500), picked, ($calls == 1), (5 in String), first, missing, key].inspect
     );
 }
+
+test "String#scan with groups returns more matches than the handle stack holds" {
+    try expectEvalString(
+        \\[1000, ["a", "1"], [nil, "b"]]
+    ,
+        \\r = ("a1 " * 1000).scan(/(a)(\d)/)
+        \\[r.size, r.last, "b".scan(/(a)?(b)/).first].inspect
+    );
+}
