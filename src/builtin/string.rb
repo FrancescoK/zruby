@@ -195,7 +195,8 @@ class String
       return self
     end
     sep = Primitive.coerce_to(sep, :str)
-    len = bytesize
+    snap = frozen? ? self : String.new(self)
+    len = snap.bytesize
     if sep.empty?
       start = 0
       at = 0
@@ -206,8 +207,8 @@ class String
         cut = 0
         step = 0
         while at < len
-          cr = (getbyte(at) == 13 && at + 1 < len) ? 1 : 0
-          if getbyte(at + cr) == 10
+          cr = (snap.getbyte(at) == 13 && at + 1 < len) ? 1 : 0
+          if snap.getbyte(at + cr) == 10
             step = cr + 1
             break if eol == at
             at += step
@@ -223,7 +224,7 @@ class String
         end
         break if start.nil?
         cut = 0 if step == 0
-        yield byteslice(start, at - start + (chomp ? cut : step))
+        yield snap.byteslice(start, at - start + (chomp ? cut : step))
         start = nil
         eol = nil
       end
@@ -233,22 +234,22 @@ class String
     newline = sep == "\n"
     start = 0
     while start < len
-      hit = Primitive.rb_str_index(self, sep, start)
+      hit = Primitive.rb_str_index(snap, sep, start)
       break if hit.nil?
       stop = hit + sep.bytesize
       last = stop
       if chomp
         if newline
           last -= 1
-          last -= 1 if last > start && getbyte(last - 1) == 13
+          last -= 1 if last > start && snap.getbyte(last - 1) == 13
         else
           last = hit
         end
       end
-      yield byteslice(start, last - start)
+      yield snap.byteslice(start, last - start)
       start = stop
     end
-    yield byteslice(start, len - start) if start < len
+    yield snap.byteslice(start, len - start) if start < len
     self
   end
 
@@ -412,11 +413,15 @@ class String
     len = length
     pos = Primitive.coerce_to(offset, :long)
     pos += len if pos < 0
-    return nil if pos < 0 || pos > len
     if substr.is_a?(Regexp)
-      m = substr.match(pos == 0 ? self : self[pos, len - pos])
-      m ? pos + m.begin(0) : nil
+      if pos < 0 || pos > len
+        Primitive.rb_backref_set(nil)
+        return nil
+      end
+      m = substr.match(self, pos)
+      m ? m.begin(0) : nil
     else
+      return nil if pos < 0 || pos > len
       sub = Primitive.coerce_to(substr, :str)
       byte_pos = pos == 0 ? 0 : self[0, pos].bytesize
       hit = Primitive.rb_str_index(self, sub, byte_pos)
@@ -1256,6 +1261,10 @@ class String
   def lstrip_offset stop
     at = 0
     at += 1 while at < stop && strip_byte?(getbyte(at))
+    if at < stop && getbyte(at) >= 0x80 && encoding == Encoding::UTF_8
+      n = stop - at
+      byteslice(at, n > 4 ? 4 : n).ord
+    end
     at
   end
 
@@ -1263,6 +1272,7 @@ class String
   # @frozen
   #: (Integer) -> Integer
   def rstrip_offset start
+    raise Encoding::CompatibilityError, "invalid byte sequence in #{encoding}" unless valid_encoding?
     at = bytesize
     at -= 1 while at > start && strip_byte?(getbyte(at - 1))
     at

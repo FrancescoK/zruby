@@ -1,9 +1,5 @@
-fails:String#encode when passed options calls #to_hash to convert the object
-fails:String#encode when passed to, options calls #to_hash to convert the options object
-fails:String#encode when passed to, from, options calls #to_hash to convert the options object
-fails:String#encode! when passed options calls #to_hash to convert the object
-fails:String#encode! when passed to, options calls #to_hash to convert the options object
-fails:String#encode! when passed to, from, options calls #to_hash to convert the options object
+incompatible(utf8-only):String#encode when passed to, options calls #to_hash to convert the options object
+incompatible(utf8-only):String#encode! when passed to, options calls #to_hash to convert the options object
 incompatible(utf8-only):String#encode when passed no options transcodes to Encoding.default_internal when set
 incompatible(utf8-only):String#encode when passed to encoding accepts a String argument
 incompatible(utf8-only):String#encode when passed to encoding calls #to_str to convert the object to an Encoding

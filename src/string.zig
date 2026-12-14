@@ -1306,6 +1306,16 @@ pub const RString = extern struct {
     }
 
     fn strToSym(rt: *Runtime, recv: Value) Error!Value {
+        if (recv.coderange() == .broken) {
+            const scope = rt.newScope();
+            defer scope.release();
+            const enc_name = recv.encodingIndex().inspectName();
+            const shown = scope.holdRef(try strInspect(rt, recv));
+            return rt.raisef(rt.eEncodingError, "invalid symbol in encoding {s} :{s}", .{
+                enc_name,
+                shown.get().cast(RString).slice(),
+            });
+        }
         return Value.fromSymbolId(try rt.internWithEncoding(recv.cast(RString).slice(), recv.encodingIndex()));
     }
 

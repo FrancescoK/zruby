@@ -1,4 +1,2 @@
 incompatible(utf8-only):String#scrub with a default replacement replaces invalid byte sequences when using ASCII as the input encoding
 incompatible(utf8-only):String#scrub with a custom replacement replaces invalid byte sequences in frozen strings
-fails:String#scrub with a block replaces invalid byte sequences
-fails:String#scrub with a block returns String instances when called on a subclass

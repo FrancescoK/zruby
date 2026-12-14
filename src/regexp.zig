@@ -883,6 +883,7 @@ pub const RMatchData = struct {
         try rt.defineFrozenMethod(rt.cMatchData, "post_match", mdPostMatch);
         try rt.defineFrozenMethod(rt.cMatchData, "begin", mdBegin);
         try rt.defineFrozenMethod(rt.cMatchData, "end", mdEnd);
+        try rt.defineFrozenMethod(rt.cMatchData, "offset", mdOffset);
         try rt.defineFrozenMethod(rt.cMatchData, "byteoffset", mdByteoffset);
         try rt.defineFrozenMethod(rt.cMatchData, "string", mdString);
         try rt.defineFrozenMethod(rt.cMatchData, "regexp", mdRegexp);
@@ -1137,19 +1138,23 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
 
     // `$~` is the last match, which needs a search of its own: the region above
     // is reused and gone by now.
-    if (last) |at| {
-        const scope = rt.newScope();
-        defer scope.release();
-        const recv_h = scope.holdRef(recv);
-        const re = if (isRegexp(pattern)) pattern else blk: {
-            const src = try rt.dupFrozenString(try builtinRegQuote(rt, pattern));
-            break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !recv_h.get().asciiOnly() });
-        };
-        _ = try RRegexp.matchAgainst(rt, re, recv_h.get(), at, false);
-    } else {
-        _ = try rt.setBackref(Value.qnil);
-    }
+    try setLastMatch(rt, recv, pattern, last);
     return try rt.newStringIn(out.items, idx);
+}
+
+fn setLastMatch(rt: *Runtime, recv: Value, pattern: Value, last: ?usize) Error!void {
+    const at = last orelse {
+        _ = try rt.setBackref(Value.qnil);
+        return;
+    };
+    const scope = rt.newScope();
+    defer scope.release();
+    const recv_h = scope.holdRef(recv);
+    const re = if (isRegexp(pattern)) pattern else blk: {
+        const src = try rt.dupFrozenString(try builtinRegQuote(rt, pattern));
+        break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !recv_h.get().asciiOnly() });
+    };
+    _ = try RRegexp.matchAgainst(rt, re, recv_h.get(), at, false);
 }
 
 /// Write `repl` into `out`, substituting `\0`-`\9`, `\&` and `\\`. Anything else
@@ -1284,6 +1289,7 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
     const scope = rt.newScope();
     defer scope.release();
     const subject = scope.holdRef(recv);
+    const pat_h = scope.holdRef(pattern);
     const arr = scope.holdRef(try rt.newArray(found.items.len));
 
     for (found.items, 0..) |range, i| {
@@ -1299,6 +1305,8 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
         };
         try arr.get().cast(RArray).push(rt, item);
     }
+    const last: ?usize = if (found.items.len > 0) found.items[found.items.len - 1][0] else null;
+    try setLastMatch(rt, subject.get(), pat_h.get(), last);
     return arr.get();
 }
 
@@ -1920,18 +1928,49 @@ fn mdEnd(rt: *Runtime, recv: Value, arg: Value) Error!Value {
     return edge(rt, recv, arg, false);
 }
 
-/// `MatchData#byteoffset(n)` -> `[beg, end]` in bytes, `[nil, nil]` for a group
-/// that took no part in the match.
-fn mdByteoffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
-    const md = try castMatchData(rt, recv);
+fn mdGroupIndex(rt: *Runtime, md_h: handle.Ref, arg: Value) Error!usize {
+    _ = try castMatchData(rt, md_h.get());
     const i = if (arg.isString() or arg.isSymbol())
-        @as(i64, @intCast(try groupNumber(rt, md, try nameArg(rt, arg))))
+        @as(i64, @intCast(try groupNumber(rt, md_h.get().cast(RMatchData), try nameArg(rt, arg))))
     else
         try @import("numeric.zig").RNumeric.toLong(rt, arg);
+    const md = md_h.get().cast(RMatchData);
     if (i < 0 or i >= @as(i64, @intCast(md.num_regs))) {
         return rt.raisef(rt.eIndexError, "index {d} out of matches", .{i});
     }
-    const beg: Value, const end: Value = if (md.range(@intCast(i))) |r|
+    return @intCast(i);
+}
+
+/// `MatchData#offset(n)` -> `[beg, end]` in characters, `[nil, nil]` for a group
+/// that took no part in the match.
+fn mdOffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const md = md_h.get().cast(RMatchData);
+    const beg_v: Value, const end_v: Value = if (md.range(i)) |r| blk: {
+        const bytes = md.str.cast(RString).slice();
+        const walker = encoding.chars.Walker.init(md.str.encodingIndex(), md.str.coderange());
+        const beg = walker.count(bytes[0..r[0]]);
+        const end = beg + walker.count(bytes[r[0]..r[1]]);
+        break :blk .{ Value.fromInt(@intCast(beg)), Value.fromInt(@intCast(end)) };
+    } else .{ Value.qnil, Value.qnil };
+    const arr = try RArray.init(rt, 2, rt.cArray);
+    arr.cast(RArray).pushPresized(rt.heap, beg_v);
+    arr.cast(RArray).pushPresized(rt.heap, end_v);
+    return arr;
+}
+
+/// `MatchData#byteoffset(n)` -> `[beg, end]` in bytes, `[nil, nil]` for a group
+/// that took no part in the match.
+fn mdByteoffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const md = md_h.get().cast(RMatchData);
+    const beg: Value, const end: Value = if (md.range(i)) |r|
         .{ Value.fromInt(@intCast(r[0])), Value.fromInt(@intCast(r[1])) }
     else
         .{ Value.qnil, Value.qnil };
