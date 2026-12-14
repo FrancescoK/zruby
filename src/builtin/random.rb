@@ -1,6 +1,23 @@
 # frozen_string_literal: true
 
 class Random
+  module Formatter
+    # @frozen
+    #: (*untyped) -> untyped
+    def random_number *args
+      Random.__send__(:rand_random_number, self, args)
+    end
+
+    # @frozen
+    #: (*untyped) -> untyped
+    def rand *args
+      Random.__send__(:rand_random_number, self, args)
+    end
+  end
+
+  include Formatter
+  extend Formatter
+
   # @frozen
   #: (Integer) -> String
   def self.urandom n
@@ -34,11 +51,72 @@ class Random
   # @frozen
   #: (*untyped) -> untyped
   def self.rand *args
-    rand_random(Random, args)
+    rand_strict(Random, args)
   end
 
   class << self
     private
+
+    # @frozen
+    #: (untyped, Integer) -> String
+    def obj_random_bytes rng, n
+      v = rng.bytes(n)
+      raise TypeError, "wrong argument type #{v.class} (expected String)" unless v.is_a?(String)
+      len = v.bytesize
+      raise RangeError, "random data too short #{len}" if len < n
+      raise RangeError, "random data too long #{len}" if len > n
+      v
+    end
+
+    # @frozen
+    #: (untyped, bool) -> Float
+    def random_real rng, excl
+      return Primitive.rb_random_real(rng, excl) if rng.equal?(Random) || rng.is_a?(Random)
+      a, b = obj_random_bytes(rng, 8).unpack("LL")
+      scale = 1.0 / 9007199254740992.0
+      if excl
+        ((a >> 5) * 67108864.0 + (b >> 6)) * scale
+      else
+        ((((a << 32) | b) * 9007199254740993) >> 64) * scale
+      end
+    end
+
+    # @frozen
+    #: (untyped, Integer) -> Integer
+    def random_ulong_limited rng, limit
+      return Primitive.rb_random_ulong_limited(rng, limit) if rng.equal?(Random) || rng.is_a?(Random)
+      return 0 if limit == 0
+      w = limit.bit_length
+      if w <= 62
+        n = w > 32 ? 8 : 4
+        fmt = w > 32 ? "Q" : "L"
+        mask = (1 << w) - 1
+        full = (1 << (n * 8)) - 1
+        bits = 0
+        rest = 0
+        while true
+          if (mask & ~rest) != 0
+            bits = obj_random_bytes(rng, n).unpack1(fmt)
+            rest = full
+          end
+          val = bits & mask
+          bits >>= w
+          rest >>= w
+          return val if val <= limit
+        end
+      else
+        nwords = (w + 31) / 32
+        top_bits = w % 32
+        mask = top_bits == 0 ? 0xffffffff : (1 << top_bits) - 1
+        while true
+          words = obj_random_bytes(rng, nwords * 4).unpack("L*")
+          words[0] &= mask
+          val = 0
+          words.each { |word| val = (val << 32) | word }
+          return val if val <= limit
+        end
+      end
+    end
 
     # @frozen
     #: (untyped) -> Integer?
@@ -69,7 +147,7 @@ class Random
         return nil if restrictive
         vmax = -vmax
       end
-      Primitive.rb_random_ulong_limited(rng, vmax - 1)
+      random_ulong_limited(rng, vmax - 1)
     end
 
     # @frozen
@@ -87,7 +165,7 @@ class Random
       int_v = vmax.is_a?(Float) ? nil : check_to_int(vmax)
       if !int_v.nil?
         max = excl ? int_v - 1 : int_v
-        v = Primitive.rb_random_ulong_limited(rng, max) if max >= 0
+        v = random_ulong_limited(rng, max) if max >= 0
       else
         float_v = check_to_float(vmax)
         if !float_v.nil?
@@ -99,11 +177,11 @@ class Random
             mid = max_h + min_h
             span = max_h - min_h
             if span > 0.0
-              r = Primitive.rb_random_real(rng, excl)
+              r = random_real(rng, excl)
               return ((r - 0.5) * span) * 2.0 + mid
             end
           elsif float_v > 0.0
-            v = Primitive.rb_random_real(rng, excl) * float_v
+            v = random_real(rng, excl) * float_v
           elsif float_v == 0.0 && !excl
             v = 0.0
           end
@@ -123,33 +201,44 @@ class Random
     #: (untyped, Array) -> untyped
     def rand_random rng, args
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
-      return Primitive.rb_random_real(rng, true) if args.empty?
+      return random_real(rng, true) if args.empty?
       vmax = args[0]
-      raise ArgumentError, "invalid argument - #{vmax}" if vmax.nil?
+      return nil if vmax.nil?
 
       unless vmax.is_a?(Float)
         int_v = check_to_int(vmax)
-        unless int_v.nil?
-          v = rand_int(rng, int_v, true)
-          raise ArgumentError, "invalid argument - #{vmax}" if v.nil?
-          return v
-        end
+        return rand_int(rng, int_v, true) unless int_v.nil?
       end
 
       float_v = check_to_float(vmax)
       unless float_v.nil?
         raise Errno::EDOM unless float_v.finite?
-        raise ArgumentError, "invalid argument - #{vmax}" if float_v < 0.0
-        r = Primitive.rb_random_real(rng, true)
+        return nil if float_v < 0.0
+        r = random_real(rng, true)
         return float_v > 0.0 ? r * float_v : r
       end
 
-      v = rand_range(rng, vmax)
+      rand_range(rng, vmax)
+    end
+
+    # @frozen
+    #: (untyped, Array) -> untyped
+    def rand_strict rng, args
+      v = rand_random(rng, args)
       if v.equal?(false)
-        to_seed(vmax)
+        to_seed(args[0])
       elsif v.nil?
-        raise ArgumentError, "invalid argument - #{vmax}"
+        raise ArgumentError, "invalid argument - #{args[0]}"
       end
+      v
+    end
+
+    # @frozen
+    #: (untyped, Array) -> untyped
+    def rand_random_number rng, args
+      v = rand_random(rng, args)
+      return random_real(rng, true) if v.nil?
+      raise ArgumentError, "invalid argument - #{args[0]}" if v.equal?(false)
       v
     end
 
@@ -216,7 +305,7 @@ class Random
   # @frozen
   #: (*untyped) -> untyped
   def rand *args
-    Random.__send__(:rand_random, self, args)
+    Random.__send__(:rand_strict, self, args)
   end
 
   # @frozen

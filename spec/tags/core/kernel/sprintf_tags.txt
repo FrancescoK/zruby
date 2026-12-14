@@ -1,0 +1,4 @@
+incompatible(utf8-only):Kernel#sprintf returns a String in the same encoding as the format String if compatible
+incompatible(utf8-only):Kernel#sprintf raises Encoding::CompatibilityError if both encodings are ASCII compatible and there are not ASCII characters
+incompatible(utf8-only):Kernel#sprintf %c raises error when a codepoint isn't representable in an encoding of a format string
+incompatible(utf8-only):Kernel#sprintf %c uses the encoding of the format string to interpret codepoints

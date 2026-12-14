@@ -44,7 +44,7 @@ pub const RRange = struct {
         return recv.cast(Self).begin;
     }
 
-    /// `Range#end` / `#last`
+    /// `Range#end`
     fn rangeEnd(_: *Runtime, recv: Value) Error!Value {
         return recv.cast(Self).end;
     }
@@ -98,13 +98,14 @@ pub const RRange = struct {
         return Value.fromHeapPtr(r);
     }
 
-    /// `Primitive.rb_range_init(range, begin, end, exclude_end)`
-    pub fn primRangeInit(rt: *Runtime, recv: Value, begin: Value, end: Value, exclude_end: Value) Error!Value {
+    /// `Primitive.rb_range_init(range, begin, end, exclude_end, freeze)`: `freeze`
+    /// freezes a plain Range, but not a subclass instance.
+    pub fn primRangeInit(rt: *Runtime, recv: Value, begin: Value, end: Value, exclude_end: Value, freeze: Value) Error!Value {
         const r = recv.cast(Self);
         rt.heap.writeRef(recv, &r.begin, begin);
         rt.heap.writeRef(recv, &r.end, end);
         r.exclude_end = exclude_end.isTruthy();
-        if (recv.classOf() == rt.cRange) recv.freeze();
+        if (freeze.isTruthy() and recv.classOf() == rt.cRange) recv.freeze();
         return recv;
     }
 
@@ -112,7 +113,6 @@ pub const RRange = struct {
         try rt.defineAllocFunc(rt.cRange, rangeAlloc);
         try rt.defineFrozenMethod(rt.cRange, "begin", rangeBegin);
         try rt.defineFrozenMethod(rt.cRange, "end", rangeEnd);
-        try rt.defineFrozenMethod(rt.cRange, "last", rangeEnd);
         try rt.defineFrozenMethod(rt.cRange, "exclude_end?", rangeExcludeEnd);
     }
 };

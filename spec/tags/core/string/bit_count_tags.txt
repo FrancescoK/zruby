@@ -1,1 +1,1 @@
-fails:String#bit_count raises an ArgumentError when given an argument
+fails(outdated spec/ruby; Ruby 4.1 accepts lsb_first):String#bit_count raises an ArgumentError when given an argument

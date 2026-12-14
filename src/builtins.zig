@@ -5092,3 +5092,12 @@ test "Marshal dumps and loads a Struct with its members, links and instance vari
         \\ [frozen.frozen?, frozen.instance_variable_get(:@iv)], [data.frozen?, data.a.frozen?]].inspect
     );
 }
+
+test "String#scan with groups returns more matches than the handle stack holds" {
+    try expectEvalString(
+        \\[1000, ["a", "1"], [nil, "b"]]
+    ,
+        \\r = ("a1 " * 1000).scan(/(a)(\d)/)
+        \\[r.size, r.last, "b".scan(/(a)?(b)/).first].inspect
+    );
+}

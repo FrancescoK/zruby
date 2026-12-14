@@ -1,1 +1,0 @@
-fails:String#rstrip! raises an Encoding::CompatibilityError if the last non-space codepoint is invalid

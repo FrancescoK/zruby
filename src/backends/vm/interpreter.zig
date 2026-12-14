@@ -3294,7 +3294,8 @@ pub const VM = struct {
                     .block_call => {
                         self.ec.sp = sp;
                         const b_lambda = regs[lir.arg(0)].cast(RBlock).isLambda();
-                        const kwsplat = info.flags.has_kw or info.flags.has_kwsplat;
+                        const kw_info = if (info.flags.has_forward) CallInfo.fromValue(self.forwardedCall(fp)) else info;
+                        const kwsplat = kw_info.flags.has_kw or kw_info.flags.has_kwsplat;
                         const bound = self.bindBlockArgs(cc.base_sp, sp, regs[lir.arg(0)], b_lambda, given, kwsplat) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
                             continue :vm v.step(publish, pc);
@@ -4254,6 +4255,7 @@ pub const VM = struct {
         staged[0] = recv;
         for (args, 0..) |a, i| staged[i + 1] = a;
 
+        const is_lambda = method.isLayout(.block) and method.cast(RBlock).isLambda();
         var given = args.len;
         if (method.isLayout(.block) and ar.packs) {
             if (args.len <= 1) {
@@ -4261,7 +4263,7 @@ pub const VM = struct {
                 staged[2] = Value.fromInt(@intCast(args.len));
             }
             given = 2;
-        } else if (method.isLayout(.block)) {
+        } else if (method.isLayout(.block) and !is_lambda) {
             if (given == 1) {
                 if (blockAutosplatLen(ar, staged[1])) |n| {
                     if (n + 1 > lir.max_args) {
@@ -4276,7 +4278,7 @@ pub const VM = struct {
             const wanted: usize = if (ar.optional > 0) ar.minPositional() else ar.required;
             const fill_to = @min(wanted, lir.max_args - 1);
             while (given < fill_to) : (given += 1) staged[given + 1] = .qnil;
-            if (ar.optional > 0 and !ar.lambda) {
+            if (ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
                 if (ar.maxPositional()) |max| given = @min(given, max);
             }
         }
@@ -4327,17 +4329,19 @@ pub const VM = struct {
         const callee_kw = iseq.kwNameSlice();
         const kw_tail = hasKeywordTail(ar);
         if (kw_tail) {
-            if ((!method.isLayout(.block) or ar.lambda) and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
+            if ((!method.isLayout(.block) or is_lambda) and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.bindKeywordTail(ar, callee_kw, null, false);
         } else if (hasOptionalTail(ar)) {
-            if ((!method.isLayout(.block) or ar.lambda) and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
+            if ((!method.isLayout(.block) or is_lambda) and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.bindOptionalTail(ar, given);
-        } else {
-            try cc.fillAbsentParams(ar, given);
-            if (method.isLayout(.block)) cc.fill(CallConv.window, ar.required, .qnil);
-        }
-        if (callee_kw.len > 0 and !kw_tail) {
+        } else if (callee_kw.len > 0) {
+            if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
             try cc.bindKeywords(ar, given, &.{}, callee_kw);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
+        } else {
+            if (is_lambda and !ar.acceptsPositional(given)) return self.rt.raiseArityFor(ar, given);
+            try cc.fillAbsentParams(ar, given);
+            if (method.isLayout(.block) and !is_lambda) cc.fill(CallConv.window, ar.required, .qnil);
         }
         if (cc.rest_prebuilt) {
             self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{

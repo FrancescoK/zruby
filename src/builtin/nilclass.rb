@@ -59,13 +59,13 @@ class NilClass
   # @frozen
   #: () -> String
   def to_s
-    "".freeze
+    ""
   end
 
   # @frozen
   #: () -> String
   def inspect
-    "nil"
+    +"nil"
   end
 
   #: (untyped) -> false
@@ -89,7 +89,7 @@ class TrueClass
   # @frozen
   #: () -> String
   def to_s
-    "true".freeze
+    "true"
   end
 
   alias inspect to_s
@@ -118,7 +118,7 @@ class FalseClass
   # @frozen
   #: () -> String
   def to_s
-    "false".freeze
+    "false"
   end
 
   alias inspect to_s

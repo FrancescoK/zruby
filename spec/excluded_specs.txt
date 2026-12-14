@@ -1,8 +1,6 @@
 load_error	spec/ruby/core/binding/implicit_parameter_defined_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameter_get_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameters_spec.rb
-load_error	spec/ruby/core/dir/chroot_spec.rb
-load_error	spec/ruby/core/dir/mkdir_spec.rb
 load_error	spec/ruby/core/enumerator/product_spec.rb
 load_error	spec/ruby/core/file/expand_path_spec.rb
 load_error	spec/ruby/core/file/lchown_spec.rb
@@ -11,7 +9,6 @@ load_error	spec/ruby/core/kernel/eval_spec.rb
 timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
-NotImplemented	spec/ruby/core/kernel/sprintf_spec.rb
 load_error	spec/ruby/core/marshal/dump_spec.rb
 load_error	spec/ruby/core/marshal/load_spec.rb
 timeout	spec/ruby/core/math/sqrt_spec.rb
@@ -20,19 +17,7 @@ timeout	spec/ruby/core/module/alias_method_spec.rb
 timeout	spec/ruby/core/numeric/comparison_spec.rb
 load_error	spec/ruby/core/proc/parameters_spec.rb
 timeout	spec/ruby/core/process/exit_spec.rb
-timeout	spec/ruby/core/random/rand_spec.rb
-load_error	spec/ruby/core/range/case_compare_spec.rb
-load_error	spec/ruby/core/range/clamp_spec.rb
-timeout	spec/ruby/core/range/count_spec.rb
-load_error	spec/ruby/core/range/cover_spec.rb
-load_error	spec/ruby/core/range/eql_spec.rb
-load_error	spec/ruby/core/range/equal_value_spec.rb
-load_error	spec/ruby/core/range/include_spec.rb
-load_error	spec/ruby/core/range/new_spec.rb
-timeout	spec/ruby/core/range/to_set_spec.rb
 load_error	spec/ruby/core/regexp/source_spec.rb
-load_error	spec/ruby/core/string/match_spec.rb
-NotImplemented	spec/ruby/core/string/modulo_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
 timeout	spec/ruby/core/thread/report_on_exception_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
@@ -586,9 +571,6 @@ no_finish ()	spec/ruby/core/math/sqrt_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
-no_finish ()	spec/ruby/core/random/rand_spec.rb
-no_finish ()	spec/ruby/core/range/count_spec.rb
-no_finish ()	spec/ruby/core/range/to_set_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
 no_finish ()	spec/ruby/language/retry_spec.rb
@@ -616,7 +598,6 @@ no_finish ()	spec/ruby/library/net-http/http/request_spec.rb
 no_finish ()	spec/ruby/library/net-http/http/send_request_spec.rb
 no_finish ()	spec/ruby/library/net-http/http/trace_spec.rb
 no_finish ()	spec/ruby/library/net-http/http/unlock_spec.rb
-combined_error	spec/ruby/core/dir/delete_spec.rb
 combined_error	spec/ruby/core/enumerator/product/each_spec.rb
 combined_error	spec/ruby/core/file/chmod_spec.rb
 combined_error	spec/ruby/core/file/chown_spec.rb
@@ -694,8 +675,6 @@ combined_error	spec/ruby/library/tempfile/open_spec.rb
 combined_error	spec/ruby/library/tempfile/path_spec.rb
 combined_error	spec/ruby/library/tempfile/size_spec.rb
 combined_error	spec/ruby/library/tempfile/unlink_spec.rb
-combined_error	spec/ruby/core/dir/element_reference_spec.rb
-combined_error	spec/ruby/core/dir/glob_spec.rb
 combined_error	spec/ruby/core/file/executable_real_spec.rb
 combined_error	spec/ruby/core/file/executable_spec.rb
 combined_error	spec/ruby/core/file/readable_real_spec.rb

@@ -596,8 +596,8 @@ const Dumper = struct {
         } else if (obj.get().isLayout(.exception)) {
             try self.writeClass(TYPE_OBJECT, obj.get(), true);
             try collectShapeIvars(self.rt, obj.get(), &ivars, false);
+            const bt = scope.holdRef(try RException.excBacktrace(self.rt, obj.get()));
             const msg = scope.holdRef(obj.get().cast(RException).message);
-            const bt = scope.holdRef(obj.get().cast(RException).backtrace);
             try self.writeLong(@intCast(2 + ivars.items.len));
             try self.writeSymbol(try self.rt.intern("mesg"));
             try self.writeObject(msg.get(), limit);

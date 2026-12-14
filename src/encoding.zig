@@ -166,7 +166,7 @@ pub const REncoding = struct {
         defer scope.release();
         const held = scope.holdRef(arg);
         const id_to_str = try rt.intern("to_str");
-        if (try @import("object.zig").RObject.respondTo(rt, held.get(), Value.fromSymbolId(id_to_str), true)) {
+        if (try @import("object.zig").RObject.checkRespondTo(rt, held.get(), Value.fromSymbolId(id_to_str))) {
             const converted = try rt.dispatch(id_to_str, held.get(), &.{});
             if (!converted.isString()) {
                 return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{
@@ -940,6 +940,12 @@ pub const REncoding = struct {
 
         for (table.consts) |c| {
             _ = try rt.constSet(rt.cEncoding, try rt.intern(c.name), of(rt, c.index));
+        }
+        {
+            const uv = scope.holdRef(try rt.newFrozenString(@import("build_options").unicode_version));
+            @import("object.zig").markShareable(uv.get());
+            const id_uv = try rt.intern("UNICODE_VERSION");
+            try rt.constSet(rt.cEncoding, id_uv, uv.get());
         }
 
         _ = setlocale(LC_CTYPE, "");

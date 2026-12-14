@@ -11,11 +11,16 @@ class BasicObject
   end
 
   # @frozen
-  #: (*untyped) { (*untyped) -> untyped } -> untyped
-  def instance_exec *args, &blk
+  #: (*untyped, **untyped) { (*untyped) -> untyped } -> untyped
+  def instance_exec *args, **kwargs, &blk
     # A BasicObject has no Kernel of its own.
     ::Kernel.raise LocalJumpError, "no block given" if blk.nil?
-    Primitive.rb_instance_exec(self, blk, args)
+    run = Primitive.rb_instance_exec(self, blk)
+    if kwargs.empty?
+      run.call(*args)
+    else
+      run.call(*args, **kwargs)
+    end
   end
 
   # @frozen
@@ -28,7 +33,7 @@ class BasicObject
       return Primitive.rb_eval_under(self, args[0], args[1], args[2], false).call
     end
     ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
-    Primitive.rb_instance_exec(self, blk, [self])
+    Primitive.rb_instance_exec(self, blk).call(self)
   end
 end
 
