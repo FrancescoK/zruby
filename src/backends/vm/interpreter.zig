@@ -3837,6 +3837,13 @@ pub const VM = struct {
             .throw => {
                 const x: Throw = @bitCast(v.words[pc]);
                 const result = regs[x.src];
+                // The `popframe` before a throw dropped this frame's slots, but a
+                // throw that crosses a handler can land on a pad in this same frame,
+                // and landing puts those slots back in scope. Keep them rooted until
+                // then: building the throw, or the `LocalJumpError` raised instead,
+                // allocates, and a collection that skipped them would leave them
+                // naming cells it has since moved.
+                sp = @max(sp, base + frameSlots(self.ec.stack[fp + frame_method]));
                 self.ec.sp = sp;
 
                 const target = if (x.is_break) blk: {
@@ -7719,6 +7726,40 @@ test "eval checks a Ruby method's arity at the call site" {
     // And the arity that is right still runs, so the check is not simply rejecting.
     try testing.expectEqual(Value.fromInt(1), try vm.evalString(mem,
         \\ one(1)
+    ));
+}
+
+test "a return out of a block with a rescue clause keeps the block's slots rooted" {
+    const mem = testing.allocator;
+
+    // The `return` throws through the block's own pad, which re-raises it. Building
+    // the throw allocates after `popframe` has dropped the block's slots, and landing
+    // on the pad brings them back; under `-Dgc-stress` a slot the collection skipped
+    // was left naming a moved cell, and the next collection (here, the `**kwargs`
+    // Hash `raise` binds) traced it.
+    try testing.expectEqual(Value.fromInt(1), try evalSource(mem,
+        \\ def f
+        \\   [1].each do |c|
+        \\     return c
+        \\   rescue LoadError
+        \\   end
+        \\ end
+        \\ def g(a, k: a.to_s) = k
+        \\ f
+        \\ g(1)
+        \\ f
+    ));
+    // A heap value live in the block's slots across the `return`.
+    try testing.expectEqual(Value.fromInt(5), try evalSource(mem,
+        \\ def f
+        \\   [[1, 2]].each do |pair|
+        \\     x = pair.map { it + 1 }
+        \\     return x.sum
+        \\   rescue LoadError
+        \\   end
+        \\ end
+        \\ f
+        \\ f
     ));
 }
 
