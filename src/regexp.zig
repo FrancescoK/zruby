@@ -1110,6 +1110,9 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     var region: c.OnigRegion = undefined;
     c.onig_region_init(&region);
     defer c.onig_region_free(&region, 0);
+    var last_region: c.OnigRegion = undefined;
+    c.onig_region_init(&last_region);
+    defer c.onig_region_free(&last_region, 0);
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(rt.mem);
@@ -1118,13 +1121,14 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     const idx = recv.encodingIndex();
     const cr = recv.coderange();
     var pos: usize = 0;
-    var last: ?usize = null;
+    var last: ?[2]usize = null;
 
     while (pos <= hay.len) {
         const beg, const end = try m.next(rt, hay, pos, &region) orelse break;
         try out.appendSlice(rt.mem, hay[pos..beg]);
         try expand(rt, &out, repl.cast(RString).slice(), hay, m, &region, .{ beg, end });
-        last = beg;
+        last = .{ beg, end };
+        if (m == .re) c.onig_region_copy(&last_region, &region);
 
         if (end == beg) {
             // Empty match: emit the character it sat on so the loop advances.
@@ -1141,14 +1145,12 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     if (m.interrupted()) return null;
     if (pos < hay.len) try out.appendSlice(rt.mem, hay[pos..]);
 
-    // `$~` is the last match, which needs a search of its own: the region above
-    // is reused and gone by now.
-    try setLastMatch(rt, recv, pattern, last);
+    try setLastMatch(rt, recv, pattern, last, &last_region);
     return try rt.newStringIn(out.items, idx);
 }
 
-fn setLastMatch(rt: *Runtime, recv: Value, pattern: Value, last: ?usize) Error!void {
-    const at = last orelse {
+fn setLastMatch(rt: *Runtime, recv: Value, pattern: Value, last: ?[2]usize, region: *c.OnigRegion) Error!void {
+    const r = last orelse {
         _ = try rt.setBackref(Value.qnil);
         return;
     };
@@ -1156,10 +1158,13 @@ fn setLastMatch(rt: *Runtime, recv: Value, pattern: Value, last: ?usize) Error!v
     defer scope.release();
     const recv_h = scope.holdRef(recv);
     const re = if (isRegexp(pattern)) pattern else blk: {
+        if (c.onig_region_resize(region, 1) != c.ONIG_NORMAL) return error.OutOfMemory;
+        region.beg[0] = @intCast(r[0]);
+        region.end[0] = @intCast(r[1]);
         const src = try rt.dupFrozenString(try builtinRegQuote(rt, pattern));
         break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !recv_h.get().asciiOnly() });
     };
-    _ = try RRegexp.matchAgainst(rt, re, recv_h.get(), at, false);
+    _ = try rt.setBackref(try RMatchData.init(rt, re, recv_h.get(), region));
 }
 
 /// Write `repl` into `out`, substituting `\0`-`\9`, `\&` and `\\`. Anything else
@@ -1264,6 +1269,9 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
     var region: c.OnigRegion = undefined;
     c.onig_region_init(&region);
     defer c.onig_region_free(&region, 0);
+    var last_region: c.OnigRegion = undefined;
+    c.onig_region_init(&last_region);
+    defer c.onig_region_free(&last_region, 0);
 
     // Byte ranges first, then the strings: building them as we go would allocate
     // inside the loop and move `hay` out from under it.
@@ -1280,6 +1288,7 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
 
     while (pos <= hay.len) {
         const beg, const end = try m.next(rt, hay, pos, &region) orelse break;
+        if (m == .re) c.onig_region_copy(&last_region, &region);
         ngroups = m.groupCount(&region);
         try found.append(rt.mem, .{ beg, end });
         for (1..ngroups) |g| {
@@ -1310,8 +1319,8 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
         };
         try arr.get().cast(RArray).push(rt, item);
     }
-    const last: ?usize = if (found.items.len > 0) found.items[found.items.len - 1][0] else null;
-    try setLastMatch(rt, subject.get(), pat_h.get(), last);
+    const last: ?[2]usize = if (found.items.len > 0) found.items[found.items.len - 1] else null;
+    try setLastMatch(rt, subject.get(), pat_h.get(), last, &last_region);
     return arr.get();
 }
 

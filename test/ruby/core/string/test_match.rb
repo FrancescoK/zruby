@@ -32,4 +32,15 @@ class TestStringMatch < ZRuby::TestCase
     assert_equal "L", res
     assert_equal [[:match, "hello"], [:match, "hello", 2]], calls
   end
+
+  def test_match_with_block_yields_once
+    calls = []
+    res = "abc".match(/./) do |m|
+      calls << m
+      [:got, m[0]]
+    end
+    assert_equal 1, calls.length
+    assert_instance_of MatchData, calls[0]
+    assert_equal [:got, "a"], res
+  end
 end

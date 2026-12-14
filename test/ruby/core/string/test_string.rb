@@ -54,6 +54,15 @@ class TestStringCore < ZRuby::TestCase
 
     "hello.".scan("not")
     assert_nil $~
+
+    assert_equal ["b"], "ab".scan(/a\Kb/)
+    assert_equal "b", $~[0]
+    assert_equal 1, $~.begin(0)
+    assert_equal "a", $~.pre_match
+
+    assert_equal "aX", "ab".gsub(/a\Kb/, "X")
+    assert_equal "b", $~[0]
+    assert_equal 1, $~.begin(0)
   end
 
   def test_lstrip_and_rstrip_raise_on_invalid_utf8_bytes
