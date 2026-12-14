@@ -42,7 +42,7 @@ pub const RStruct = struct {
 };
 
 /// The members of the nearest class above `class` that `Struct.new` made.
-fn membersOf(rt: *Runtime, class: Value) ?Value {
+pub fn membersOf(rt: *Runtime, class: Value) ?Value {
     const id = rt.isInterned("__members__") orelse return null;
     var k = class;
     while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {

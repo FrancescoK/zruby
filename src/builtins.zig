@@ -5068,3 +5068,23 @@ test "case/in binds through nested patterns, tries each offset of a find pattern
         \\[t([1, [2, 3]]), t([0, :x, 9, 10]), t({name: "B", z: 1}), t(500), picked, ($calls == 1), (5 in String), first, missing, key].inspect
     );
 }
+
+test "Marshal dumps and loads a Struct with its members, links and instance variables" {
+    try expectEvalString(
+        \\["\x04\b[\aS:\x06P\a:\x06ai\x06:\x06b[\x06i\a@\x06", true, 9, [1, [2]], [:x], true, true]
+    ,
+        \\P = Struct.new(:a, :b)
+        \\K = Struct.new(:x, keyword_init: true)
+        \\p1 = P.new(1, [2])
+        \\dumped = Marshal.dump([p1, p1])
+        \\s = P.new(1, [2])
+        \\s.instance_variable_set(:@iv, 9)
+        \\back = Marshal.load(Marshal.dump([s, s, K.new(x: :x)]))
+        \\renamed = Struct.new(:a, :c)
+        \\Q = renamed
+        \\bad = Marshal.dump(Q.new(1, 2)).sub("\x06Q", "\x06P")
+        \\clash = (Marshal.load(bad) rescue $!.class)
+        \\[dumped, back[0].equal?(back[1]), back[0].instance_variable_get(:@iv), back[0].to_a, back[2].to_a,
+        \\ clash == TypeError, Marshal.load(Marshal.dump(P.new(1, 2)), freeze: true).frozen?].inspect
+    );
+}
