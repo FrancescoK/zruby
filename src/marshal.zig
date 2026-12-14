@@ -20,6 +20,8 @@ const RRange = @import("range.zig").RRange;
 const RRegexp = @import("regexp.zig").RRegexp;
 const regexp_mod = @import("regexp.zig");
 const RException = @import("exception.zig").RException;
+const struct_mod = @import("struct.zig");
+const RStruct = struct_mod.RStruct;
 const encoding = @import("encoding.zig");
 
 pub const MAJOR_VERSION: u8 = 4;
@@ -603,6 +605,17 @@ const Dumper = struct {
             try self.writeObject(bt.get(), limit);
             try self.writeIvarList(obj, ivars.items, limit);
             return;
+        } else if (obj.get().isLayout(.struct_)) {
+            try self.writeClass(TYPE_STRUCT, obj.get(), true);
+            const members = scope.holdRef(struct_mod.membersOf(self.rt, self.rt.realClassOf(obj.get())) orelse
+                return self.rt.raiseWith(self.rt.eTypeError, "uninitialized struct"));
+            const len = obj.get().cast(RStruct).len;
+            try self.writeLong(@intCast(len));
+            var i: usize = 0;
+            while (i < len) : (i += 1) {
+                try self.writeSymbol(members.get().cast(RArray).slice()[i].toSymbolId());
+                try self.writeObject(obj.get().cast(RStruct).values()[i], limit);
+            }
         } else if (obj.get().isLayout(.object)) {
             try self.writeClass(TYPE_OBJECT, obj.get(), true);
             try collectShapeIvars(self.rt, obj.get(), &ivars, false);
@@ -1135,6 +1148,55 @@ const Loader = struct {
                 if (!extmod.get().isNil()) try self.extendWithModules(v.get(), extmod);
                 if (klass.get() == self.rt.cRational or klass.get() == self.rt.cComplex) {
                     try object.freeze(self.rt, v.get());
+                }
+                return self.leave(v.get(), false);
+            },
+            TYPE_STRUCT => {
+                const idx = try self.prepareEntry();
+                const path = try self.readUnique();
+                const klass = scope.holdRef(try self.path2classOnly(path));
+                const len_i = try self.readLong();
+                const v = scope.holdRef(try self.allocByKlass(klass.get()));
+                if (!v.get().isLayout(.struct_)) {
+                    return self.rt.raisef(self.rt.eTypeError, "class {s} not a struct", .{path});
+                }
+                const members = scope.holdRef(struct_mod.membersOf(self.rt, klass.get()) orelse
+                    return self.rt.raiseWith(self.rt.eTypeError, "uninitialized struct"));
+                if (len_i != @as(i64, @intCast(members.get().cast(RArray).len()))) {
+                    return self.rt.raisef(self.rt.eTypeError, "struct {s} not compatible (struct size differs)", .{path});
+                }
+                _ = self.storeEntry(idx, v.get());
+                if (!extmod.get().isNil()) try self.extendWithModules(v.get(), extmod);
+                var i: usize = 0;
+                while (i < members.get().cast(RArray).len()) : (i += 1) {
+                    const want = members.get().cast(RArray).slice()[i].toSymbolId();
+                    const slot = try self.readSymbol();
+                    if (slot != want) {
+                        // Copied out: the names point into the symbol table, which the raise can move.
+                        var wbuf: [256]u8 = undefined;
+                        var sbuf: [256]u8 = undefined;
+                        const wname = self.rt.id2name(want);
+                        const sname = self.rt.id2name(slot);
+                        const wn = wbuf[0..@min(wname.len, wbuf.len)];
+                        const sn = sbuf[0..@min(sname.len, sbuf.len)];
+                        @memcpy(wn, wname[0..wn.len]);
+                        @memcpy(sn, sname[0..sn.len]);
+                        return self.rt.raisef(self.rt.eTypeError, "struct {s} not compatible (:{s} for :{s})", .{ path, sn, wn });
+                    }
+                    const elem = try self.readObject();
+                    self.rt.heap.writeRef(v.get(), &v.get().cast(RStruct).values()[i], elem);
+                }
+                // The instance variables come before `leave`, which may freeze.
+                if (ivp) |p| {
+                    if (p.*) {
+                        var has_enc = false;
+                        try self.readIvars(v.get(), &has_enc);
+                        p.* = false;
+                    }
+                }
+                // Data#initialize freezes, and CRuby's rb_struct_initialize does too.
+                if (self.rt.lookupConstant("Data")) |data| {
+                    if (isSubclassOf(klass.get(), data)) try object.freeze(self.rt, v.get());
                 }
                 return self.leave(v.get(), false);
             },
