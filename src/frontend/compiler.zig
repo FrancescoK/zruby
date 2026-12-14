@@ -4251,6 +4251,10 @@ pub const Compiler = struct {
                 break :blk patternDeconstructs(alt.*.left) or patternDeconstructs(alt.*.right);
             },
             c.PM_CAPTURE_PATTERN_NODE => patternDeconstructs(@as(*const c.pm_capture_pattern_node_t, @ptrCast(@alignCast(node))).*.value),
+            c.PM_PARENTHESES_NODE => blk: {
+                const body = @as(*const c.pm_parentheses_node_t, @ptrCast(@alignCast(node))).*.body;
+                break :blk body != null and patternDeconstructs(body);
+            },
             else => false,
         };
     }
@@ -4292,6 +4296,11 @@ pub const Compiler = struct {
                 const cap: *const c.pm_capture_pattern_node_t = @ptrCast(@alignCast(node));
                 try cc.compilePattern(scope, cap.*.value, val, fail, ctx);
                 try cc.compilePattern(scope, @ptrCast(cap.*.target), val, fail, ctx);
+            },
+            // `(pattern)`: grouping only, the body is the pattern itself.
+            c.PM_PARENTHESES_NODE => {
+                const paren: *const c.pm_parentheses_node_t = @ptrCast(@alignCast(node));
+                try cc.compilePattern(scope, paren.*.body, val, fail, ctx);
             },
             c.PM_PINNED_VARIABLE_NODE => {
                 const pin: *const c.pm_pinned_variable_node_t = @ptrCast(@alignCast(node));
@@ -4546,8 +4555,11 @@ pub const Compiler = struct {
             .cache = if (deconstructs) try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_cache", &.{}) else null,
         };
 
-        // Braun's construction joins the arms' values at `exit`.
+        // Braun's construction joins the arms' values at `exit`. Seeded so every
+        // path has a value: once an arm writes it, a later arm's `begin` region
+        // reads it too, and an unseeded read would walk back to the entry.
         const result = try scope.freshVar();
+        try scope.writeVariable(result, scope.currentBlock(), try scope.pushLoadNil());
         const exit = try scope.newBlock();
         var reaches_exit = false;
 
