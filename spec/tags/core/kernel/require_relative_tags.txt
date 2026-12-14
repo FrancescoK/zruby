@@ -1,4 +1,3 @@
-fails:Kernel#require_relative with a relative path is a private method
 fails:Kernel#require_relative with a relative path raises a LoadError that includes the missing path
 fails:Kernel#require_relative with a relative path stores the missing path in a LoadError object
 fails:Kernel#require_relative with a relative path calls #to_str on non-String objects
@@ -28,4 +27,3 @@ fails:Kernel#require_relative with an absolute path ($LOAD_FEATURES) does not st
 fails:Kernel#require_relative with an absolute path ($LOAD_FEATURES) does not load an absolute path that is already stored
 fails:Kernel#require_relative with an absolute path ($LOAD_FEATURES) adds the suffix of the resolved filename
 fails:Kernel#require_relative with an absolute path ($LOAD_FEATURES) loads a path for a file already loaded with a relative path
-fails:Kernel.require_relative is a public method
