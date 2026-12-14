@@ -5093,6 +5093,42 @@ test "Marshal dumps and loads a Struct with its members, links and instance vari
     );
 }
 
+test "a parenthesized pattern groups, and an arm after the first can hold a begin/ensure" {
+    try expectEvalString(
+        \\[["!=", 2, [1], :none], [1, 5, :e], [2, 1]]
+    ,
+        \\def g(x)
+        \\  case x
+        \\  in {op: ("==" | "!=") => op} then op
+        \\  in (1 | 2) => n then n
+        \\  in [([_] | [_, _]) => inner] then inner
+        \\  else :none
+        \\  end
+        \\end
+        \\def f(x)
+        \\  case x
+        \\  in 1 then 1
+        \\  in Integer
+        \\    begin
+        \\      raise "boom"
+        \\    rescue
+        \\      5
+        \\    ensure
+        \\      $ran = :e
+        \\    end
+        \\  end
+        \\end
+        \\o = Object.new
+        \\$calls = 0
+        \\def o.deconstruct = ($calls += 1; [1, 2])
+        \\picked = case o
+        \\         in ([0, _] | [9]) then :no
+        \\         in ([1, y]) then y
+        \\         end
+        \\[[g({op: "!="}), g(2), g([[1]]), g(:x)], [f(1), f(2), $ran], [picked, $calls]].inspect
+    );
+}
+
 test "String#scan with groups returns more matches than the handle stack holds" {
     try expectEvalString(
         \\[1000, ["a", "1"], [nil, "b"]]

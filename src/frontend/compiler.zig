@@ -568,6 +568,18 @@ pub const Compiler = struct {
     fn compileRetryNode(cc: *Compiler, scope: *Scope, node: *const c.pm_retry_node_t) !*Insn {
         if (scope.retry_stack.items.len == 0) return cc.notImplemented(@ptrCast(node), null);
         const target = scope.retry_stack.items[scope.retry_stack.items.len - 1];
+        // A rescue clause sits outside the pad it retries into, so its local writes
+        // were not written through to the env. The pad reloads locals from there, so
+        // store them before the body can raise into it again. A captured local is
+        // already read and written through the env, where a closure the clause ran may
+        // have changed it since its last SSA definition, so it is left alone.
+        var ep: ?*Insn = null;
+        for (scope.local_vars, 0..) |lv, i| {
+            if (scope.isCaptured(lv)) continue;
+            const env = ep orelse try scope.pushGetEp(0);
+            ep = env;
+            try scope.pushSetLocal(env, @intCast(i), try scope.readVariable(lv, scope.currentBlock()));
+        }
         try scope.pushSetException(target.saved);
         const sentinel = try scope.pushLoadNil();
         try scope.pushJump(target.body);
@@ -4251,6 +4263,10 @@ pub const Compiler = struct {
                 break :blk patternDeconstructs(alt.*.left) or patternDeconstructs(alt.*.right);
             },
             c.PM_CAPTURE_PATTERN_NODE => patternDeconstructs(@as(*const c.pm_capture_pattern_node_t, @ptrCast(@alignCast(node))).*.value),
+            c.PM_PARENTHESES_NODE => blk: {
+                const body = @as(*const c.pm_parentheses_node_t, @ptrCast(@alignCast(node))).*.body;
+                break :blk body != null and patternDeconstructs(body);
+            },
             else => false,
         };
     }
@@ -4292,6 +4308,11 @@ pub const Compiler = struct {
                 const cap: *const c.pm_capture_pattern_node_t = @ptrCast(@alignCast(node));
                 try cc.compilePattern(scope, cap.*.value, val, fail, ctx);
                 try cc.compilePattern(scope, @ptrCast(cap.*.target), val, fail, ctx);
+            },
+            // `(pattern)`: grouping only, the body is the pattern itself.
+            c.PM_PARENTHESES_NODE => {
+                const paren: *const c.pm_parentheses_node_t = @ptrCast(@alignCast(node));
+                try cc.compilePattern(scope, paren.*.body, val, fail, ctx);
             },
             c.PM_PINNED_VARIABLE_NODE => {
                 const pin: *const c.pm_pinned_variable_node_t = @ptrCast(@alignCast(node));
@@ -4546,8 +4567,11 @@ pub const Compiler = struct {
             .cache = if (deconstructs) try scope.pushCall(try scope.pushLoadFrozenCore(), "pm_cache", &.{}) else null,
         };
 
-        // Braun's construction joins the arms' values at `exit`.
+        // Braun's construction joins the arms' values at `exit`. Seeded so every
+        // path has a value: once an arm writes it, a later arm's `begin` region
+        // reads it too, and an unseeded read would walk back to the entry.
         const result = try scope.freshVar();
+        try scope.writeVariable(result, scope.currentBlock(), try scope.pushLoadNil());
         const exit = try scope.newBlock();
         var reaches_exit = false;
 
@@ -8163,6 +8187,51 @@ test "rescue modifier handles exceptions and supports retry" {
         \\].inspect
     );
     try testing.expectEqualStrings("[1, 2, :uncaught, :success]", v.cast(RString).slice());
+}
+
+test "retry keeps local writes from the rescue clause when the body raises again" {
+    const Process = @import("../process.zig").Process;
+    const RString = @import("../string.zig").RString;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const v = try vm.evalString(mem,
+        \\def attempts
+        \\  i = 0
+        \\  begin
+        \\    raise "again" if i < 3
+        \\  rescue
+        \\    i += 1
+        \\    retry
+        \\  end
+        \\  i
+        \\end
+        \\def modifier
+        \\  n = 0
+        \\  (raise "again" if n < 2; n) rescue (n += 1; retry)
+        \\end
+        \\top = 0
+        \\begin
+        \\  raise "again" if top < 4
+        \\rescue
+        \\  top += 1
+        \\  retry
+        \\end
+        \\def captured
+        \\  i = 0
+        \\  inc = -> { i += 1 }
+        \\  begin
+        \\    raise "again" if i < 3
+        \\  rescue
+        \\    inc.call
+        \\    retry
+        \\  end
+        \\  i
+        \\end
+        \\[attempts, modifier, top, captured].inspect
+    );
+    try testing.expectEqualStrings("[3, 2, 4, 3]", v.cast(RString).slice());
 }
 
 test "call target node in multiple write and for loop" {
