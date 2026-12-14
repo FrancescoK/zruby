@@ -1,1 +1,0 @@
-fails:Dir#each_child returns the same result when called repeatedly

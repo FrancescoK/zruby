@@ -608,6 +608,7 @@ pub const Runtime = struct {
         // this to hang `File.open`/`File.read` on it.
         self.cFile = try self.defineClass("File", self.cIO);
         self.cDir = try self.defineClass("Dir", self.cObject);
+        try @import("dir.zig").initialize_class(self);
 
         self.cException = try self.defineClass("Exception", self.cObject);
         self.eStandardError = try self.defineClass("StandardError", self.cException);
