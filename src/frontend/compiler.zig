@@ -568,6 +568,10 @@ pub const Compiler = struct {
     fn compileRetryNode(cc: *Compiler, scope: *Scope, node: *const c.pm_retry_node_t) !*Insn {
         if (scope.retry_stack.items.len == 0) return cc.notImplemented(@ptrCast(node), null);
         const target = scope.retry_stack.items[scope.retry_stack.items.len - 1];
+        // A rescue clause sits outside the pad it retries into, so its local writes
+        // were not written through to the env. The pad reloads locals from there, so
+        // store them before the body can raise into it again.
+        try cc.spillLocals(scope);
         try scope.pushSetException(target.saved);
         const sentinel = try scope.pushLoadNil();
         try scope.pushJump(target.body);
@@ -8163,6 +8167,40 @@ test "rescue modifier handles exceptions and supports retry" {
         \\].inspect
     );
     try testing.expectEqualStrings("[1, 2, :uncaught, :success]", v.cast(RString).slice());
+}
+
+test "retry keeps local writes from the rescue clause when the body raises again" {
+    const Process = @import("../process.zig").Process;
+    const RString = @import("../string.zig").RString;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const v = try vm.evalString(mem,
+        \\def attempts
+        \\  i = 0
+        \\  begin
+        \\    raise "again" if i < 3
+        \\  rescue
+        \\    i += 1
+        \\    retry
+        \\  end
+        \\  i
+        \\end
+        \\def modifier
+        \\  n = 0
+        \\  (raise "again" if n < 2; n) rescue (n += 1; retry)
+        \\end
+        \\top = 0
+        \\begin
+        \\  raise "again" if top < 4
+        \\rescue
+        \\  top += 1
+        \\  retry
+        \\end
+        \\[attempts, modifier, top].inspect
+    );
+    try testing.expectEqualStrings("[3, 2, 4]", v.cast(RString).slice());
 }
 
 test "call target node in multiple write and for loop" {
