@@ -570,8 +570,16 @@ pub const Compiler = struct {
         const target = scope.retry_stack.items[scope.retry_stack.items.len - 1];
         // A rescue clause sits outside the pad it retries into, so its local writes
         // were not written through to the env. The pad reloads locals from there, so
-        // store them before the body can raise into it again.
-        try cc.spillLocals(scope);
+        // store them before the body can raise into it again. A captured local is
+        // already read and written through the env, where a closure the clause ran may
+        // have changed it since its last SSA definition, so it is left alone.
+        var ep: ?*Insn = null;
+        for (scope.local_vars, 0..) |lv, i| {
+            if (scope.isCaptured(lv)) continue;
+            const env = ep orelse try scope.pushGetEp(0);
+            ep = env;
+            try scope.pushSetLocal(env, @intCast(i), try scope.readVariable(lv, scope.currentBlock()));
+        }
         try scope.pushSetException(target.saved);
         const sentinel = try scope.pushLoadNil();
         try scope.pushJump(target.body);
@@ -8198,9 +8206,20 @@ test "retry keeps local writes from the rescue clause when the body raises again
         \\  top += 1
         \\  retry
         \\end
-        \\[attempts, modifier, top].inspect
+        \\def captured
+        \\  i = 0
+        \\  inc = -> { i += 1 }
+        \\  begin
+        \\    raise "again" if i < 3
+        \\  rescue
+        \\    inc.call
+        \\    retry
+        \\  end
+        \\  i
+        \\end
+        \\[attempts, modifier, top, captured].inspect
     );
-    try testing.expectEqualStrings("[3, 2, 4]", v.cast(RString).slice());
+    try testing.expectEqualStrings("[3, 2, 4, 3]", v.cast(RString).slice());
 }
 
 test "call target node in multiple write and for loop" {
