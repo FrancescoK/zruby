@@ -314,6 +314,21 @@ class StringIO
     read(len, outbuf)
   end
 
+  #: (untyped, ?untyped, ?exception: untyped, **untyped) -> String?
+  def read_nonblock maxlen, outbuf = nil, exception: true, **_
+    val = read(maxlen, outbuf)
+    if val.nil?
+      return nil if exception.equal?(false)
+      raise EOFError, "end of file reached"
+    end
+    val
+  end
+
+  #: (untyped, **untyped) -> Integer
+  def write_nonblock str, **_
+    write(str)
+  end
+
   #: () -> Integer?
   def getbyte
     raise IOError, "not opened for reading" if @closed_read

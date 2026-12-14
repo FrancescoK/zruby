@@ -414,14 +414,6 @@ timeout	spec/ruby/library/net-http/http/send_request_spec.rb
 load_error	spec/ruby/library/net-http/http/set_debug_output_spec.rb
 timeout	spec/ruby/library/net-http/http/trace_spec.rb
 timeout	spec/ruby/library/net-http/http/unlock_spec.rb
-load_error	spec/ruby/library/net-http/httpgenericrequest/body_spec.rb
-load_error	spec/ruby/library/net-http/httpgenericrequest/body_stream_spec.rb
-load_error	spec/ruby/library/net-http/httpgenericrequest/exec_spec.rb
-load_error	spec/ruby/library/net-http/httpresponse/body_spec.rb
-load_error	spec/ruby/library/net-http/httpresponse/inspect_spec.rb
-load_error	spec/ruby/library/net-http/httpresponse/read_body_spec.rb
-load_error	spec/ruby/library/net-http/httpresponse/read_new_spec.rb
-load_error	spec/ruby/library/net-http/httpresponse/reading_body_spec.rb
 load_error	spec/ruby/library/objectspace/dump_all_spec.rb
 load_error	spec/ruby/library/objectspace/dump_spec.rb
 load_error	spec/ruby/library/objectspace/memsize_of_all_spec.rb
