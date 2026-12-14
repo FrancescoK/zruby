@@ -2311,7 +2311,7 @@ const Timespec = struct { sec: i64, nsec: i64 };
 
 /// The `struct stat` fields `File::Stat` reads, filled from whichever call the
 /// platform has.
-const Stat = struct {
+pub const Stat = struct {
     dev: u64,
     ino: u64,
     mode: u32,
@@ -2333,7 +2333,7 @@ const StatTarget = union(enum) { path: [*:0]const u8, lpath: [*:0]const u8, fd: 
 
 /// `std.c.stat`/`fstat` are `void` on Linux (glibc inlines them over `__xstat`), so
 /// Linux goes through the `statx` syscall, which also answers `birthtime`.
-fn statOf(target: StatTarget, st: *Stat) std.c.E {
+pub fn statOf(target: StatTarget, st: *Stat) std.c.E {
     switch (builtin.os.tag) {
         .linux => {
             const linux = std.os.linux;

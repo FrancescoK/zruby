@@ -99,9 +99,9 @@ pub fn builtinDirOpen(rt: *Runtime, dir_arg: Value, target: Value) Error!Value {
         // Checked before adopting: a Dir that failed would otherwise close the
         // caller's descriptor when collected.
         const fd = try fdArg(rt, target);
-        var st: std.c.Stat = undefined;
-        const rc = std.c.fstat(fd, &st);
-        if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "fdopendir");
+        var st: io.Stat = undefined;
+        const e = io.statOf(.{ .fd = fd }, &st);
+        if (e != .SUCCESS) return errno.raise(rt, e, null, "fdopendir");
         if (st.mode & std.c.S.IFMT != std.c.S.IFDIR) return errno.raise(rt, .NOTDIR, null, "fdopendir");
         own(try dirData(rt, dir_arg), fd);
         return target;
