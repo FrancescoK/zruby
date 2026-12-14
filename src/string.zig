@@ -1764,13 +1764,31 @@ pub const RString = extern struct {
     }
 
     fn strFormat(rt: *Runtime, recv: Value, arg: Value) Error!Value {
-        const fmt = recv.cast(RString).slice();
-        // CRuby's `rb_str_format_m`: an Array argument *is* the argument list, so
-        // `"%s-%s" % [a, b]` fills both directives rather than printing the Array.
-        if (arg.isArray()) {
-            return @import("sprintf.zig").format(rt, fmt, arg.cast(RArray).slice());
+        const scope = rt.newScope();
+        defer scope.release();
+        const fmt_h = scope.holdRef(recv);
+        const arg_h = scope.holdRef(arg);
+        // CRuby's `rb_str_format_m`: an Array argument (or `#to_ary`) *is* the argument
+        // list, so `"%s-%s" % [a, b]` fills both directives rather than printing the Array.
+        if (arg_h.get().isArray()) {
+            return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .array = arg_h });
         }
-        return @import("sprintf.zig").format(rt, fmt, &.{arg});
+        const id_to_ary = try rt.intern("to_ary");
+        if (try object.RObject.checkRespondTo(rt, arg_h.get(), Value.fromSymbolId(id_to_ary))) {
+            const converted = try rt.dispatch(id_to_ary, arg_h.get(), &.{});
+            if (!converted.isNil()) {
+                if (!converted.isArray()) {
+                    return rt.raisef(rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{
+                        rt.nameOfClassOf(arg_h.get()),
+                        rt.nameOfClassOf(arg_h.get()),
+                        rt.nameOfClassOf(converted),
+                    });
+                }
+                const ary_h = scope.holdRef(converted);
+                return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .array = ary_h });
+            }
+        }
+        return @import("sprintf.zig").formatArgs(rt, fmt_h.get(), .{ .single = arg_h });
     }
 
     pub fn init(rt: *Runtime, bytes: []const u8, class: Value) !Value {

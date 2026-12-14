@@ -6,10 +6,15 @@ const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
 const RString = @import("string.zig").RString;
+const RArray = @import("array.zig").RArray;
+const RHash = @import("hash.zig").RHash;
 const encoding = @import("encoding.zig");
 const RMethod = @import("method.zig").RMethod;
 const bignum = @import("bignum.zig");
 const RBignum = bignum.RBignum;
+const numeric = @import("numeric.zig");
+const object = @import("object.zig");
+const handle = @import("handle.zig");
 
 const Flags = struct {
     minus: bool = false, // `-` left-justify
@@ -34,108 +39,369 @@ pub fn initialize(rt: *Runtime) !void {
     try rt.aliasMethod(sclass.get(), id_format, id_sprintf);
 }
 
+pub const ArgList = union(enum) {
+    array: handle.Ref,
+    single: handle.Ref,
+    slice: []const Value,
+
+    fn len(self: ArgList) usize {
+        return switch (self) {
+            .array => |h| h.get().cast(RArray).slice().len,
+            .single => 1,
+            .slice => |s| s.len,
+        };
+    }
+
+    fn at(self: ArgList, idx: usize) Value {
+        return switch (self) {
+            .array => |h| h.get().cast(RArray).slice()[idx],
+            .single => |h| h.get(),
+            .slice => |s| s[idx],
+        };
+    }
+};
+
+const ArgMode = enum { none, unnumbered, numbered, named };
+
 fn kernelSprintf(rt: *Runtime, _: Value, args: []const Value) Error!Value {
     if (args.len == 0) return rt.raiseWith(rt.eArgumentError, "no format string given");
-    if (!args[0].isString()) {
-        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
-    }
-    return format(rt, args[0].cast(RString).slice(), args[1..]);
+    const scope = rt.newScope();
+    defer scope.release();
+    const fmt_h = scope.holdRef(try encoding.REncoding.coerceToStr(rt, args[0]));
+    return formatArgs(rt, fmt_h.get(), .{ .slice = args[1..] });
 }
 
-/// Format `fmt` against `args`, returning a new `String`.
-pub fn format(rt: *Runtime, fmt: []const u8, args: []const Value) Error!Value {
+/// Format `fmt_val` against `args`, returning a new `String`.
+pub fn formatArgs(rt: *Runtime, fmt_val: Value, args: ArgList) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+
+    const fmt_enc = fmt_val.encodingIndex();
+    const fmt = try rt.mem.dupe(u8, fmt_val.cast(RString).slice());
+    defer rt.mem.free(fmt);
+
     var out: Out = .empty;
     defer out.deinit(rt.mem);
 
+    var res_enc: encoding.Enc = fmt_enc;
+    var res_ascii: bool = true;
+    var mode: ArgMode = .none;
     var argi: usize = 0;
+    var hash_h: ?handle.Ref = null;
+
     var i: usize = 0;
     while (i < fmt.len) {
         if (fmt[i] != '%') {
-            try out.append(rt.mem, fmt[i]);
-            i += 1;
+            const start = i;
+            while (i < fmt.len and fmt[i] != '%') : (i += 1) {}
+            const lit = fmt[start..i];
+            if (res_ascii and encoding.coderange.searchNonAscii(lit) != null) res_ascii = false;
+            try out.appendSlice(rt.mem, lit);
             continue;
         }
         i += 1; // consume '%'
+        if (i >= fmt.len) {
+            return rt.raiseWith(rt.eArgumentError, "incomplete format specifier; use %% (double %) instead");
+        }
 
-        const flags = parseFlags(fmt, &i);
-        const width = parseNumber(fmt, &i);
-        const prec: ?usize = if (i < fmt.len and fmt[i] == '.') blk: {
-            i += 1;
-            break :blk parseNumber(fmt, &i) orelse 0;
-        } else null;
+        var flags: Flags = .{};
+        var width: ?usize = null;
+        var has_width = false;
+        var prec: ?usize = null;
+        var has_prec = false;
+        var pos_arg: ?usize = null;
+        var name_ref: ?[]const u8 = null;
+        var brace_name: ?[]const u8 = null;
 
-        if (i >= fmt.len) return rt.raiseWith(rt.eArgumentError, "incomplete format specifier");
+        while (i < fmt.len) {
+            switch (fmt[i]) {
+                ' ' => {
+                    flags.space = true;
+                    i += 1;
+                },
+                '#' => {
+                    flags.hash = true;
+                    i += 1;
+                },
+                '+' => {
+                    flags.plus = true;
+                    i += 1;
+                },
+                '-' => {
+                    flags.minus = true;
+                    i += 1;
+                },
+                '0' => {
+                    var j = i;
+                    while (j < fmt.len and fmt[j] == '0') : (j += 1) {}
+                    if (j < fmt.len and fmt[j] == '$') {
+                        return rt.raiseWith(rt.eArgumentError, "invalid positional argument 0");
+                    }
+                    flags.zero = true;
+                    i += 1;
+                },
+                '1'...'9' => {
+                    const n = parseDecimal32(fmt, &i) catch return rt.raiseWith(rt.eArgumentError, "width too big");
+                    if (i < fmt.len and fmt[i] == '$') {
+                        i += 1;
+                        if (pos_arg != null or name_ref != null) {
+                            return rt.raiseWith(rt.eArgumentError, "value given twice");
+                        }
+                        if (mode == .unnumbered or mode == .named) {
+                            return rt.raiseWith(rt.eArgumentError, "numbered argument mixed with unnumbered");
+                        }
+                        mode = .numbered;
+                        pos_arg = n;
+                    } else {
+                        if (has_width) return rt.raiseWith(rt.eArgumentError, "width given twice");
+                        width = n;
+                        has_width = true;
+                    }
+                },
+                '*' => {
+                    i += 1;
+                    if (has_width) return rt.raiseWith(rt.eArgumentError, "width given twice");
+                    const w = try parseStarArg(rt, fmt, &i, args, &argi, &mode);
+                    if (w < 0) {
+                        if (w == std.math.minInt(i64) or -w > std.math.maxInt(i32)) {
+                            return rt.raiseWith(rt.eArgumentError, "width too big");
+                        }
+                        flags.minus = true;
+                        width = @intCast(-w);
+                    } else {
+                        if (w > std.math.maxInt(i32)) return rt.raiseWith(rt.eArgumentError, "width too big");
+                        width = @intCast(w);
+                    }
+                    has_width = true;
+                },
+                '.' => {
+                    i += 1;
+                    if (has_prec) return rt.raiseWith(rt.eArgumentError, "precision given twice");
+                    has_prec = true;
+                    if (i < fmt.len and fmt[i] == '*') {
+                        i += 1;
+                        const p = try parseStarArg(rt, fmt, &i, args, &argi, &mode);
+                        if (p >= 0) {
+                            if (p > std.math.maxInt(i32)) return rt.raiseWith(rt.eArgumentError, "precision too big");
+                            prec = @intCast(p);
+                        }
+                    } else if (i < fmt.len and fmt[i] >= '0' and fmt[i] <= '9') {
+                        prec = parseDecimal32(fmt, &i) catch return rt.raiseWith(rt.eArgumentError, "precision too big");
+                    } else {
+                        prec = 0;
+                    }
+                },
+                '<' => {
+                    if (name_ref != null or pos_arg != null) {
+                        return rt.raiseWith(rt.eArgumentError, "name given twice");
+                    }
+                    const close = std.mem.indexOfScalarPos(u8, fmt, i + 1, '>') orelse
+                        return rt.raiseWith(rt.eArgumentError, "malformed name - unmatched parenthesis");
+                    name_ref = fmt[i + 1 .. close];
+                    i = close + 1;
+                    if (mode == .unnumbered or mode == .numbered) {
+                        return rt.raiseWith(rt.eArgumentError, "named argument mixed with unnamed");
+                    }
+                    mode = .named;
+                },
+                '{' => {
+                    if (name_ref != null or pos_arg != null) {
+                        return rt.raiseWith(rt.eArgumentError, "name given twice");
+                    }
+                    const close = std.mem.indexOfScalarPos(u8, fmt, i + 1, '}') orelse
+                        return rt.raiseWith(rt.eArgumentError, "malformed name - unmatched parenthesis");
+                    brace_name = fmt[i + 1 .. close];
+                    i = close + 1;
+                    if (mode == .unnumbered or mode == .numbered) {
+                        return rt.raiseWith(rt.eArgumentError, "named argument mixed with unnamed");
+                    }
+                    mode = .named;
+                    break;
+                },
+                else => break,
+            }
+        }
+
+        if (brace_name) |bname| {
+            const val = try lookupHash(rt, scope, &hash_h, args, bname, fmt_enc, '{', '}');
+            try appendStr(rt, &out, val, flags, width, prec, &res_enc, &res_ascii);
+            continue;
+        }
+
+        if (i >= fmt.len) return rt.raiseWith(rt.eArgumentError, "malformed format string");
         const conv = fmt[i];
         i += 1;
 
+        if (conv == '%') {
+            if (pos_arg != null or name_ref != null) {
+                return rt.raiseWith(rt.eArgumentError, "malformed format string - %%");
+            }
+            try out.append(rt.mem, '%');
+            continue;
+        }
+
         switch (conv) {
-            '%' => try out.append(rt.mem, '%'),
-            'd', 'i', 'u' => try appendInt(rt, &out, try nextInteger(rt, args, &argi), 10, .lower, flags, width, prec),
-            'x' => try appendInt(rt, &out, try nextInteger(rt, args, &argi), 16, .lower, flags, width, prec),
-            'X' => try appendInt(rt, &out, try nextInteger(rt, args, &argi), 16, .upper, flags, width, prec),
-            'o' => try appendInt(rt, &out, try nextInteger(rt, args, &argi), 8, .lower, flags, width, prec),
-            'b', 'B' => try appendInt(rt, &out, try nextInteger(rt, args, &argi), 2, .lower, flags, width, prec),
-            's' => try appendStr(rt, &out, try nextArg(rt, args, &argi), flags, width, prec),
-            'p' => {
-                const arg = try nextArg(rt, args, &argi);
-                const inspected = try rt.callRuby(arg, "inspect", &.{});
-                try appendStr(rt, &out, inspected, flags, width, prec);
-            },
-            'c' => try appendChar(rt, &out, try nextArg(rt, args, &argi)),
-            'f', 'e', 'E', 'g', 'G' => try appendFloat(rt, &out, try nextArg(rt, args, &argi), conv, flags, width, prec),
-            'a', 'A' => try appendHexFloat(rt, &out, try nextArg(rt, args, &argi), conv == 'A', flags, width, prec),
+            'd', 'i', 'u', 'x', 'X', 'o', 'b', 'B', 's', 'p', 'c', 'f', 'e', 'E', 'g', 'G', 'a', 'A' => {},
             else => return rt.raisef(rt.eArgumentError, "malformed format string - %%{c}", .{conv}),
         }
+
+        const val = try resolveValue(rt, scope, &hash_h, args, &argi, &mode, pos_arg, name_ref, fmt_enc);
+        switch (conv) {
+            'd', 'i', 'u' => try appendInt(rt, &out, try toIntValue(rt, val), 10, .lower, flags, width, prec),
+            'x' => try appendInt(rt, &out, try toIntValue(rt, val), 16, .lower, flags, width, prec),
+            'X' => try appendInt(rt, &out, try toIntValue(rt, val), 16, .upper, flags, width, prec),
+            'o' => try appendInt(rt, &out, try toIntValue(rt, val), 8, .lower, flags, width, prec),
+            'b' => try appendInt(rt, &out, try toIntValue(rt, val), 2, .lower, flags, width, prec),
+            'B' => try appendInt(rt, &out, try toIntValue(rt, val), 2, .upper, flags, width, prec),
+            's' => try appendStr(rt, &out, val, flags, width, prec, &res_enc, &res_ascii),
+            'p' => {
+                const inspected = try rt.callRuby(val, "inspect", &.{});
+                try appendStr(rt, &out, inspected, flags, width, prec, &res_enc, &res_ascii);
+            },
+            'c' => try appendChar(rt, &out, val, flags, width, &res_enc, &res_ascii),
+            'f', 'e', 'E', 'g', 'G' => try appendFloat(rt, &out, val, conv, flags, width, prec),
+            'a', 'A' => try appendHexFloat(rt, &out, val, conv == 'A', flags, width, prec),
+            else => unreachable,
+        }
     }
-    return rt.newString(out.items);
+
+    if (mode != .numbered and mode != .named and argi < args.len()) {
+        if (!(argi == 0 and args.len() == 1 and args.at(0).isHash())) {
+            const v_id = try rt.intern("$VERBOSE");
+            if (rt.globalGet(v_id) == Value.qtrue) {
+                try rt.warn(null, null, "too many arguments for format string");
+            }
+        }
+    }
+
+    return rt.newStringIn(out.items, res_enc);
 }
 
 // ---- directive parsing ----
 
-fn parseFlags(fmt: []const u8, i: *usize) Flags {
-    var f: Flags = .{};
-    while (i.* < fmt.len) : (i.* += 1) {
-        switch (fmt[i.*]) {
-            '-' => f.minus = true,
-            '0' => f.zero = true,
-            '+' => f.plus = true,
-            ' ' => f.space = true,
-            '#' => f.hash = true,
-            else => break,
-        }
-    }
-    return f;
-}
-
-fn parseNumber(fmt: []const u8, i: *usize) ?usize {
-    var n: usize = 0;
-    var any = false;
+fn parseDecimal32(fmt: []const u8, i: *usize) error{Overflow}!usize {
+    var n: u64 = 0;
     while (i.* < fmt.len and fmt[i.*] >= '0' and fmt[i.*] <= '9') : (i.* += 1) {
         n = n * 10 + (fmt[i.*] - '0');
-        any = true;
+        if (n > std.math.maxInt(i32)) return error.Overflow;
     }
-    return if (any) n else null;
+    return @intCast(n);
+}
+
+fn parseStarArg(rt: *Runtime, fmt: []const u8, i: *usize, args: ArgList, argi: *usize, mode: *ArgMode) Error!i64 {
+    var j = i.*;
+    while (j < fmt.len and fmt[j] >= '0' and fmt[j] <= '9') : (j += 1) {}
+    const val = if (j > i.* and j < fmt.len and fmt[j] == '$') blk: {
+        const n = parseDecimal32(fmt, i) catch return rt.raiseWith(rt.eArgumentError, "argument number too big");
+        i.* += 1;
+        if (n == 0) return rt.raiseWith(rt.eArgumentError, "invalid positional argument 0");
+        if (mode.* == .unnumbered or mode.* == .named) {
+            return rt.raiseWith(rt.eArgumentError, "numbered argument mixed with unnumbered");
+        }
+        mode.* = .numbered;
+        break :blk try getNumberedArg(rt, args, n);
+    } else blk: {
+        if (mode.* == .numbered or mode.* == .named) {
+            return rt.raiseWith(rt.eArgumentError, "unnumbered argument mixed with numbered");
+        }
+        mode.* = .unnumbered;
+        break :blk try getUnnumberedArg(rt, args, argi);
+    };
+    return numeric.RNumeric.toLong(rt, val);
 }
 
 // ---- argument access ----
 
-fn nextArg(rt: *Runtime, args: []const Value, argi: *usize) Error!Value {
-    if (argi.* >= args.len) return rt.raiseWith(rt.eArgumentError, "too few arguments");
+fn getUnnumberedArg(rt: *Runtime, args: ArgList, argi: *usize) Error!Value {
+    if (argi.* >= args.len()) return rt.raiseWith(rt.eArgumentError, "too few arguments");
     defer argi.* += 1;
-    return args[argi.*];
+    return args.at(argi.*);
+}
+
+fn getNumberedArg(rt: *Runtime, args: ArgList, pos1: usize) Error!Value {
+    if (pos1 == 0 or pos1 > args.len()) return rt.raiseWith(rt.eArgumentError, "too few arguments");
+    return args.at(pos1 - 1);
+}
+
+fn resolveValue(
+    rt: *Runtime,
+    scope: handle.Scope,
+    hash_h: *?handle.Ref,
+    args: ArgList,
+    argi: *usize,
+    mode: *ArgMode,
+    pos_arg: ?usize,
+    name_ref: ?[]const u8,
+    fmt_enc: encoding.Enc,
+) Error!Value {
+    if (name_ref) |name| {
+        return lookupHash(rt, scope, hash_h, args, name, fmt_enc, '<', '>');
+    }
+    if (pos_arg) |pos| {
+        return getNumberedArg(rt, args, pos);
+    }
+    if (mode.* == .numbered or mode.* == .named) {
+        return rt.raiseWith(rt.eArgumentError, "unnumbered argument mixed with numbered");
+    }
+    mode.* = .unnumbered;
+    return getUnnumberedArg(rt, args, argi);
+}
+
+fn lookupHash(
+    rt: *Runtime,
+    scope: handle.Scope,
+    hash_h: *?handle.Ref,
+    args: ArgList,
+    name: []const u8,
+    fmt_enc: encoding.Enc,
+    open: u8,
+    close: u8,
+) Error!Value {
+    if (hash_h.* == null) {
+        if (args.len() != 1) return rt.raiseWith(rt.eArgumentError, "one hash required");
+        const h = try encoding.REncoding.isHashLike(rt, args.at(0)) orelse
+            return rt.raiseWith(rt.eArgumentError, "one hash required");
+        hash_h.* = scope.holdRef(h);
+    }
+    const h = hash_h.*.?;
+    const key_id = try rt.internWithEncoding(name, fmt_enc);
+    const key_sym = Value.fromSymbolId(key_id);
+    if (try h.get().cast(RHash).get(rt, key_sym)) |val| return val;
+    const default_val = try RHash.aref(rt, h.get(), key_sym);
+    if (!default_val.isNil()) return default_val;
+    return raiseKeyError(rt, h.get(), key_sym, open, name, close);
+}
+
+fn raiseKeyError(rt: *Runtime, hash_val: Value, key_sym: Value, open: u8, name: []const u8, close: u8) Error {
+    const scope = rt.newScope();
+    defer scope.release();
+    const hash_h = scope.holdRef(hash_val);
+    const id_key_err = try rt.intern("KeyError");
+    const cls = scope.holdRef(rt.constGet(id_key_err) orelse rt.eIndexError);
+    const msg_bytes = try std.fmt.allocPrint(rt.mem, "key{c}{s}{c} not found", .{ open, name, close });
+    defer rt.mem.free(msg_bytes);
+    const msg = scope.holdRef(try rt.newString(msg_bytes));
+    const exc = scope.holdRef(try @import("exception.zig").RException.init(rt, cls.get(), msg.get()));
+    const id_recv = try rt.intern("@receiver");
+    try exc.get().writeIvar(rt, id_recv, hash_h.get());
+    const id_key = try rt.intern("@key");
+    try exc.get().writeIvar(rt, id_key, key_sym);
+    return rt.raiseException(exc.get());
 }
 
 /// An integer directive's argument, through `Integer()` as in CRuby, which also
 /// truncates a Float or Rational and parses a String.
-fn nextInteger(rt: *Runtime, args: []const Value, argi: *usize) Error!Value {
-    const v = try nextArg(rt, args, argi);
+fn toIntValue(rt: *Runtime, v: Value) Error!Value {
     if (v.isInteger()) return v;
-    if (v.isFloat()) {
-        const d = v.floatValue();
-        if (std.math.isNan(d) or std.math.isInf(d)) return rt.dispatch(try rt.intern("Integer"), rt.mKernel, &.{v});
-        return bignum.fromF64(rt, d);
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(v);
+    if (held.get().isFloat()) {
+        const d = held.get().floatValue();
+        if (!std.math.isNan(d) and !std.math.isInf(d)) return bignum.fromF64(rt, d);
     }
-    return rt.dispatch(try rt.intern("Integer"), rt.mKernel, &.{v});
+    const id_integer = try rt.intern("Integer");
+    return rt.dispatch(id_integer, rt.mKernel, &.{held.get()});
 }
 
 // ---- conversions ----
@@ -168,17 +434,20 @@ fn appendInt(
         return appendComplement(rt, out, digits, base, case, flags, width, prec);
     }
 
+    const eff_digits = if (is_zero and prec != null and prec.? == 0 and !(flags.hash and base == 8)) "" else digits;
+
+    // Precision on an integer is the minimum digit count (zero-extended).
+    const prec_zeros = if (prec) |p| (if (eff_digits.len < p) p - eff_digits.len else 0) else 0;
+
     const sign: []const u8 = if (neg) "-" else if (flags.plus) "+" else if (flags.space) " " else "";
     const prefix: []const u8 = if (flags.hash and !is_zero) switch (base) {
         16 => if (case == .upper) "0X" else "0x",
-        8 => "0",
+        8 => if (prec_zeros == 0) "0" else "",
         2 => if (case == .upper) "0B" else "0b",
         else => "",
     } else "";
 
-    // Precision on an integer is the minimum digit count (zero-extended).
-    const prec_zeros = if (prec) |p| (if (digits.len < p) p - digits.len else 0) else 0;
-    const body_len = sign.len + prefix.len + prec_zeros + digits.len;
+    const body_len = sign.len + prefix.len + prec_zeros + eff_digits.len;
     const pad = if (width) |w| (if (w > body_len) w - body_len else 0) else 0;
 
     // The `0` flag is ignored when left-justifying or when a precision is given.
@@ -188,19 +457,19 @@ fn appendInt(
         try out.appendSlice(rt.mem, sign);
         try out.appendSlice(rt.mem, prefix);
         try out.appendNTimes(rt.mem, '0', prec_zeros);
-        try out.appendSlice(rt.mem, digits);
+        try out.appendSlice(rt.mem, eff_digits);
         try out.appendNTimes(rt.mem, ' ', pad);
     } else if (zero_pad) {
         try out.appendSlice(rt.mem, sign);
         try out.appendSlice(rt.mem, prefix);
         try out.appendNTimes(rt.mem, '0', pad + prec_zeros);
-        try out.appendSlice(rt.mem, digits);
+        try out.appendSlice(rt.mem, eff_digits);
     } else {
         try out.appendNTimes(rt.mem, ' ', pad);
         try out.appendSlice(rt.mem, sign);
         try out.appendSlice(rt.mem, prefix);
         try out.appendNTimes(rt.mem, '0', prec_zeros);
-        try out.appendSlice(rt.mem, digits);
+        try out.appendSlice(rt.mem, eff_digits);
     }
 }
 
@@ -435,15 +704,47 @@ fn buildSpec(buf: []u8, conv: u8, flags: Flags, width: ?usize, prec: ?usize) [*:
 fn floatArg(rt: *Runtime, v: Value) Error!f64 {
     if (v.isFloat()) return v.floatValue();
     if (v.isFixnum()) return @floatFromInt(v.toInt());
-    return (try rt.dispatch(try rt.intern("Float"), rt.mKernel, &.{v})).floatValue();
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(v);
+    const id_float = try rt.intern("Float");
+    return (try rt.dispatch(id_float, rt.mKernel, &.{held.get()})).floatValue();
 }
 
-fn appendStr(rt: *Runtime, out: *Out, v: Value, flags: Flags, width: ?usize, prec: ?usize) Error!void {
+fn mergeEncoding(rt: *Runtime, res_enc: *encoding.Enc, res_ascii: *bool, enc: encoding.Enc, bytes: []const u8) Error!void {
+    const arg_ascii = encoding.coderange.searchNonAscii(bytes) == null;
+    if (res_enc.* == enc) {
+        if (!arg_ascii) res_ascii.* = false;
+        return;
+    }
+    if (arg_ascii) return;
+    if (res_ascii.*) {
+        res_enc.* = enc;
+        res_ascii.* = false;
+        return;
+    }
+    return rt.raisef(rt.eCompatibilityError, "incompatible character encodings: {s} and {s}", .{
+        res_enc.inspectName(),
+        enc.inspectName(),
+    });
+}
+
+fn appendStr(
+    rt: *Runtime,
+    out: *Out,
+    v: Value,
+    flags: Flags,
+    width: ?usize,
+    prec: ?usize,
+    res_enc: *encoding.Enc,
+    res_ascii: *bool,
+) Error!void {
     // Nothing below allocates on the heap, so the bytes stay put while they're copied.
     const text = try stringBytes(rt, v);
     var full = text.bytes;
     // Width and precision count characters, so a cut never splits one.
     if (prec) |p| full = full[0..text.chars.offsetOf(full, p)];
+    try mergeEncoding(rt, res_enc, res_ascii, text.enc, full);
     const pad = if (width) |w| w -| text.chars.count(full) else 0;
     if (flags.minus) {
         try out.appendSlice(rt.mem, full);
@@ -459,12 +760,17 @@ fn appendStr(rt: *Runtime, out: *Out, v: Value, flags: Flags, width: ?usize, pre
 /// CRuby's `rb_obj_as_string` does.
 fn stringBytes(rt: *Runtime, v: Value) Error!Text {
     if (v.isString()) return .of(v);
-    if (v.isSymbol()) return .{ .bytes = rt.shared.symbols.nameOf(v.toSymbolId()), .chars = .init(.utf_8, .unknown) };
+    if (v.isSymbol()) {
+        const sid = v.toSymbolId();
+        const enc: encoding.Enc = if (rt.shared.symbols.stringOf(sid)) |s| s.encodingIndex() else .utf_8;
+        return .{ .bytes = rt.shared.symbols.nameOf(sid), .chars = .init(enc, .unknown), .enc = enc };
+    }
     const scope = rt.newScope();
     defer scope.release();
     // `to_s` can collect, and the fallback needs the receiver after it.
     const held = scope.holdRef(v);
-    const s = try rt.dispatch(try rt.intern("to_s"), held.get(), &.{});
+    const id_to_s = try rt.intern("to_s");
+    const s = try rt.dispatch(id_to_s, held.get(), &.{});
     if (s.isString()) return .of(s);
     return .of(try RString.anyToS(rt, held.get()));
 }
@@ -473,24 +779,83 @@ fn stringBytes(rt: *Runtime, v: Value) Error!Text {
 const Text = struct {
     bytes: []const u8,
     chars: encoding.chars.Walker,
+    enc: encoding.Enc,
 
     fn of(s: Value) Text {
-        return .{ .bytes = s.cast(RString).slice(), .chars = .init(s.encodingIndex(), s.coderange()) };
+        const enc = s.encodingIndex();
+        return .{ .bytes = s.cast(RString).slice(), .chars = .init(enc, s.coderange()), .enc = enc };
     }
 };
 
-fn appendChar(rt: *Runtime, out: *Out, v: Value) Error!void {
-    if (v.isString()) {
-        const s = v.cast(RString).slice();
-        return out.appendSlice(rt.mem, s[0..@min(s.len, 1)]);
+fn appendChar(
+    rt: *Runtime,
+    out: *Out,
+    v: Value,
+    flags: Flags,
+    width: ?usize,
+    res_enc: *encoding.Enc,
+    res_ascii: *bool,
+) Error!void {
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(v);
+
+    var utf8_buf: [4]u8 = undefined;
+    var char_bytes: []const u8 = "";
+    var char_enc: encoding.Enc = res_enc.*;
+    var char_count: usize = 0;
+
+    var str_val: ?Value = if (held.get().isString()) held.get() else null;
+    if (str_val == null) {
+        const id_to_str = try rt.intern("to_str");
+        if (try object.RObject.checkRespondTo(rt, held.get(), Value.fromSymbolId(id_to_str))) {
+            const conv = try rt.dispatch(id_to_str, held.get(), &.{});
+            if (!conv.isString()) {
+                return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{
+                    rt.nameOfClassOf(held.get()),
+                    rt.nameOfClassOf(held.get()),
+                    rt.nameOfClassOf(conv),
+                });
+            }
+            str_val = conv;
+        }
     }
-    if (v.isFixnum()) {
-        const cp: u21 = std.math.cast(u21, v.toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid character");
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch return rt.raiseWith(rt.eArgumentError, "invalid character");
-        return out.appendSlice(rt.mem, buf[0..n]);
+
+    if (str_val) |s| {
+        const bytes = s.cast(RString).slice();
+        char_enc = s.encodingIndex();
+        if (bytes.len > 0) {
+            const walker = encoding.chars.Walker.init(char_enc, s.coderange());
+            char_bytes = bytes[0..walker.offsetOf(bytes, 1)];
+            char_count = 1;
+        }
+    } else {
+        const cp_i64 = try numeric.RNumeric.toLong(rt, held.get());
+        if (res_enc.* == .ascii_8bit) {
+            if (cp_i64 < 0 or cp_i64 > 255) {
+                return rt.raisef(rt.eRangeError, "{d} out of char range", .{cp_i64});
+            }
+            utf8_buf[0] = @intCast(cp_i64);
+            char_bytes = utf8_buf[0..1];
+        } else {
+            const cp: u21 = std.math.cast(u21, cp_i64) orelse
+                return rt.raisef(rt.eRangeError, "{d} out of char range", .{cp_i64});
+            const n = std.unicode.utf8Encode(cp, &utf8_buf) catch
+                return rt.raisef(rt.eRangeError, "invalid codepoint 0x{x} in UTF-8", .{cp});
+            char_bytes = utf8_buf[0..n];
+        }
+        char_count = 1;
     }
-    return rt.raisef(rt.eTypeError, "can't convert {s} into Integer", .{rt.nameOfClassOf(v)});
+
+    try mergeEncoding(rt, res_enc, res_ascii, char_enc, char_bytes);
+    const pad = (width orelse 0) -| char_count;
+    if (flags.minus) {
+        try out.appendSlice(rt.mem, char_bytes);
+        try out.appendNTimes(rt.mem, ' ', pad);
+    } else {
+        try out.appendNTimes(rt.mem, ' ', pad);
+        try out.appendSlice(rt.mem, char_bytes);
+    }
 }
 
 // ---- tests ----

@@ -21,7 +21,6 @@ timeout	spec/ruby/core/numeric/comparison_spec.rb
 load_error	spec/ruby/core/proc/parameters_spec.rb
 timeout	spec/ruby/core/process/exit_spec.rb
 load_error	spec/ruby/core/regexp/source_spec.rb
-NotImplemented	spec/ruby/core/string/modulo_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
 timeout	spec/ruby/core/thread/report_on_exception_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
