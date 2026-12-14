@@ -34,7 +34,6 @@ load_error	spec/ruby/language/predefined_spec.rb
 load_error	spec/ruby/language/regexp_spec.rb
 load_error	spec/ruby/language/regexp/character_classes_spec.rb
 load_error	spec/ruby/language/rescue_spec.rb
-timeout	spec/ruby/language/retry_spec.rb
 load_error	spec/ruby/language/send_spec.rb
 load_error	spec/ruby/language/super_spec.rb
 load_error	spec/ruby/library/abbrev/abbrev_spec.rb
@@ -573,7 +572,6 @@ no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
-no_finish ()	spec/ruby/language/retry_spec.rb
 no_finish ()	spec/ruby/library/erb/run_spec.rb
 no_finish ()	spec/ruby/library/net-http/http/copy_spec.rb
 no_finish ()	spec/ruby/library/net-http/http/delete_spec.rb
