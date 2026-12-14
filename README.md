@@ -535,7 +535,7 @@ Eventually I would like to rewrite Onigmo in Zig so that we can make it "movable
 ## Contributing
 
 Pull requests are only accepted from vouched contributors.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get vouched, and please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to get vouched, how changes are reviewed, and the policy on AI-assisted contributions, and please follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

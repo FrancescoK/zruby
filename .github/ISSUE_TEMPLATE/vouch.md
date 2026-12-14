@@ -8,7 +8,8 @@ assignees: ""
 
 <!--
 ZRuby only accepts pull requests from vouched contributors.
-See CONTRIBUTING.md for details.
+See CONTRIBUTING.md for details, including how changes are reviewed and
+the policy on AI/LLM contributions.
 -->
 
 ### About you
