@@ -5,6 +5,35 @@ class ClosedQueueError < StopIteration
 end
 
 class Thread
+  @@abort_on_exception = false
+  @@report_on_exception = true
+
+  # @frozen
+  #: () -> bool
+  def self.abort_on_exception
+    @@abort_on_exception
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def self.abort_on_exception= val
+    @@abort_on_exception = val ? true : false
+    val
+  end
+
+  # @frozen
+  #: () -> bool
+  def self.report_on_exception
+    @@report_on_exception
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def self.report_on_exception= val
+    @@report_on_exception = val ? true : false
+    val
+  end
+
   # The block becomes the thread body, running on its own green-thread stack when the
   # current thread next yields (`join`/`pass`), and gets `args`. Defined as
   # `self.new` rather than `initialize` because the native `Class#new` does not
@@ -15,6 +44,7 @@ class Thread
     raise ThreadError, "must be called with a block" if block.nil?
     t = allocate
     Primitive.send(t, :adopt_group, Thread.current.group)
+    Primitive.send(t, :adopt_report_on_exception, @@report_on_exception)
     Primitive.rb_thread_spawn(t, args.empty? ? block : proc { block.call(*args) })
     # Fiber storage carries over to the new thread's root fiber.
     storage = Primitive.send(Fiber.current, :storage_hash)
@@ -150,6 +180,32 @@ class Thread
   #: () -> ThreadGroup
   def group
     @group || Primitive.rb_ractor_thread_group(nil) || Primitive.rb_ractor_thread_group(ThreadGroup.new)
+  end
+
+  # @frozen
+  #: () -> bool
+  def abort_on_exception
+    @abort_on_exception ? true : false
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def abort_on_exception= val
+    @abort_on_exception = val ? true : false
+    val
+  end
+
+  # @frozen
+  #: () -> bool
+  def report_on_exception
+    @report_on_exception.nil? ? true : @report_on_exception
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def report_on_exception= val
+    @report_on_exception = val ? true : false
+    val
   end
 
   # @frozen
@@ -311,6 +367,41 @@ class Thread
   #: (ThreadGroup) -> void
   def adopt_group g
     @group = g
+  end
+
+  # @frozen
+  #: (bool) -> void
+  def adopt_report_on_exception val
+    @report_on_exception = val
+  end
+
+  # @frozen
+  #: (Exception) -> void
+  def handle_unhandled_exception exc
+    if exc.is_a?(SystemExit)
+      Primitive.rb_thread_raise(Thread.main, exc)
+      return
+    end
+    if report_on_exception
+      bt = exc.backtrace
+      msg = exc.message.to_s
+      first_line, rest = msg.split("\n", 2)
+      out = +"#{inspect} terminated with exception (report_on_exception is true):\n"
+      out << "#{bt[0]}: " if bt && !bt.empty?
+      out << "#{first_line} (#{exc.class})\n"
+      out << "#{rest}\n" if rest
+      if bt && bt.size > 1
+        i = 1
+        while i < bt.size
+          out << "\tfrom #{bt[i]}\n"
+          i += 1
+        end
+      end
+      $stderr.write(out)
+    end
+    if abort_on_exception || @@abort_on_exception || $DEBUG
+      Primitive.rb_thread_raise(Thread.main, exc)
+    end
   end
 
   # The locals Hash of the fiber running on this thread, made when `create`.

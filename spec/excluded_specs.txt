@@ -390,30 +390,6 @@ load_error	spec/ruby/library/matrix/vector/eql_spec.rb
 load_error	spec/ruby/library/matrix/vector/inner_product_spec.rb
 load_error	spec/ruby/library/matrix/vector/normalize_spec.rb
 load_error	spec/ruby/library/matrix/zero_spec.rb
-timeout	spec/ruby/library/net-http/http/copy_spec.rb
-timeout	spec/ruby/library/net-http/http/delete_spec.rb
-timeout	spec/ruby/library/net-http/http/get_print_spec.rb
-timeout	spec/ruby/library/net-http/http/get_response_spec.rb
-timeout	spec/ruby/library/net-http/http/get_spec.rb
-timeout	spec/ruby/library/net-http/http/head_spec.rb
-timeout	spec/ruby/library/net-http/http/lock_spec.rb
-timeout	spec/ruby/library/net-http/http/mkcol_spec.rb
-timeout	spec/ruby/library/net-http/http/move_spec.rb
-timeout	spec/ruby/library/net-http/http/options_spec.rb
-timeout	spec/ruby/library/net-http/http/post_form_spec.rb
-timeout	spec/ruby/library/net-http/http/post_spec.rb
-timeout	spec/ruby/library/net-http/http/propfind_spec.rb
-timeout	spec/ruby/library/net-http/http/proppatch_spec.rb
-timeout	spec/ruby/library/net-http/http/put_spec.rb
-timeout	spec/ruby/library/net-http/http/request_get_spec.rb
-timeout	spec/ruby/library/net-http/http/request_head_spec.rb
-timeout	spec/ruby/library/net-http/http/request_post_spec.rb
-timeout	spec/ruby/library/net-http/http/request_put_spec.rb
-timeout	spec/ruby/library/net-http/http/request_spec.rb
-timeout	spec/ruby/library/net-http/http/send_request_spec.rb
-load_error	spec/ruby/library/net-http/http/set_debug_output_spec.rb
-timeout	spec/ruby/library/net-http/http/trace_spec.rb
-timeout	spec/ruby/library/net-http/http/unlock_spec.rb
 load_error	spec/ruby/library/objectspace/dump_all_spec.rb
 load_error	spec/ruby/library/objectspace/dump_spec.rb
 load_error	spec/ruby/library/objectspace/memsize_of_all_spec.rb
@@ -559,29 +535,6 @@ no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
 no_finish ()	spec/ruby/library/erb/run_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/copy_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/delete_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/get_print_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/get_response_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/get_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/head_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/lock_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/mkcol_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/move_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/options_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/post_form_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/post_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/propfind_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/proppatch_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/put_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/request_get_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/request_head_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/request_post_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/request_put_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/request_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/send_request_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/trace_spec.rb
-no_finish ()	spec/ruby/library/net-http/http/unlock_spec.rb
 combined_error	spec/ruby/core/enumerator/product/each_spec.rb
 combined_error	spec/ruby/core/file/chmod_spec.rb
 combined_error	spec/ruby/core/file/chown_spec.rb
