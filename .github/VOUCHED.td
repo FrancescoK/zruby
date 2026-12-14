@@ -12,4 +12,5 @@
 #   - Denounce with minus prefix: -username or -platform:username.
 #   - Optional details after a space following the handle.
 femto
+francescok
 kejadlen
