@@ -7,6 +7,8 @@ const RString = @import("string.zig").RString;
 const RArray = @import("array.zig").RArray;
 const errno = @import("errno.zig");
 const io = @import("io.zig");
+const RData = @import("data.zig").RData;
+const DataType = @import("data.zig").DataType;
 
 // std.c has no chroot; std.os.linux.chroot is Linux-only.
 extern "c" fn chroot(path: [*:0]const u8) c_int;
@@ -34,10 +36,16 @@ pub fn builtinDirRmdir(rt: *Runtime, path_arg: Value) Error!Value {
     return Value.fromInt(0);
 }
 
+fn fdArg(rt: *Runtime, v: Value) Error!std.c.fd_t {
+    const n = v.toInt();
+    return std.math.cast(std.c.fd_t, n) orelse
+        rt.raisef(rt.eRangeError, "integer {d} too {s} to convert to 'int'", .{ n, if (n < 0) "small" else "big" });
+}
+
 /// `Primitive.rb_dir_chdir(path_or_fd)`: an Integer goes through fchdir.
 pub fn builtinDirChdir(rt: *Runtime, target: Value) Error!Value {
     if (target.isFixnum()) {
-        const rc = std.c.fchdir(@truncate(target.toInt()));
+        const rc = std.c.fchdir(try fdArg(rt, target));
         if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "fchdir");
         return Value.fromInt(0);
     }
@@ -56,17 +64,75 @@ pub fn builtinDirChroot(rt: *Runtime, path_arg: Value) Error!Value {
     return Value.fromInt(0);
 }
 
-/// `Primitive.rb_dir_open(path)`: a close-on-exec directory fd.
-pub fn builtinDirOpen(rt: *Runtime, path_arg: Value) Error!Value {
-    if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
-    const path = path_arg.cast(RString).slice();
-    const dir = std.Io.Dir.cwd().openDir(rt.io, path, .{ .iterate = true }) catch |err|
-        return errno.raise(rt, openErrno(err), "dir_initialize", path);
-    return Value.fromInt(dir.handle);
+// A Dir owns its descriptor as its payload, `fd + 1` so fd 0 isn't null, and the
+// collector closes it if the Dir dies open.
+const dir_type: DataType = .{ .name = "dir", .free = freeDir };
+
+fn freeDir(data: *anyopaque) callconv(.c) void {
+    _ = std.c.close(@intCast(@intFromPtr(data) - 1));
 }
 
-pub fn builtinDirClose(rt: *Runtime, fd: Value) Error!Value {
-    const rc = std.c.close(@truncate(fd.toInt()));
+fn allocate(rt: *Runtime, class: Value) Error!Value {
+    return RData.init(rt, class, &dir_type, null);
+}
+
+pub fn initialize_class(rt: *Runtime) !void {
+    try rt.defineAllocFunc(rt.cDir, allocate);
+}
+
+/// Gives `d` the descriptor `fd`, closing one it already owned.
+fn own(d: *RData, fd: std.c.fd_t) void {
+    if (d.data) |old| freeDir(old);
+    d.data = @ptrFromInt(@as(usize, @intCast(fd)) + 1);
+}
+
+fn dirData(rt: *Runtime, dir: Value) Error!*RData {
+    if (!dir.isData() or dir.cast(RData).dtype != &dir_type) return rt.raisef(rt.eTypeError, "wrong argument type {s} (expected Dir)", .{rt.nameOfClassOf(dir)});
+    return dir.cast(RData);
+}
+
+/// `Primitive.rb_dir_open(dir, path_or_fd)`: opens a close-on-exec descriptor for
+/// `path`, or adopts `fd`, as `dir`'s own. Returns the fd.
+pub fn builtinDirOpen(rt: *Runtime, dir_arg: Value, target: Value) Error!Value {
+    _ = try dirData(rt, dir_arg);
+    if (target.isFixnum()) {
+        // Checked before adopting: a Dir that failed would otherwise close the
+        // caller's descriptor when collected.
+        const fd = try fdArg(rt, target);
+        var st: std.c.Stat = undefined;
+        const rc = std.c.fstat(fd, &st);
+        if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "fdopendir");
+        if (st.mode & std.c.S.IFMT != std.c.S.IFDIR) return errno.raise(rt, .NOTDIR, null, "fdopendir");
+        own(try dirData(rt, dir_arg), fd);
+        return target;
+    }
+    if (!target.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(target)});
+    const scope = rt.newScope();
+    defer scope.release();
+    const dir = scope.holdRef(dir_arg);
+    const path = scope.holdRef(target);
+    var attempt: u8 = 0;
+    while (true) {
+        const d = std.Io.Dir.cwd().openDir(rt.io, path.get().cast(RString).slice(), .{ .iterate = true }) catch |err| {
+            const e = openErrno(err);
+            if ((e == .MFILE or e == .NFILE) and attempt < 3) {
+                attempt += 1;
+                rt.gcForFd();
+                continue;
+            }
+            return errno.raise(rt, e, "dir_initialize", path.get().cast(RString).slice());
+        };
+        own(dir.get().cast(RData), d.handle);
+        return Value.fromInt(d.handle);
+    }
+}
+
+/// `Primitive.rb_dir_close(dir)`: closes `dir`'s descriptor, if it still has one.
+pub fn builtinDirClose(rt: *Runtime, dir: Value) Error!Value {
+    const d = try dirData(rt, dir);
+    const payload = d.data orelse return Value.qnil;
+    d.data = null;
+    const rc = std.c.close(@intCast(@intFromPtr(payload) - 1));
     if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "closedir");
     return Value.qnil;
 }
@@ -94,7 +160,7 @@ pub fn builtinDirEntries(rt: *Runtime, target: Value, quiet: Value, types: Value
                 return errno.raise(rt, openErrno(err), "dir_initialize", path);
             }
         else
-            .{ .handle = @truncate(target.toInt()) };
+            .{ .handle = try fdArg(rt, target) };
         defer if (owned) dir.close(rt.io);
         var it = dir.iterate();
         while (it.next(rt.io) catch |err| {

@@ -1,6 +1,7 @@
 require_relative "../../helper"
 require "tmpdir"
 require "fileutils"
+require "etc"
 
 class TestDir < ZRuby::TestCase
   def setup
@@ -37,7 +38,8 @@ class TestDir < ZRuby::TestCase
     dir = Dir.new(@root)
     other = Dir.for_fd(dir.fileno)
     assert_nil other.path
-    assert_equal dir.children.sort, other.children.sort
+    assert_equal ["file", "link", "sub"], dir.children.sort
+    assert_equal ["file", "link", "sub"], other.children.sort
     dir.close
     assert_raise(Errno::EBADF) { other.close }
   end
@@ -77,9 +79,11 @@ class TestDir < ZRuby::TestCase
   end
 
   def test_home_falls_back_to_the_user_database
+    login = Etc.getlogin
+    expected = (login && Etc.getpwnam(login)&.dir) || Etc.getpwuid.dir
     home = ENV.delete("HOME")
-    assert Dir.home.start_with?("/")
-    assert_equal Dir.home, Dir.home(ENV["USER"] || Etc.getlogin)
+    assert_equal expected, Dir.home
+    assert_equal expected, Dir.home(login) if login
   ensure
     ENV["HOME"] = home
   end
@@ -95,6 +99,41 @@ class TestDir < ZRuby::TestCase
       assert_equal ["sub//deep", "sub//deep/"], (Dir.glob("sub//**/deep") + Dir.glob("sub//**/deep/")).sort
       assert_equal ["/", "deep/"], Dir.glob("**/", base: "sub").sort
     end
+  end
+
+  def test_for_fd_on_a_non_directory_leaves_the_descriptor_alone
+    r, w = IO.pipe
+    assert_raise(Errno::ENOTDIR) { Dir.for_fd(r.fileno) }
+    GC.start
+    w.write "x"
+    assert_equal "x", r.read(1)
+  ensure
+    r&.close
+    w&.close
+  end
+
+  def test_a_failed_reinitialize_keeps_fileno_on_the_owned_descriptor
+    dir = Dir.new(@root)
+    assert_raise(TypeError) { dir.send(:initialize, @root, encoding: 1) }
+    assert_equal ["file", "link", "sub"], dir.scan.map(&:first).sort
+    assert_kind_of File::Stat, IO.for_fd(dir.fileno, autoclose: false).stat
+  ensure
+    dir.close
+  end
+
+  def test_a_copy_does_not_share_the_descriptor
+    dir = Dir.new(@root)
+    copy = dir.dup
+    assert_raise(IOError) { copy.fileno }
+    assert_nil copy.close
+    assert_kind_of Integer, dir.fileno
+  ensure
+    dir.close
+  end
+
+  def test_dropped_dirs_close_their_descriptors
+    2000.times { Dir.new(@root) }
+    assert_raise(RangeError) { Dir.fchdir(2**32) }
   end
 
   def test_mkdir_converts_the_mode_with_to_int

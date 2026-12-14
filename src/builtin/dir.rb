@@ -90,14 +90,15 @@ class Dir
   def self.fchdir fd
     fd = Primitive.coerce_to(fd, :long)
     return Primitive.rb_dir_chdir(fd) unless block_given?
-    prev = Primitive.rb_dir_open(".")
+    prev = allocate
+    prev_fd = Primitive.rb_dir_open(prev, ".")
     done = false
     begin
       Primitive.rb_dir_chdir(fd)
       done = true
       yield
     ensure
-      Primitive.rb_dir_chdir(prev) if done
+      Primitive.rb_dir_chdir(prev_fd) if done
       Primitive.rb_dir_close(prev)
     end
   end
@@ -151,7 +152,7 @@ class Dir
   #: (Integer) -> Dir
   def self.for_fd fd
     dir = allocate
-    Primitive.send(dir, :init_fd, Primitive.coerce_to(fd, :long), nil, nil)
+    Primitive.send(dir, :init_fd, Primitive.rb_dir_open(dir, Primitive.coerce_to(fd, :long)), nil, false)
     dir
   end
 
@@ -166,7 +167,8 @@ class Dir
   #: (String, ?encoding: Encoding | String | nil) -> void
   def initialize dirname, encoding: nil
     path = File.path(dirname).dup
-    init_fd Primitive.rb_dir_open(path), path, encoding
+    binary = Primitive.send(Dir, :binary_encoding?, encoding)
+    init_fd Primitive.rb_dir_open(self, path), path, binary
   end
 
   # @frozen
@@ -244,9 +246,8 @@ class Dir
   #: () -> nil
   def close
     return nil if @fd.nil?
-    fd = @fd
     @fd = nil
-    Primitive.rb_dir_close(fd)
+    Primitive.rb_dir_close(self)
   end
 
   # @frozen
@@ -284,7 +285,7 @@ class Dir
   end
 
   # @frozen
-  #: () -> String
+  #: () -> String?
   def path
     @path
   end
@@ -300,12 +301,19 @@ class Dir
 
   private
 
+  # A copy doesn't own the descriptor, so it starts closed.
   # @frozen
-  #: (Integer, String?, untyped) -> void
-  def init_fd fd, path, encoding
-    @binary = Primitive.send(Dir, :binary_encoding?, encoding)
-    @path = path
+  #: (Dir) -> void
+  def initialize_copy other
+    @fd = nil
+  end
+
+  # @frozen
+  #: (Integer, String?, bool) -> void
+  def init_fd fd, path, binary
     @fd = fd
+    @path = path
+    @binary = binary
     @entries = read_entries
     @pos = 0
   end
