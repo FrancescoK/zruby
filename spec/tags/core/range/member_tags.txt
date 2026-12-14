@@ -1,1 +1,0 @@
-fails:Range#member? is an alias of Range#include?

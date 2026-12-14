@@ -883,6 +883,7 @@ pub const RMatchData = struct {
         try rt.defineFrozenMethod(rt.cMatchData, "post_match", mdPostMatch);
         try rt.defineFrozenMethod(rt.cMatchData, "begin", mdBegin);
         try rt.defineFrozenMethod(rt.cMatchData, "end", mdEnd);
+        try rt.defineFrozenMethod(rt.cMatchData, "offset", mdOffset);
         try rt.defineFrozenMethod(rt.cMatchData, "byteoffset", mdByteoffset);
         try rt.defineFrozenMethod(rt.cMatchData, "string", mdString);
         try rt.defineFrozenMethod(rt.cMatchData, "regexp", mdRegexp);
@@ -927,16 +928,21 @@ pub fn charPosToByte(rt: *Runtime, subject: Value, pos: i64) Error!?usize {
 
 /// The `String`-side spelling: the pattern is the argument. A String pattern is
 /// compiled on the spot, which is what makes `"ab".match("a")` work.
+pub fn toRegexp(rt: *Runtime, pattern: Value, subject: Value) Error!Value {
+    if (isRegexp(pattern)) return pattern;
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(subject);
+    const pat = if (pattern.isString()) pattern else try encoding.REncoding.coerceToStr(rt, pattern);
+    const src = try rt.dupFrozenString(pat);
+    return RRegexp.init(rt, src, .{ .fixed_encoding = !held.get().asciiOnly() });
+}
+
 pub fn reverseMatch(rt: *Runtime, pattern: Value, subject: Value, pos: i64, want: MatchWant) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(subject);
-    const re = if (isRegexp(pattern)) pattern else blk: {
-        const pat = if (pattern.isString()) pattern else try encoding.REncoding.coerceToStr(rt, pattern);
-        const src = try rt.dupFrozenString(pat);
-        break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !held.get().asciiOnly() });
-    };
-    const re_h = scope.holdRef(re);
+    const re_h = scope.holdRef(try toRegexp(rt, pattern, held.get()));
     const from = try charPosToByte(rt, held.get(), pos) orelse {
         if (want == .boolean) return Value.qfalse;
         return rt.setBackref(Value.qnil);
@@ -1104,6 +1110,9 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     var region: c.OnigRegion = undefined;
     c.onig_region_init(&region);
     defer c.onig_region_free(&region, 0);
+    var last_region: c.OnigRegion = undefined;
+    c.onig_region_init(&last_region);
+    defer c.onig_region_free(&last_region, 0);
 
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(rt.mem);
@@ -1112,13 +1121,14 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     const idx = recv.encodingIndex();
     const cr = recv.coderange();
     var pos: usize = 0;
-    var last: ?usize = null;
+    var last: ?[2]usize = null;
 
     while (pos <= hay.len) {
         const beg, const end = try m.next(rt, hay, pos, &region) orelse break;
         try out.appendSlice(rt.mem, hay[pos..beg]);
         try expand(rt, &out, repl.cast(RString).slice(), hay, m, &region, .{ beg, end });
-        last = beg;
+        last = .{ beg, end };
+        if (m == .re) c.onig_region_copy(&last_region, &region);
 
         if (end == beg) {
             // Empty match: emit the character it sat on so the loop advances.
@@ -1135,21 +1145,26 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     if (m.interrupted()) return null;
     if (pos < hay.len) try out.appendSlice(rt.mem, hay[pos..]);
 
-    // `$~` is the last match, which needs a search of its own: the region above
-    // is reused and gone by now.
-    if (last) |at| {
-        const scope = rt.newScope();
-        defer scope.release();
-        const recv_h = scope.holdRef(recv);
-        const re = if (isRegexp(pattern)) pattern else blk: {
-            const src = try rt.dupFrozenString(try builtinRegQuote(rt, pattern));
-            break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !recv_h.get().asciiOnly() });
-        };
-        _ = try RRegexp.matchAgainst(rt, re, recv_h.get(), at, false);
-    } else {
-        _ = try rt.setBackref(Value.qnil);
-    }
+    try setLastMatch(rt, recv, pattern, last, &last_region);
     return try rt.newStringIn(out.items, idx);
+}
+
+fn setLastMatch(rt: *Runtime, recv: Value, pattern: Value, last: ?[2]usize, region: *c.OnigRegion) Error!void {
+    const r = last orelse {
+        _ = try rt.setBackref(Value.qnil);
+        return;
+    };
+    const scope = rt.newScope();
+    defer scope.release();
+    const recv_h = scope.holdRef(recv);
+    const re = if (isRegexp(pattern)) pattern else blk: {
+        if (c.onig_region_resize(region, 1) != c.ONIG_NORMAL) return error.OutOfMemory;
+        region.beg[0] = @intCast(r[0]);
+        region.end[0] = @intCast(r[1]);
+        const src = try rt.dupFrozenString(try builtinRegQuote(rt, pattern));
+        break :blk try RRegexp.init(rt, src, .{ .fixed_encoding = !recv_h.get().asciiOnly() });
+    };
+    _ = try rt.setBackref(try RMatchData.init(rt, re, recv_h.get(), region));
 }
 
 /// Write `repl` into `out`, substituting `\0`-`\9`, `\&` and `\\`. Anything else
@@ -1254,6 +1269,9 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
     var region: c.OnigRegion = undefined;
     c.onig_region_init(&region);
     defer c.onig_region_free(&region, 0);
+    var last_region: c.OnigRegion = undefined;
+    c.onig_region_init(&last_region);
+    defer c.onig_region_free(&last_region, 0);
 
     // Byte ranges first, then the strings: building them as we go would allocate
     // inside the loop and move `hay` out from under it.
@@ -1270,6 +1288,7 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
 
     while (pos <= hay.len) {
         const beg, const end = try m.next(rt, hay, pos, &region) orelse break;
+        if (m == .re) c.onig_region_copy(&last_region, &region);
         ngroups = m.groupCount(&region);
         try found.append(rt.mem, .{ beg, end });
         for (1..ngroups) |g| {
@@ -1284,13 +1303,17 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
     const scope = rt.newScope();
     defer scope.release();
     const subject = scope.holdRef(recv);
+    const pat_h = scope.holdRef(pattern);
     const arr = scope.holdRef(try rt.newArray(found.items.len));
 
     for (found.items, 0..) |range, i| {
         const item = if (ngroups == 1)
             try RString.substr(rt, subject.get(), range[0], range[1] - range[0])
         else blk: {
-            const inner = scope.holdRef(try rt.newArray(ngroups - 1));
+            // Its own scope: a handle per match would overflow the handle stack.
+            const match_scope = rt.newScope();
+            defer match_scope.release();
+            const inner = match_scope.holdRef(try rt.newArray(ngroups - 1));
             for (groups.items[i * (ngroups - 1) ..][0 .. ngroups - 1]) |g| {
                 const v = if (g[0] > g[1]) Value.qnil else try RString.substr(rt, subject.get(), g[0], g[1] - g[0]);
                 try inner.get().cast(RArray).push(rt, v);
@@ -1299,6 +1322,8 @@ fn scanOnce(rt: *Runtime, recv: Value, pattern: Value) Error!?Value {
         };
         try arr.get().cast(RArray).push(rt, item);
     }
+    const last: ?[2]usize = if (found.items.len > 0) found.items[found.items.len - 1] else null;
+    try setLastMatch(rt, subject.get(), pat_h.get(), last, &last_region);
     return arr.get();
 }
 
@@ -1920,18 +1945,49 @@ fn mdEnd(rt: *Runtime, recv: Value, arg: Value) Error!Value {
     return edge(rt, recv, arg, false);
 }
 
-/// `MatchData#byteoffset(n)` -> `[beg, end]` in bytes, `[nil, nil]` for a group
-/// that took no part in the match.
-fn mdByteoffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
-    const md = try castMatchData(rt, recv);
+fn mdGroupIndex(rt: *Runtime, md_h: handle.Ref, arg: Value) Error!usize {
+    _ = try castMatchData(rt, md_h.get());
     const i = if (arg.isString() or arg.isSymbol())
-        @as(i64, @intCast(try groupNumber(rt, md, try nameArg(rt, arg))))
+        @as(i64, @intCast(try groupNumber(rt, md_h.get().cast(RMatchData), try nameArg(rt, arg))))
     else
         try @import("numeric.zig").RNumeric.toLong(rt, arg);
+    const md = md_h.get().cast(RMatchData);
     if (i < 0 or i >= @as(i64, @intCast(md.num_regs))) {
         return rt.raisef(rt.eIndexError, "index {d} out of matches", .{i});
     }
-    const beg: Value, const end: Value = if (md.range(@intCast(i))) |r|
+    return @intCast(i);
+}
+
+/// `MatchData#offset(n)` -> `[beg, end]` in characters, `[nil, nil]` for a group
+/// that took no part in the match.
+fn mdOffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const md = md_h.get().cast(RMatchData);
+    const beg_v: Value, const end_v: Value = if (md.range(i)) |r| blk: {
+        const bytes = md.str.cast(RString).slice();
+        const walker = encoding.chars.Walker.init(md.str.encodingIndex(), md.str.coderange());
+        const beg = walker.count(bytes[0..r[0]]);
+        const end = beg + walker.count(bytes[r[0]..r[1]]);
+        break :blk .{ Value.fromInt(@intCast(beg)), Value.fromInt(@intCast(end)) };
+    } else .{ Value.qnil, Value.qnil };
+    const arr = try RArray.init(rt, 2, rt.cArray);
+    arr.cast(RArray).pushPresized(rt.heap, beg_v);
+    arr.cast(RArray).pushPresized(rt.heap, end_v);
+    return arr;
+}
+
+/// `MatchData#byteoffset(n)` -> `[beg, end]` in bytes, `[nil, nil]` for a group
+/// that took no part in the match.
+fn mdByteoffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const md = md_h.get().cast(RMatchData);
+    const beg: Value, const end: Value = if (md.range(i)) |r|
         .{ Value.fromInt(@intCast(r[0])), Value.fromInt(@intCast(r[1])) }
     else
         .{ Value.qnil, Value.qnil };

@@ -754,6 +754,7 @@ pub fn build(b: *std.Build) void {
 
     build_opts.addOption([]const u8, "zruby_version", @import("build.zig.zon").version);
     build_opts.addOption([]const u8, "ruby_version", ruby_version);
+    build_opts.addOption([]const u8, "unicode_version", unicode_version);
     build_opts.addOption([]const u8, "ruby_platform", b.fmt("{s}-{s}", .{ platform.cpu, platform.os }));
     build_opts.addOption([]const u8, "git_rev", gitLine(b, &.{ "git", "rev-parse", "--short", "HEAD" }));
     build_opts.addOption([]const u8, "git_rev_full", gitLine(b, &.{ "git", "rev-parse", "HEAD" }));

@@ -115,7 +115,7 @@ pub const RException = struct {
         return Value.qnil;
     }
 
-    fn excBacktrace(rt: *Runtime, recv: Value) Error!Value {
+    pub fn excBacktrace(rt: *Runtime, recv: Value) Error!Value {
         const bt = recv.cast(RException).backtrace;
         if (!bt.isHeapObject() or bt.isArray()) return bt;
 

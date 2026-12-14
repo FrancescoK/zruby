@@ -5104,3 +5104,12 @@ test "a parenthesized pattern groups, and an arm after the first can hold a begi
         \\[[g({op: "!="}), g(2), g([[1]]), g(:x)], [f(1), f(2), $ran], [picked, $calls]].inspect
     );
 }
+
+test "String#scan with groups returns more matches than the handle stack holds" {
+    try expectEvalString(
+        \\[1000, ["a", "1"], [nil, "b"]]
+    ,
+        \\r = ("a1 " * 1000).scan(/(a)(\d)/)
+        \\[r.size, r.last, "b".scan(/(a)?(b)/).first].inspect
+    );
+}
