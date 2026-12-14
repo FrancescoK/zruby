@@ -162,7 +162,7 @@ module Zlib
 
   class ZStream
     class << self
-      undef_method :new if method_defined?(:new)
+      undef_method :new
       undef_method :allocate if method_defined?(:allocate)
     end
 
@@ -621,7 +621,7 @@ module Zlib
     end
 
     class << self
-      undef_method :new if method_defined?(:new)
+      undef_method :new
       undef_method :allocate if method_defined?(:allocate)
     end
 

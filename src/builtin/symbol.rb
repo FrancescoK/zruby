@@ -1,7 +1,7 @@
 # encoding: us-ascii
 class Symbol
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
 
     # @frozen
     #: () -> Array[Symbol]

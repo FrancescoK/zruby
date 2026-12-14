@@ -1,6 +1,6 @@
 class Rational
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
 
     # @frozen
     #: (Integer, Integer) -> (Rational | Integer)
@@ -364,20 +364,8 @@ class Rational
     b = mag + e
     return self if a == b
 
-    p0 = 0
-    p1 = 1
-    q0 = 1
-    q1 = 0
-    while true
-      c = a.ceil
-      break if c < b
-      k = c - 1
-      p0, p1 = p1, k * p1 + p0
-      q0, q1 = q1, k * q1 + q0
-      a, b = 1.quo(b - k), 1.quo(a - k)
-    end
-    num = c * p1 + p0
-    Primitive.rb_rational_raw(@numerator < 0 ? -num : num, c * q1 + q0)
+    num, den = simplest_between a, b
+    Primitive.rb_rational_raw(@numerator < 0 ? -num : num, den)
   end
 
   # @frozen
@@ -608,21 +596,15 @@ class Float
   end
 
   # @frozen
-  #: () -> Integer
+  #: () -> (Integer | Float)
   def numerator
-    to_r.numerator
+    finite? ? to_r.numerator : self
   end
 
   # @frozen
   #: () -> Integer
   def denominator
-    to_r.denominator
-  end
-
-  # @frozen
-  #: (Numeric) -> Float
-  def quo other
-    self / other
+    finite? ? to_r.denominator : 1
   end
 end
 

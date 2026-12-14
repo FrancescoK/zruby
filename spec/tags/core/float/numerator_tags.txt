@@ -1,3 +1,0 @@
-fails:Float#numerator returns NaN for NaN
-fails:Float#numerator returns Infinity for Infinity
-fails:Float#numerator returns -Infinity for -Infinity

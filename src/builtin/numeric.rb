@@ -510,20 +510,44 @@ class Float
   INFINITY = 1.0 / 0.0
   NAN = 0.0 / 0.0
 
-  # @frozen
-  #: () -> Integer
-  def ceil
-    i = to_i
-    # `to_i` truncates, which is a step too low for a positive non-integer.
-    self > i ? i + 1 : i
+  class << self
+    undef_method :new
   end
 
   # @frozen
-  #: () -> Integer
-  def floor
+  #: (?Integer) -> (Integer | Float)
+  def ceil ndigits = 0
+    ndigits = ndigits_arg ndigits unless ndigits == 0
+    return ndigits > 0 ? self : 0 if self == 0.0
+    if ndigits > 0
+      return self unless finite?
+      return Primitive.rb_float_round(self, ndigits, 4) || to_r.ceil(ndigits).to_f
+    end
+    i = to_i
+    # `to_i` truncates, which is a step too low for a positive non-integer.
+    i += 1 if self > i
+    ndigits < 0 ? i.ceil(ndigits) : i
+  end
+
+  # @frozen
+  #: (?Integer) -> (Integer | Float)
+  def floor ndigits = 0
+    ndigits = ndigits_arg ndigits unless ndigits == 0
+    return ndigits > 0 ? self : 0 if self == 0.0
+    if ndigits > 0
+      return self unless finite?
+      return Primitive.rb_float_round(self, ndigits, 3) || to_r.floor(ndigits).to_f
+    end
     i = to_i
     # `to_i` truncates, which is a step too high for a negative non-integer.
-    self < i ? i - 1 : i
+    i -= 1 if self < i
+    ndigits < 0 ? i.floor(ndigits) : i
+  end
+
+  # @frozen
+  #: (?Integer) -> (Integer | Float)
+  def truncate ndigits = 0
+    self < 0 ? ceil(ndigits) : floor(ndigits)
   end
 
   # @frozen
@@ -558,10 +582,9 @@ class Float
   #   def >=: (Integer | Float) -> bool
   #   def <=: (Integer | Float) -> bool
   #   def %: (Integer | Float) -> Float
-  #   def modulo: (Integer | Float) -> Float
+  #   def divmod: (Integer | Float) -> [Integer, Float]
   #   def -@: () -> Float
   #   def abs: () -> Float
-  #   def magnitude: () -> Float
   #   def next_float: () -> Float
   #   def prev_float: () -> Float
   #   def nan?: () -> bool
@@ -571,6 +594,10 @@ class Float
   #   def eql?: (untyped) -> bool
 
   alias to_int to_i
+  alias === ==
+  alias modulo %
+  alias magnitude abs
+  alias inspect to_s
 
   # NaN is none of the three, which leaves nil.
   #: (untyped) -> fix?
@@ -583,17 +610,33 @@ class Float
       elsif self == other
         0
       end
-    elsif Primitive.rb_respond_to(other, :coerce)
-      a, b = other.coerce(self)
-      a <=> b
+    else
+      if infinite?
+        sentinel = Object.new
+        i = Primitive.rb_check_funcall(other, :infinite?, sentinel)
+        unless sentinel.equal?(i)
+          return self > 0 ? 1 : -1 unless i
+          j = i <=> 0
+          raise ArgumentError, "comparison of #{i.class} with 0 failed" if j.nil?
+          return self > 0 ? (j > 0 ? 0 : 1) : (j < 0 ? 0 : -1)
+        end
+      end
+      return nil unless Primitive.rb_respond_to(other, :coerce)
+      pair = other.coerce(self)
+      return nil if pair.nil?
+      raise TypeError, "coerce must return [x, y]" unless Primitive.rb_builtin_is_array(pair) && pair.size == 2
+      pair[0] <=> pair[1]
     end
   end
 
   # @frozen
-  #: () -> String
-  def inspect
-    to_s
+  #: () -> (Integer | Float)
+  def arg
+    return self if nan?
+    self < 0 || (self == 0 && 1 / self < 0) ? Math::PI : 0
   end
+  alias angle arg
+  alias phase arg
 
   # @frozen
   #: () -> bool
@@ -617,6 +660,41 @@ class Float
   #: (Integer | Float) -> Float
   def fdiv other
     self / other
+  end
+  alias quo fdiv
+
+  # @frozen
+  #: (?Numeric) -> Rational
+  def rationalize eps = (no_eps = true; nil)
+    mag = abs
+    if no_eps
+      r = mag.to_r
+      num = r.numerator
+      # The 53-bit mantissa and exponent, unreduced, so the interval is one ulp wide.
+      shift = 53 - num.bit_length
+      f = shift < 0 ? num >> -shift : num << shift
+      n = 1 - r.denominator.bit_length - shift
+      if num == 0 || n >= 0
+        r = Primitive.rb_rational_raw(n >= 0 ? f << n : 0, 1)
+      else
+        den = 1 << (1 - n)
+        a = Primitive.send(Rational, :reduce, 2 * f - 1, den)
+        b = Primitive.send(Rational, :reduce, 2 * f + 1, den)
+        p, q = simplest_between a, b
+        r = Primitive.rb_rational_raw(p, q)
+      end
+    else
+      e = eps.abs
+      a = mag - e
+      b = mag + e
+      if a == b
+        r = mag.to_r
+      else
+        p, q = simplest_between a, b
+        r = Primitive.send(Rational, :reduce, p, q)
+      end
+    end
+    self < 0 ? -r : r
   end
 
   # @frozen
@@ -690,6 +768,26 @@ class Numeric
     pair = other.coerce(self)
     raise TypeError, "coerce must return [x, y]" unless Primitive.rb_builtin_is_array(pair) && pair.size == 2
     pair
+  end
+
+  # The numerator and denominator of the simplest rational in the interval
+  # (a, b), by continued fractions.
+  # @frozen
+  #: (Numeric, Numeric) -> [Integer, Integer]
+  def simplest_between a, b
+    p0 = 0
+    p1 = 1
+    q0 = 1
+    q1 = 0
+    while true
+      c = a.ceil
+      break if c < b
+      k = c - 1
+      p0, p1 = p1, k * p1 + p0
+      q0, q1 = q1, k * q1 + q0
+      a, b = 1.quo(b - k), 1.quo(a - k)
+    end
+    [c * p1 + p0, c * q1 + q0]
   end
 
   # 0, 1 or 2 for half up, even or down, from `round`'s `half:`.
