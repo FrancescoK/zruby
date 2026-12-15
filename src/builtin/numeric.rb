@@ -737,7 +737,71 @@ class Numeric
     Primitive.send(self, :to_i)
   end
 
+  # @frozen
+  #: (*untyped, **untyped) ?{ (Numeric) -> untyped } -> untyped
+  def step *args, **kwargs, &block
+    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
+    has_to = kwargs.key?(:to)
+    has_by = kwargs.key?(:by)
+    unknown = kwargs.keys.reject { |k| k.equal?(:to) || k.equal?(:by) }
+    unless unknown.empty?
+      raise ArgumentError, "unknown keyword#{unknown.size > 1 ? 's' : ''}: #{unknown.map(&:inspect).join(', ')}"
+    end
+    raise ArgumentError, "to is given twice" if has_to && args.size >= 1
+    raise ArgumentError, "step is given twice" if has_by && args.size >= 2
+
+    limit = has_to ? kwargs[:to] : (args.size >= 1 ? args[0] : nil)
+    by = has_by ? kwargs[:by] : (args.size >= 2 ? args[1] : nil)
+    by = 1 if by.nil?
+
+    raise ArgumentError, "step can't be 0" if by == 0
+
+    if block.nil?
+      if (limit.nil? || limit.is_a?(Numeric)) && by.is_a?(Numeric)
+        seq = Primitive.rb_class_alloc(Enumerator::ArithmeticSequence)
+        return Primitive.send(seq, :setup_sequence, self, limit, by, false, self, :step, args, kwargs)
+      end
+      return to_enum(:step, limit, by)
+    end
+
+    by_pos = by > 0
+
+    if is_a?(Float) || limit.is_a?(Float) || by.is_a?(Float)
+      bf = coerce_step_float(self)
+      sf = coerce_step_float(by)
+      ef = limit.nil? ? (sf < 0 ? -Float::INFINITY : Float::INFINITY) : coerce_step_float(limit)
+      Primitive.send(Enumerator::ArithmeticSequence, :float_each, bf, ef, sf, false, &block)
+    else
+      i = self
+      if by_pos
+        while limit.nil? || i <= limit
+          yield i
+          i += by
+        end
+      else
+        while limit.nil? || i >= limit
+          yield i
+          i += by
+        end
+      end
+    end
+    self
+  end
+
   private
+
+  # CRuby's NUM2DBL: converts Numeric (or non-String with #to_f) to Float.
+  # @frozen
+  #: (untyped) -> Float
+  def coerce_step_float val
+    return val if val.is_a?(Float)
+    return Primitive.send(val, :to_f) if val.is_a?(Numeric)
+    raise TypeError, "no implicit conversion to float from string" if val.is_a?(String)
+    sentinel = Object.new
+    res = Primitive.rb_check_funcall(val, :to_f, sentinel)
+    return res if !sentinel.equal?(res) && res.is_a?(Float)
+    raise TypeError, "can't convert #{val.class} into Float"
+  end
 
   # `rb_to_int`: an Integer as it is, else whatever `to_int` returns, which
   # must be an Integer.

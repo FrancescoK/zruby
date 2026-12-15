@@ -666,7 +666,9 @@ class Range
   end
 
   private def interval_size b, e
-    Enumerator::ArithmeticSequence.new(b, e, 1, exclude_end?).size
+    seq = Primitive.rb_class_alloc(Enumerator::ArithmeticSequence)
+    Primitive.send(seq, :setup_sequence, b, e, 1, exclude_end?, nil, :step, nil, {})
+    seq.size
   end
 
   private def reverse_size
@@ -714,7 +716,8 @@ class Range
 
     if block.nil?
       if n_num && ((b_num && (e.nil? || e_num)) || (b.nil? && e_num))
-        return Enumerator::ArithmeticSequence.new(b, e, n, exclude_end?, self, meth, args)
+        seq = Primitive.rb_class_alloc(Enumerator::ArithmeticSequence)
+        return Primitive.send(seq, :setup_sequence, b, e, n, exclude_end?, self, meth, args, {})
       end
       raise ArgumentError, "#step for non-numeric beginless ranges is meaningless" if b.nil?
       return to_enum(meth, *args)
@@ -722,7 +725,9 @@ class Range
 
     raise ArgumentError, "#step iteration for beginless ranges is meaningless" if b.nil?
     if b_num && n_num && (e.nil? || e_num)
-      Enumerator::ArithmeticSequence.new(b, e, n, exclude_end?).each(&block)
+      seq = Primitive.rb_class_alloc(Enumerator::ArithmeticSequence)
+      Primitive.send(seq, :setup_sequence, b, e, n, exclude_end?, nil, :step, nil, {})
+      seq.each(&block)
     elsif (b.is_a?(String) || b.is_a?(Symbol)) && n.is_a?(Integer)
       # Every nth String from upto, starting with the first.
       sym = b.is_a?(Symbol)

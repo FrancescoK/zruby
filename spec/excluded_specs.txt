@@ -1,7 +1,6 @@
 load_error	spec/ruby/core/binding/implicit_parameter_defined_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameter_get_spec.rb
 load_error	spec/ruby/core/binding/implicit_parameters_spec.rb
-load_error	spec/ruby/core/enumerator/product_spec.rb
 load_error	spec/ruby/core/file/expand_path_spec.rb
 load_error	spec/ruby/core/file/lchown_spec.rb
 NotImplemented	spec/ruby/core/file/printf_spec.rb
@@ -374,7 +373,6 @@ no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
-combined_error	spec/ruby/core/enumerator/product/each_spec.rb
 combined_error	spec/ruby/core/file/chmod_spec.rb
 combined_error	spec/ruby/core/file/chown_spec.rb
 combined_error	spec/ruby/core/file/open_spec.rb
