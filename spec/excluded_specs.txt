@@ -313,11 +313,6 @@ load_error	spec/ruby/library/objectspace/memsize_of_all_spec.rb
 load_error	spec/ruby/library/objectspace/memsize_of_spec.rb
 load_error	spec/ruby/library/objectspace/reachable_objects_from_spec.rb
 load_error	spec/ruby/library/objectspace/trace_object_allocations_spec.rb
-load_error	spec/ruby/library/observer/add_observer_spec.rb
-load_error	spec/ruby/library/observer/count_observers_spec.rb
-load_error	spec/ruby/library/observer/delete_observer_spec.rb
-load_error	spec/ruby/library/observer/delete_observers_spec.rb
-load_error	spec/ruby/library/observer/notify_observers_spec.rb
 load_error	spec/ruby/library/prime/each_spec.rb
 load_error	spec/ruby/library/prime/instance_spec.rb
 load_error	spec/ruby/library/prime/int_from_prime_division_spec.rb
