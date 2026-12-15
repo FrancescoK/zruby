@@ -140,6 +140,7 @@ pub const ExecutionContext = struct {
     sp: usize = 0,
     fp: ?usize = null,
     c_call_frame: ?*bridge.CCallFrame = null,
+    c_jmp_buf: ?*anyopaque = null,
     // FIXME: we're publishing the PC here so that the profiler can get
     // access to it.  I'd like to move it to a register eventually, and I
     // think we can do that via ASM tricks

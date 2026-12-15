@@ -23,22 +23,24 @@ extern long rb_rstring_len(VALUE str);
 extern VALUE rb_ary_new_from_values(long n, const VALUE *elts);
 extern VALUE rb_yield_values2(int n, const VALUE *argv);
 
-static __thread jmp_buf *zruby_current_jmp = NULL;
+extern void **zruby_current_jmp_slot(void);
 
 __attribute__((noreturn)) void zruby_raise_jump(void) {
-    if (zruby_current_jmp) {
-        longjmp(*zruby_current_jmp, 1);
+    void **slot = zruby_current_jmp_slot();
+    if (slot && *slot) {
+        longjmp(*(jmp_buf *)*slot, 1);
     }
     abort();
 }
 
 int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VALUE *argv, VALUE *out_val) {
     jmp_buf jb;
-    jmp_buf *prev = zruby_current_jmp;
-    zruby_current_jmp = &jb;
+    void **volatile slot = zruby_current_jmp_slot();
+    void *volatile prev = slot ? *slot : NULL;
+    if (slot) *slot = &jb;
 
     if (setjmp(jb) != 0) {
-        zruby_current_jmp = prev;
+        if (slot) *slot = prev;
         return 1;
     }
 
@@ -91,7 +93,7 @@ int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VAL
         }
     }
 
-    zruby_current_jmp = prev;
+    if (slot) *slot = prev;
     *out_val = res;
     return 0;
 }

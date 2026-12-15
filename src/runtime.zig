@@ -766,6 +766,7 @@ pub const Runtime = struct {
     /// this thread's stack.
     pub fn adoptThread(self: *Runtime) void {
         self.scheduler.main.ec().cstack_limit = mainStackLimit();
+        bridge.setActiveRuntime(self);
     }
 
     fn mainStackLimit() usize {
@@ -3894,6 +3895,7 @@ pub const Runtime = struct {
     /// This Ractor's half of the teardown, before the `Gc` goes; `destroy` frees the
     /// rest after it. `Shared.deinit` does both.
     pub fn deinit(self: *Runtime) void {
+        bridge.detachRuntime(self);
         // Frees the registry array only; the ECs it points at are owned by the VM
         // (main_ec) and by their fibers.
         self.scheduler.deinit(self.mem);
