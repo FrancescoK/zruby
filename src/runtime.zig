@@ -483,15 +483,14 @@ pub const Runtime = struct {
         }
     }
 
-    /// Joins `shared`'s Ractor list, running, then makes the heap, VM and main thread.
-    /// Joining comes first: it roots the class fields copied from `parent`, which
-    /// every collection from here on has to update.
+    /// Allocates the heap, joins `shared`'s Ractor list (binding the mutator under
+    /// the barrier), then creates the VM and main thread. Joining comes before the
+    /// VM so the class fields copied from `parent` are rooted before any collection.
     fn attach(self: *Runtime, parent: ?*Runtime) !void {
         self.heap = try Heap.init(self.mem, self.shared.gc, self);
         errdefer self.heap.deinit(self.mem);
         try self.shared.addRactor(self, parent);
         errdefer self.shared.removeRactor(self);
-        self.heap.bindMutator();
         self.vm = try VM.initWithEnviron(self.mem, self);
     }
 
