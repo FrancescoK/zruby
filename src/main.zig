@@ -467,6 +467,33 @@ fn printVersion(io: std.Io) !void {
     try w.flush();
 }
 
+fn applyFeatureList(rt: *Runtime, list: []const u8, enabled: bool) void {
+    var feat_it = std.mem.splitScalar(u8, list, ',');
+    while (feat_it.next()) |feat| {
+        if (std.mem.eql(u8, feat, "frozen-string-literal") or std.mem.eql(u8, feat, "frozen_string_literal")) {
+            rt.frozen_string_literal = enabled;
+        }
+    }
+}
+
+fn takesSeparateValue(arg: []const u8, comptime profile: bool) bool {
+    if (std.mem.startsWith(u8, arg, "--")) {
+        if (std.mem.eql(u8, arg, "--eval")) return true;
+        return profile and (std.mem.eql(u8, arg, "--out") or
+            std.mem.eql(u8, arg, "--interval") or
+            std.mem.eql(u8, arg, "--top"));
+    }
+    for (arg[1..], 1..) |ch, i| {
+        const takes = switch (ch) {
+            'e', 'r', 'I', 'W' => true,
+            'o', 'i', 'n' => profile,
+            else => false,
+        };
+        if (takes) return i == arg.len - 1;
+    }
+    return false;
+}
+
 /// `run`, or with `profile` set, `profile`: the same program run under the sampling
 /// profiler, which writes its samples out once the program and its `at_exit` handlers
 /// are done.
@@ -481,6 +508,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\-c, --check      Check syntax only: compile the program, print "Syntax OK", and exit.
         \\--enable-frozen-string-literal   String literals are frozen where no magic comment says.
         \\--disable-frozen-string-literal  String literals are mutable where no magic comment says.
+        \\--enable <str>...                Enable comma-separated Ruby features (e.g. frozen-string-literal, gems).
+        \\--disable <str>...               Disable comma-separated Ruby features (e.g. frozen-string-literal, gems).
         \\--disable-gems                   Accepted for compatibility (RubyGems is not loaded).
         \\--enable-gems                    Accepted for compatibility.
         \\
@@ -496,6 +525,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\
     );
 
+    var flag_iter = iter.*;
     var diag = clap.Diagnostic{};
     // Parsing stops at the first positional, so a flag after the script name belongs
     // to the script and not to us — `zruby run foo.rb -v` is `ruby foo.rb -v`. What
@@ -556,8 +586,25 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     defer vm.deinit(gpa);
     signal.installDefaults(vm.runtime());
 
-    if (res.args.@"enable-frozen-string-literal" != 0) vm.runtime().frozen_string_literal = true;
-    if (res.args.@"disable-frozen-string-literal" != 0) vm.runtime().frozen_string_literal = false;
+    // Apply `--enable`/`--disable` frozen-string-literal flags in CLI order so the last flag wins.
+    while (flag_iter.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
+        if (std.mem.eql(u8, arg, "--enable-frozen-string-literal")) {
+            vm.runtime().frozen_string_literal = true;
+        } else if (std.mem.eql(u8, arg, "--disable-frozen-string-literal")) {
+            vm.runtime().frozen_string_literal = false;
+        } else if (std.mem.startsWith(u8, arg, "--enable=")) {
+            applyFeatureList(vm.runtime(), arg["--enable=".len..], true);
+        } else if (std.mem.startsWith(u8, arg, "--disable=")) {
+            applyFeatureList(vm.runtime(), arg["--disable=".len..], false);
+        } else if (std.mem.eql(u8, arg, "--enable")) {
+            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), list, true);
+        } else if (std.mem.eql(u8, arg, "--disable")) {
+            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), list, false);
+        } else if (takesSeparateValue(arg, profile)) {
+            _ = flag_iter.next();
+        }
+    }
 
     // In the order given, before the program can read `$LOAD_PATH` or require anything.
     for (res.args.I) |spec| try vm.pushIncludePath(spec);

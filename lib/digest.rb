@@ -1,18 +1,60 @@
 # frozen_string_literal: true
 
 module Digest
-  class Class
-    def self.file name, *args
-      new(*args).file(name)
-    end
-
-    def self.base64digest str, *args
-      ZRuby::OpenSSL.__base64_encode(digest(str, *args))
-    end
-  end
-
   module Instance
-    def file name
+    def update(str)
+      raise "#{self.class} does not implement update()"
+    end
+    alias_method :<<, :update
+
+    def reset
+      raise "#{self.class} does not implement reset()"
+    end
+
+    def block_length
+      raise "#{self.class} does not implement block_length()"
+    end
+
+    def new
+      clone.reset
+    end
+
+    def digest(str = (no_str = true
+                      nil))
+      if no_str
+        clone.send(:finish)
+      else
+        reset
+        update(str)
+        res = finish
+        reset
+        res
+      end
+    end
+
+    def digest!
+      res = finish
+      reset
+      res
+    end
+
+    def hexdigest(str = (no_str = true
+                         nil))
+      Digest.hexencode(no_str ? digest : digest(str))
+    end
+    alias_method :to_s, :hexdigest
+
+    def hexdigest!
+      Digest.hexencode(digest!)
+    end
+
+    def digest_length
+      digest.bytesize
+    end
+    alias_method :size, :digest_length
+    alias_method :length, :digest_length
+
+    def file(name)
       File.open(name, "rb") do |f|
         buf = +""
         while f.read(16384, buf)
@@ -22,12 +64,60 @@ module Digest
       self
     end
 
-    def base64digest str = nil
+    def base64digest(str = nil)
       ZRuby::OpenSSL.__base64_encode(str ? digest(str) : digest)
     end
 
     def base64digest!
       ZRuby::OpenSSL.__base64_encode(digest!)
+    end
+
+    def ==(other)
+      if other.is_a?(Digest::Instance)
+        digest == other.digest
+      else
+        s = String.try_convert(other)
+        return false unless s
+        hexdigest == s
+      end
+    end
+
+    def inspect
+      "#<#{self.class}: #{hexdigest}>"
+    end
+
+    private
+
+    def finish
+      raise "#{self.class} does not implement finish()"
+    end
+  end
+
+  class Class
+    include Instance
+
+    def self.digest(str, *args)
+      raise TypeError, "no implicit conversion of nil into String" if nil.equal?(str)
+      new(*args).digest(str)
+    end
+
+    def self.hexdigest(str, *args)
+      Digest.hexencode(digest(str, *args))
+    end
+
+    def self.file(name, *args)
+      new(*args).file(name)
+    end
+
+    def self.base64digest(str, *args)
+      ZRuby::OpenSSL.__base64_encode(digest(str, *args))
+    end
+  end
+
+  ZRuby::OpenSSL::Digest.include(Instance)
+  ZRuby::OpenSSL::Digest.singleton_class.class_eval do
+    def file(name, *args)
+      new(*args).file(name)
     end
   end
 
@@ -39,7 +129,7 @@ module Digest
   SHA512 = ZRuby::OpenSSL::Digest::SHA512
 
   class SHA2 < Class
-    def initialize bitlen = 256
+    def initialize(bitlen = 256)
       @sha2 = case bitlen
       when 256 then SHA256.new
       when 384 then SHA384.new
@@ -49,29 +139,36 @@ module Digest
       @bitlen = bitlen
     end
 
+    def initialize_copy(orig)
+      super
+      @sha2 = orig.instance_variable_get(:@sha2).clone
+    end
+
     def reset
       @sha2.reset
       self
     end
 
-    def update str
+    def update(str)
       @sha2.update(str)
       self
     end
-    alias << update
+    alias_method :<<, :update
 
-    def digest data = nil
-      @sha2.digest(data)
+    def digest(data = (no_data = true
+                       nil))
+      no_data ? @sha2.digest : @sha2.digest(data)
     end
 
     def digest!
       @sha2.digest!
     end
 
-    def hexdigest data = nil
-      @sha2.hexdigest(data)
+    def hexdigest(data = (no_data = true
+                          nil))
+      no_data ? @sha2.hexdigest : @sha2.hexdigest(data)
     end
-    alias to_s hexdigest
+    alias_method :to_s, :hexdigest
 
     def hexdigest!
       @sha2.hexdigest!
@@ -84,46 +181,25 @@ module Digest
     def digest_length
       @sha2.digest_length
     end
-    alias size digest_length
-    alias length digest_length
-  end
+    alias_method :size, :digest_length
+    alias_method :length, :digest_length
 
-  def self.hexencode str
-    ZRuby::OpenSSL.__hex_encode(ZRuby::OpenSSL.__coerce_str(str))
-  end
-
-  def self.bubblebabble str
-    s = ZRuby::OpenSSL.__coerce_str(str).b
-    vowels = "aeiouy"
-    consonants = "bcdfghklmnprstvzx"
-    seed = 1
-    out = +"x"
-    i = 0
-    len = s.bytesize
-    loop do
-      if i >= len
-        out << vowels[seed % 6] << "x" << vowels[seed / 6]
-        break
-      end
-      b1 = s.getbyte(i)
-      i += 1
-      out << vowels[(((b1 >> 6) & 3) + seed) % 6]
-      out << consonants[(b1 >> 2) & 15]
-      out << vowels[((b1 & 3) + (seed / 6)) % 6]
-      if i >= len
-        break
-      end
-      b2 = s.getbyte(i)
-      i += 1
-      out << consonants[(b2 >> 4) & 15]
-      out << "-"
-      out << consonants[b2 & 15]
-      seed = (seed * 5 + b1 * 7 + b2) % 36
+    def inspect
+      "#<#{self.class}:#{@bitlen} #{hexdigest}>"
     end
-    out << "x"
+
+    private
+
+    def finish
+      @sha2.send(:finish)
+    end
+  end
+
+  def self.hexencode(str)
+    ZRuby::OpenSSL.__hex_encode(ZRuby::OpenSSL.__coerce_str(str))
   end
 end
 
-def Digest name
+def Digest(name)
   Digest.const_get(name)
 end
