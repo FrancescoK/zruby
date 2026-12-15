@@ -267,9 +267,10 @@ fn usingModuleRecursive(rt: *Runtime, cref_v: Value, mod_v: Value) Error!void {
     const refs = real_mod.cast(RClass).refinements;
     if (!refs.isHeapObject()) return;
 
-    const held_refs = scope.holdRef(refs);
-    var it = held_refs.get().cast(IdentityHash).iterator();
-    while (it.next() catch return) |pair| {
+    const held_refs = scope.hold(IdentityHash, refs);
+    const bound = held_refs.ptr().entryBound();
+    for (0..bound) |i| {
+        const pair = held_refs.ptr().entryAt(i) orelse continue;
         try usingRefinement(rt, cref.get(), pair.key, pair.value);
     }
 }
@@ -339,11 +340,12 @@ fn modRefinements(rt: *Runtime, self: Value) Error!Value {
     const refs = self.cast(RClass).refinements;
     if (!refs.isHeapObject()) return RArray.init(rt, 0, rt.cArray);
 
-    const h = scope.holdRef(refs);
-    const out = scope.holdRef(try RArray.init(rt, h.get().cast(IdentityHash).size(), rt.cArray));
-    var it = h.get().cast(IdentityHash).iterator();
-    while (it.next() catch return out.get()) |pair| {
-        try out.get().cast(RArray).push(rt, pair.value);
+    const h = scope.hold(IdentityHash, refs);
+    const out = scope.hold(RArray, try RArray.init(rt, h.ptr().size(), rt.cArray));
+    const bound = h.ptr().entryBound();
+    for (0..bound) |i| {
+        const pair = h.ptr().entryAt(i) orelse continue;
+        out.ptr().pushPresized(rt.heap, pair.value);
     }
     return out.get();
 }
@@ -351,24 +353,26 @@ fn modRefinements(rt: *Runtime, self: Value) Error!Value {
 fn modUsedRefinements(rt: *Runtime, _: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
-    const out = scope.holdRef(try RArray.init(rt, 0, rt.cArray));
+    const out = scope.hold(RArray, try RArray.init(rt, 0, rt.cArray));
+    const cur = scope.hold(RCRef, rt.currentCref());
+    const h = scope.hold(IdentityHash, Value.qnil);
+    const ic = scope.hold(RClass, Value.qnil);
 
-    var c: ?*RCRef = blk: {
-        const cr = rt.currentCref();
-        break :blk if (cr.isCref()) cr.cast(RCRef) else null;
-    };
-    while (c) |cr| : (c = cr.outer()) {
-        if (!cr.refinements.isHeapObject()) continue;
-        const h = scope.holdRef(cr.refinements);
-        const held_c = scope.holdRef(Value.fromHeapPtr(cr));
-        var it = h.get().cast(IdentityHash).iterator();
-        while (it.next() catch break) |pair| {
-            var ic = pair.value;
-            while (ic.isHeapObject() and ic.isIClass()) : (ic = ic.cast(RClass).getSuper()) {
-                try out.get().cast(RArray).push(rt, ic.resolveIClass());
+    while (cur.get().isCref()) {
+        const refs = cur.ptr().refinements;
+        if (refs.isHeapObject()) {
+            h.set(refs);
+            const bound = h.ptr().entryBound();
+            for (0..bound) |i| {
+                const pair = h.ptr().entryAt(i) orelse continue;
+                ic.set(pair.value);
+                while (ic.get().isIClass()) {
+                    try out.ptr().push(rt, ic.get().resolveIClass());
+                    ic.set(ic.ptr().getSuper());
+                }
             }
         }
-        c = held_c.get().cast(RCRef);
+        cur.set(cur.ptr().next);
     }
     return out.get();
 }
@@ -444,9 +448,10 @@ fn inheritRefinementsFromChain(rt: *Runtime, dst_cref: Value, cr: *RCRef) Error!
     }
     const refs = held_cr.get().cast(RCRef).refinements;
     if (!refs.isHeapObject()) return;
-    const h = scope.holdRef(refs);
-    var it = h.get().cast(IdentityHash).iterator();
-    while (it.next() catch return) |pair| {
+    const h = scope.hold(IdentityHash, refs);
+    const bound = h.ptr().entryBound();
+    for (0..bound) |i| {
+        const pair = h.ptr().entryAt(i) orelse continue;
         try inheritRefinementIClassChain(rt, dst.get(), pair.key, pair.value);
     }
 }
@@ -551,7 +556,6 @@ test "Refinement#import_methods uses O(1) handles for many methods and module ar
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
-    if (@import("build_options").gc_backend == .zig) vm.runtime().gc().gc_stress = false;
 
     const count = ExecutionContext.handle_cap;
     var buf: std.ArrayList(u8) = .empty;
@@ -613,4 +617,88 @@ test "cref-aware primitives root recv and cref across nameArgToId under gc_stres
     try testing.expectError(error.RubyException, primitiveCallWithCref(rt, recv.get(), missing.get(), cref.get()));
     try testing.expect(rt.ec().errinfo.isHeapObject());
     rt.ec().errinfo = Value.qnil;
+}
+
+test "refinement table walks survive moving GC under gc_stress" {
+    if (@import("build_options").gc_backend != .zig) return error.SkipZigTest;
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    vm.runtime().gc().gc_stress = true;
+
+    const src =
+        \\c1 = Class.new
+        \\c2 = Class.new
+        \\c3 = Class.new
+        \\
+        \\base = Module.new do
+        \\  refine(c1) { def f = 1 }
+        \\  refine(c2) { def f = 2 }
+        \\  refine(c3) { def f = 4 }
+        \\end
+        \\
+        \\extra = Module.new do
+        \\  include base
+        \\  refine(c1) { def f = 10 }
+        \\  refine(c2) { def f = 20 }
+        \\  refine(c3) { def f = 30 }
+        \\end
+        \\
+        \\other = Module.new do
+        \\  refine(c1) { def g = 100 }
+        \\  refine(c2) { def g = 200 }
+        \\end
+        \\
+        \\# Module#refinements (dereference elements, not just length)
+        \\refs_ok = extra.refinements.map(&:target) == [c1, c2, c3]
+        \\
+        \\# Module#using (usingModuleRecursive) + Module.used_refinements (nested crefs & stacked iclass chains)
+        \\# + Symbol#to_proc refinement inheritance (inheritRefinementsFromChain)
+        \\res = nil
+        \\Module.new do
+        \\  using other
+        \\  Module.new do
+        \\    using extra
+        \\    used = Module.used_refinements
+        \\    used_targets_ok = used.map(&:target).all? { |t| t == c1 || t == c2 || t == c3 }
+        \\    vals = [c1.new, c2.new, c3.new].map(&:f) + [c1.new, c2.new].map(&:g)
+        \\    res = [refs_ok && used_targets_ok ? 1 : 0, used.length, used.uniq.length, vals.sum]
+        \\  end
+        \\end
+        \\
+        \\res[0] * 100000 + res[1] * 10000 + res[2] * 1000 + res[3]
+    ;
+    // refs_ok & used_targets_ok = 1, used.length = 8, used.uniq.length = 8
+    // (2 from `other` + 3 from `base` + 3 from `extra`),
+    // vals.sum = 10 + 20 + 30 + 100 + 200 = 360 -> 188360.
+    try testing.expectEqual(Value.fromInt(188360), try vm.evalString(mem, src));
+}
+
+test "Module.used_refinements uses O(1) handles across deep cref chains" {
+    const ExecutionContext = @import("backends/vm/interpreter.zig").ExecutionContext;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const saved = scope.holdRef(rt.top_cref);
+    defer rt.top_cref = saved.get();
+
+    const depth = ExecutionContext.handle_cap;
+    const head = scope.holdRef(Value.qnil);
+    for (0..depth) |_| {
+        const inner = rt.newScope();
+        defer inner.release();
+        const cref = inner.holdRef(try RCRef.init(rt, rt.cObject, head.get(), .public));
+        const ref = inner.holdRef(try RClass.initRefinement(rt, rt.cObject, rt.cObject, rt.cObject));
+        try usingRefinement(rt, cref.get(), rt.cObject, ref.get());
+        head.set(cref.get());
+    }
+
+    rt.top_cref = head.get();
+    const out = try modUsedRefinements(rt, rt.cModule);
+    try testing.expectEqual(@as(usize, depth), out.cast(RArray).len());
 }
