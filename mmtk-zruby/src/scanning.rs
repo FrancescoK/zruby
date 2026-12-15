@@ -1,8 +1,9 @@
 use std::ffi::c_void;
 
 use crate::{
-    mmtk_instance, zruby_clear_weak_slot, zruby_finalize_object, zruby_gc_traced, zruby_scan_object,
-    zruby_scan_roots, ZRubySlot, ZRubyVM, FINALIZABLE, WEAK_SLOTS,
+    mmtk_instance, zruby_after_collect, zruby_clear_weak_slot, zruby_finalize_object,
+    zruby_gc_traced, zruby_scan_object, zruby_scan_roots, ZRubySlot, ZRubyVM, FINALIZABLE,
+    WEAK_SLOTS,
 };
 use mmtk::scheduler::GCWorker;
 use mmtk::vm::ObjectTracerContext;
@@ -35,6 +36,13 @@ extern "C" fn push_into_slot_vec(visit_ctx: *mut c_void, slot_addr: usize) {
     slots.push(ZRubySlot::from_address(unsafe { Address::from_usize(slot_addr) }));
 }
 
+fn is_major_gc() -> bool {
+    mmtk_instance()
+        .get_plan()
+        .generational()
+        .map_or(true, |plan| !plan.is_current_gc_nursery())
+}
+
 // Documentation: https://docs.mmtk.io/api/mmtk/vm/scanning/trait.Scanning.html
 impl Scanning<ZRubyVM> for VMScanning {
     fn scan_roots_in_mutator_thread(
@@ -49,8 +57,13 @@ impl Scanning<ZRubyVM> for VMScanning {
         // `zruby_scan_roots` walks every Ractor's threads and fields and the shared
         // roots, once per collection.
         let mut slots: Vec<ZRubySlot> = Vec::new();
+        let major = is_major_gc();
         unsafe {
-            zruby_scan_roots(&mut slots as *mut Vec<ZRubySlot> as *mut c_void, push_into_slot_vec);
+            zruby_scan_roots(
+                major,
+                &mut slots as *mut Vec<ZRubySlot> as *mut c_void,
+                push_into_slot_vec,
+            );
         }
         factory.create_process_roots_work(slots);
     }
@@ -108,13 +121,10 @@ impl Scanning<ZRubyVM> for VMScanning {
             true
         });
 
-        // This runs once per collection, after every trace stage, so it is where the
-        // profiler learns tracing is over, and whether this was a nursery collection,
-        // which StickyImmix decides by then.
-        let major = mmtk_instance()
-            .get_plan()
-            .generational()
-            .map_or(true, |plan| !plan.is_current_gc_nursery());
+        // This runs once per collection, after every trace stage, so it is where
+        // post-collection handle cleanup runs and the profiler learns tracing is over.
+        let major = is_major_gc();
+        unsafe { zruby_after_collect(major) };
         unsafe { zruby_gc_traced(major) };
         false
     }

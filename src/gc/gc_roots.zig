@@ -27,9 +27,15 @@ pub const CVisit = *const fn (visit_ctx: *anyopaque, slot_addr: usize) callconv(
 /// Enumerates one VM's precise roots, invoking `visit` for each. A plain (non-C)
 /// Zig fn pointer: it's called in-process by `zruby_scan_roots`, with the `ctx` it
 /// was registered with.
-pub const RootWalker = *const fn (ctx: *anyopaque, visit_ctx: *anyopaque, visit: CVisit) void;
+pub const RootWalker = *const fn (ctx: *anyopaque, major: bool, visit_ctx: *anyopaque, visit: CVisit) void;
 
-pub const RootSource = struct { ctx: *anyopaque, walk: RootWalker };
+pub const AfterCollect = *const fn (ctx: *anyopaque, major: bool) void;
+
+pub const RootSource = struct {
+    ctx: *anyopaque,
+    walk: RootWalker,
+    after_collect: ?AfterCollect = null,
+};
 
 /// One per live VM. MMTk is one heap for the whole OS process, so every VM still
 /// running has to be a root of every collection, whichever one triggered it.
@@ -58,11 +64,18 @@ pub fn removeRootSource(slot: usize) void {
 /// collection, with every Ractor parked. If no root source is registered (e.g. a
 /// GC forced with nothing executing), there are no roots and everything is
 /// reclaimable.
-export fn zruby_scan_roots(visit_ctx: *anyopaque, visit: CVisit) callconv(.c) void {
+export fn zruby_scan_roots(major: bool, visit_ctx: *anyopaque, visit: CVisit) callconv(.c) void {
     // The handle stack is not a separate root source any more: it lives on each
     // thread's `ExecutionContext`, which `VM.forEachRoot` (the registered walker)
     // scans alongside the register file and value stack.
-    for (sources) |s| if (s) |src| src.walk(src.ctx, visit_ctx, visit);
+    for (sources) |s| if (s) |src| src.walk(src.ctx, major, visit_ctx, visit);
+}
+
+/// Run post-collection cleanup (C-handle sweep on major GCs and `by_value`
+/// re-keying after relocation) once tracing and finalization have completed,
+/// while every Ractor is still parked.
+export fn zruby_after_collect(major: bool) callconv(.c) void {
+    for (sources) |s| if (s) |src| if (src.after_collect) |hook| hook(src.ctx, major);
 }
 
 /// Enumerate the reference slots held by `object_addr`, in the same order the

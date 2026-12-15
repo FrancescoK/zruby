@@ -491,6 +491,10 @@ pub const VM = struct {
         self.rt.shared.forEachRoot(ctx, visit);
     }
 
+    pub fn afterCollect(self: *VM, major: bool) void {
+        self.rt.shared.afterCollect(major);
+    }
+
     /// Return the landing area for an exception.
     ///
     /// Makes it's way up the stack looking for a frame that has a handler for

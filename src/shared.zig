@@ -3,6 +3,7 @@ const Value = @import("value.zig").Value;
 const symbol = @import("symbol.zig");
 const ShapeTree = @import("shape.zig").ShapeTree;
 const HandlePool = @import("capi/handle_pool.zig").HandlePool;
+const bridge = @import("capi/bridge.zig");
 const signal = @import("signal.zig");
 const Profiler = @import("profiler.zig").Profiler;
 const Gc = @import("gc.zig").Gc;
@@ -116,16 +117,26 @@ pub const Shared = struct {
 
     /// The GC's root source: every Ractor's threads and fields, then this struct's.
     pub fn forEachRoot(self: *Shared, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        self.forEachRootWithKind(true, ctx, visit);
+    }
+
+    pub fn forEachRootWithKind(self: *Shared, major: bool, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         const is_compact_forward = comptime blk: {
             const T = @TypeOf(ctx);
             break :blk @typeInfo(T) == .pointer and @hasField(std.meta.Child(T), "forwards");
         };
 
         if (!is_compact_forward) {
-            self.c_handles.clearMarks();
-            for (self.ractors.items) |rt| {
-                var it = rt.scheduler.iterator();
-                while (it.next()) |t| VM.scanThreadCStack(rt, t);
+            bridge.setMarkPool(&self.c_handles);
+            // Only clear C-handle marks and rescan C stacks on a full-heap (major)
+            // collection: on a nursery collection, mature `RData` cells are not
+            // rescanned, and every active handle already carries `FLAG_MARKED`.
+            if (major) {
+                self.c_handles.clearMarks();
+                for (self.ractors.items) |rt| {
+                    var it = rt.scheduler.iterator();
+                    while (it.next()) |t| VM.scanThreadCStack(rt, t);
+                }
             }
         }
 
@@ -139,8 +150,8 @@ pub const Shared = struct {
         self.c_handles.forEachRoot(ctx, visit);
     }
 
-    pub fn afterCollect(self: *Shared) void {
-        self.c_handles.sweep();
+    pub fn afterCollect(self: *Shared, major: bool) void {
+        self.c_handles.afterCollect(major);
     }
 
     /// With `parent`, `rt` copies it first, here where no collection can be moving it.
@@ -243,6 +254,7 @@ pub const Shared = struct {
             if (p.owner == .ruby) p.deinit();
         }
         for (self.ractors.items) |rt| signal.release(rt);
+        bridge.detachShared(self);
         self.c_handles.deinit();
         self.gc.unregister();
         // Finalizers hand fiber stacks back to their Ractor's pool, so the Ractors
