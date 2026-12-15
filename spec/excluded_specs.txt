@@ -34,7 +34,6 @@ load_error	spec/ruby/language/regexp/character_classes_spec.rb
 load_error	spec/ruby/language/rescue_spec.rb
 load_error	spec/ruby/language/send_spec.rb
 load_error	spec/ruby/language/super_spec.rb
-load_error	spec/ruby/library/abbrev/abbrev_spec.rb
 load_error	spec/ruby/library/base64/decode64_spec.rb
 load_error	spec/ruby/library/base64/encode64_spec.rb
 load_error	spec/ruby/library/base64/strict_decode64_spec.rb
