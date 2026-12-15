@@ -227,12 +227,21 @@ pub const RFiber = struct {
         try rt.defineAllocFunc(rt.cFiber, fiberAlloc);
     }
 
-    pub fn forEachReference(v: Value, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+    pub fn forEachReference(
+        v: Value,
+        ctx: anytype,
+        comptime visit: fn (@TypeOf(ctx), *Value) void,
+        comptime barrier_only: bool,
+    ) void {
         const f = v.cast(Self);
         inline for (.{ &f.fields, &f.thread, &f.body, &f.prev, &f.resuming }) |slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
         }
-        if (f.state) |s| if (!s.on_cpu) s.ec.scanRoots(ctx, visit);
+        if (barrier_only) return;
+        if (f.state) |s| if (!s.on_cpu) {
+            s.ec.scanRoots(ctx, visit);
+            VM.scanSuspendedFiberCStack(s, ctx, visit);
+        };
     }
 
     pub fn finalize(v: Value) void {

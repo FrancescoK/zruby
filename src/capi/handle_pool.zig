@@ -382,18 +382,34 @@ pub const HandlePool = struct {
         self.markHandleValueUnlocked(c_val);
     }
 
+    /// Mark a handle discovered on a C stack during stop-the-world root scanning
+    /// (caller guarantees no mutators are running).
+    pub fn markHandleValueUnlocked(self: *HandlePool, c_val: usize) void {
+        if ((c_val & HANDLE_TAG) == 0 or (c_val & Value.TAG_MASK) != 0) return;
+        if (self.getSlot(c_val)) |slot| {
+            slot.slot_flags |= FLAG_MARKED;
+        }
+    }
+
+    /// Mark and trace a handle discovered during heap tracing (e.g. on a
+    /// suspended Fiber's C stack), after `HandlePool.forEachRoot` has already run.
+    /// Does not mutate `by_value`; `afterCollect()` rebuilds `by_value` once all
+    /// forwarding/relocation finishes.
+    pub fn visitHandleValue(self: *HandlePool, c_val: usize, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        if ((c_val & HANDLE_TAG) == 0 or (c_val & Value.TAG_MASK) != 0) return;
+        const slot = self.getSlot(c_val) orelse return;
+        slot.slot_flags |= FLAG_MARKED;
+        if (slot.value.isHeapObject()) {
+            visit(ctx, &slot.value);
+        }
+    }
+
     pub fn markGlobalValue(self: *HandlePool, c_val: usize) void {
         if ((c_val & HANDLE_TAG) == 0 or (c_val & Value.TAG_MASK) != 0) return;
         self.acquireLock();
         defer self.releaseLock();
         if (self.getSlot(c_val)) |slot| {
             slot.slot_flags |= FLAG_GLOBAL | FLAG_MARKED;
-        }
-    }
-
-    fn markHandleValueUnlocked(self: *HandlePool, c_val: usize) void {
-        if (self.getSlot(c_val)) |slot| {
-            slot.slot_flags |= FLAG_MARKED;
         }
     }
 

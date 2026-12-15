@@ -1673,6 +1673,28 @@ pub fn forEachReference(
     ctx: anytype,
     comptime visit: fn (@TypeOf(ctx), *Value) void,
 ) void {
+    forEachReferenceEx(v, ctx, visit, false);
+}
+
+/// Like `forEachReference`, but visits only write-barrier-verified edges
+/// (skipping off-heap fiber stacks, suspended C-stack handles, and C-extension
+/// `RData` `dmark` callbacks that trace into `HandlePool`, while still visiting
+/// native Zig `RData` payload edges). Used by the barrier verifier
+/// (`verifyEdges` / `reseedSanctioned`), which is read-only.
+pub fn forEachBarrierReference(
+    v: Value,
+    ctx: anytype,
+    comptime visit: fn (@TypeOf(ctx), *Value) void,
+) void {
+    forEachReferenceEx(v, ctx, visit, true);
+}
+
+fn forEachReferenceEx(
+    v: Value,
+    ctx: anytype,
+    comptime visit: fn (@TypeOf(ctx), *Value) void,
+    comptime barrier_only: bool,
+) void {
     const header = v.header();
     if (header.class.isHeapObject()) visit(ctx, &header.class);
 
@@ -1710,7 +1732,7 @@ pub fn forEachReference(
             if (md.str.isHeapObject()) visit(ctx, &md.str);
             if (md.regexp.isHeapObject()) visit(ctx, &md.regexp);
         },
-        .data => RData.forEachReference(v, ctx, visit),
+        .data => RData.forEachReference(v, ctx, visit, barrier_only),
         // The first ivar or an `RFields`, then the member values.
         .struct_ => {
             const s = v.cast(RStruct);
@@ -1762,7 +1784,7 @@ pub fn forEachReference(
             if (th.exception.isHeapObject()) visit(ctx, &th.exception);
             if (th.root_fiber.isHeapObject()) visit(ctx, &th.root_fiber);
         },
-        .fiber => RFiber.forEachReference(v, ctx, visit),
+        .fiber => RFiber.forEachReference(v, ctx, visit, barrier_only),
         // Each entry's value is a reference; the names are `SymbolId`s, not objects.
         // `class.zig` owns the entry layout and walks it.
         // Keys are `SymbolId`s; only the values are references.

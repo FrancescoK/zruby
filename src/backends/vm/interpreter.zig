@@ -451,7 +451,12 @@ pub const VM = struct {
         return try self.eval(iseq);
     }
 
-    fn scanFiberCStack(rt: *Runtime, fiber: *const @import("../../fiber.zig").FiberState, live_sp: ?usize) void {
+    fn forEachFiberCStackWord(
+        fiber: *const @import("../../fiber.zig").FiberState,
+        live_sp: ?usize,
+        ctx: anytype,
+        comptime onWord: fn (@TypeOf(ctx), usize) void,
+    ) void {
         var maybe_frame = fiber.ec.c_call_frame;
         if (maybe_frame == null) return;
 
@@ -463,13 +468,38 @@ pub const VM = struct {
             if (cur_bottom < frame.entry_sp) {
                 var ptr = cur_bottom;
                 while (ptr < frame.entry_sp) : (ptr += @sizeOf(usize)) {
-                    const word = @as(*const usize, @ptrFromInt(ptr)).*;
-                    rt.shared.c_handles.markHandleValue(word);
+                    onWord(ctx, @as(*const usize, @ptrFromInt(ptr)).*);
                 }
             }
             cur_bottom = frame.entry_sp;
             maybe_frame = frame.prev;
         }
+    }
+
+    fn scanFiberCStack(rt: *Runtime, fiber: *const @import("../../fiber.zig").FiberState, live_sp: ?usize) void {
+        if (fiber.ec.c_call_frame == null or rt.shared.c_handles.active_count == 0) return;
+        forEachFiberCStackWord(fiber, live_sp, &rt.shared.c_handles, @import("../../capi/handle_pool.zig").HandlePool.markHandleValueUnlocked);
+    }
+
+    /// Scan a suspended non-running Fiber's C stack during `RFiber.forEachReference`.
+    /// Because `HandlePool.forEachRoot` has already run, discovered handles must be
+    /// both marked and visited immediately.
+    pub fn scanSuspendedFiberCStack(
+        fiber: *const @import("../../fiber.zig").FiberState,
+        ctx: anytype,
+        comptime visit: fn (@TypeOf(ctx), *Value) void,
+    ) void {
+        const pool = &fiber.rt.shared.c_handles;
+        if (fiber.ec.c_call_frame == null or pool.active_count == 0) return;
+        const Scan = struct {
+            pool: *@import("../../capi/handle_pool.zig").HandlePool,
+            inner: @TypeOf(ctx),
+            fn onWord(self: *@This(), word: usize) void {
+                self.pool.visitHandleValue(word, self.inner, visit);
+            }
+        };
+        var scan = Scan{ .pool = pool, .inner = ctx };
+        forEachFiberCStackWord(fiber, null, &scan, Scan.onWord);
     }
 
     /// A running Ractor is the one collecting, so its stack is this thread's; a

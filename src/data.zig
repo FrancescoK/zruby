@@ -141,11 +141,13 @@ pub const RData = extern struct {
         v: Value,
         ctx: anytype,
         comptime visit: fn (@TypeOf(ctx), *Value) void,
+        comptime barrier_only: bool,
     ) void {
         const d = v.cast(RData);
         if (d.fields.isHeapObject()) visit(ctx, &d.fields);
         const payload = d.data orelse return;
         if (d.isCExt()) {
+            if (barrier_only) return;
             const dmark = d.cDataType().function.dmark orelse return;
             const bridge_mod = @import("capi/bridge.zig");
             const CBridge = struct {
