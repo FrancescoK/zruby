@@ -354,7 +354,8 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
     if ((io_h.ptr().buf_flags & RIO.EXPLICIT_NOSYNC) != 0 and !io_h.ptr().regular) {
         const len = str_h.ptr().slice().len;
         if (!io_h.ptr().wbuf.isString()) {
-            const s = try rt.newStringIn(str_h.ptr().slice(), .ascii_8bit);
+            const s = try rt.dupString(str_h.get());
+            s.setEncodingIndex(.ascii_8bit);
             rt.heap.writeRef(io_h.get(), &io_h.ptr().wbuf, s);
         } else {
             const wb = scope.holdRef(io_h.ptr().wbuf);
