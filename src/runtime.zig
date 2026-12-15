@@ -115,17 +115,37 @@ fn mainToS(rt: *Runtime, _: Value) Error!Value {
     return rt.newString("main");
 }
 
-fn mainInclude(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
-    _ = try RClass.modInclude(rt, rt.cObject, args);
-    return recv;
+fn mainInclude(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    return RClass.modInclude(rt, rt.topTarget(), args);
 }
 
 fn mainPublic(rt: *Runtime, _: Value, args: []const Value) Error!Value {
-    return RClass.modPublic(rt, rt.cObject, args);
+    return RClass.modPublic(rt, rt.topTarget(), args);
 }
 
 fn mainPrivate(rt: *Runtime, _: Value, args: []const Value) Error!Value {
-    return RClass.modPrivate(rt, rt.cObject, args);
+    return RClass.modPrivate(rt, rt.topTarget(), args);
+}
+
+fn mainRuby2Keywords(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    return rt.funcall(rt.topTarget(), try rt.intern("ruby2_keywords"), args);
+}
+
+fn mainDefineMethod(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    if (args.len < 1 or args.len > 2) {
+        return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
+    }
+    const scope = rt.newScope();
+    defer scope.release();
+    const name = scope.holdRef(args[0]);
+    const body = if (args.len == 2)
+        args[1]
+    else blk: {
+        const b = rt.vm.block();
+        if (!b.isLayout(.block)) return rt.raiseWith(rt.eArgumentError, "tried to create Proc object without a block");
+        break :blk try rt.vm.reifyBlock(b);
+    };
+    return @import("method.zig").primitiveDefineMethod(rt, rt.topTarget(), name.get(), body, .qnil);
 }
 
 pub fn methodMissingDefault(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -817,6 +837,26 @@ pub const Runtime = struct {
         try self.definePrivateFrozenMethod(meta.get(), "include", mainInclude);
         try self.definePrivateFrozenMethod(meta.get(), "public", mainPublic);
         try self.definePrivateFrozenMethod(meta.get(), "private", mainPrivate);
+        try self.definePrivateFrozenMethod(meta.get(), "ruby2_keywords", mainRuby2Keywords);
+        try self.definePrivateFrozenMethod(meta.get(), "define_method", mainDefineMethod);
+    }
+
+    /// Active wrapper `Module` for the current thread's wrapped `Kernel#load`, or `nil`.
+    pub fn topWrapper(self: *const Runtime) Value {
+        return self.scheduler.current.top_wrapper;
+    }
+
+    /// Module that top-level `main` methods (`include`, `public`, `private`,
+    /// `define_method`, `ruby2_keywords`) act on: the active load wrapper or `Object`.
+    pub fn topTarget(self: *const Runtime) Value {
+        const w = self.scheduler.current.top_wrapper;
+        return if (w.isHeapObject()) w else self.cObject;
+    }
+
+    /// Top-level `self` for the current thread: the wrapped-load clone of `main`, or `main`.
+    pub fn currentTopSelf(self: *const Runtime) Value {
+        const s = self.scheduler.current.top_self;
+        return if (s.isHeapObject()) s else self.top_self;
     }
 
     fn initFileConstants(self: *Runtime) !void {

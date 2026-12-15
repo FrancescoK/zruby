@@ -1416,7 +1416,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
     _ = try objInitCopy(rt, dest_meta.get(), om.get());
 
     if (om.ptr().methodTable().isHeapObject()) {
-        const mt = try om.ptr().methodTable().cast(IdTable).clone(rt);
+        const mt = try class.RClass.cloneMethodTable(rt, om.ptr().methodTable(), dest_meta.get());
         rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().method_table, mt);
     }
     if (om.ptr().constTable().isHeapObject()) {

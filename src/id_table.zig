@@ -217,6 +217,19 @@ pub const IdTable = struct {
 
     pub const Slot = struct { key: SymbolId, value: *Value };
 
+    /// Number of raw slots; safe to save across allocations (only `grow` changes it).
+    pub fn slotBound(self: *const IdTable) u32 {
+        return self.capacity();
+    }
+
+    /// Live entry at raw slot `i`, or null if empty/removed. Re-call after any
+    /// allocation so the returned value pointer tracks moving-GC relocation.
+    pub fn slotAt(self: *IdTable, i: u32) ?Slot {
+        const key = self.keyAt(i);
+        if (key == empty_key or key == removed_key) return null;
+        return .{ .key = @fromBackingInt(key), .value = &self.values()[i] };
+    }
+
     pub const Iterator = struct {
         table: *IdTable,
         i: u32 = 0,
