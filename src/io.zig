@@ -2453,7 +2453,7 @@ const StatJob = struct {
     }
 };
 
-fn statBlocking(rt: *Runtime, target: StatTarget, st: *Stat) Error!std.c.E {
+pub fn statBlocking(rt: *Runtime, target: StatTarget, st: *Stat) Error!std.c.E {
     while (true) {
         var job: StatJob = .{ .target = target, .st = st };
         try rt.checkThreadInterrupt(true);
@@ -2490,12 +2490,12 @@ fn SyscallJob(comptime f: anytype) type {
     };
 }
 
-const SyscallResult = struct { rc: isize, err: std.c.E };
+pub const SyscallResult = struct { rc: isize, err: std.c.E };
 
 /// Runs `f(args...)` through the scheduler, so a file system call that blocks (a slow
 /// or network mount, `flock` on a held lock) parks only the calling thread. Pointers
 /// in `args` must stay put until it returns: point them at the caller's stack.
-fn syscallBlocking(rt: *Runtime, comptime f: anytype, args: std.meta.ArgsTuple(@TypeOf(f))) Error!SyscallResult {
+pub fn syscallBlocking(rt: *Runtime, comptime f: anytype, args: std.meta.ArgsTuple(@TypeOf(f))) Error!SyscallResult {
     while (true) {
         var job: SyscallJob(f) = .{ .args = args };
         try rt.checkThreadInterrupt(true);

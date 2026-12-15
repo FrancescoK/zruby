@@ -1,6 +1,4 @@
 incompatible(utf8-only):Dir.scan returns children names encoded with the filesystem encoding by default
 incompatible(utf8-only):Dir.scan returns children names encoded with the specified encoding
-fails:Dir.scan returns children names transcoded to the default internal encoding
 incompatible(utf8-only):Dir#scan returns children names encoded with the filesystem encoding by default
 incompatible(utf8-only):Dir#scan returns children names encoded with the specified encoding
-fails:Dir#scan returns children names transcoded to the default internal encoding
