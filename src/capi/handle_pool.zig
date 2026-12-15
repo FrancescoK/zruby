@@ -17,7 +17,8 @@ const RString = @import("../string.zig").RString;
 pub const HandleSlot = extern struct {
     value: Value = Value.absent,
     cstr_buf: usize = 0,
-    /// When IN_USE: length of owned C string buffer.
+    /// When IN_USE: byte length of owned C string buffer, or element count when
+    /// `FLAG_VALUE_BUF` is set.
     /// When free: next free slot index (or `FREE_END`).
     cstr_len: u32 = 0,
     slot_flags: u32 = 0,
@@ -34,8 +35,14 @@ pub const FLAG_GLOBAL: u32 = 1 << 2;
 pub const FLAG_OWN_BUF: u32 = 1 << 3;
 pub const FLAG_RSTRING_PTR: u32 = 1 << 4;
 pub const FLAG_FROZEN_CSTR: u32 = 1 << 5;
+pub const FLAG_VALUE_BUF: u32 = 1 << 6;
+pub const FLAG_FROZEN_VALUE_BUF: u32 = 1 << 7;
+/// Transient per-traversal bit used only during STW `VALUE_BUF` walks and cleared before any callback/return.
+const FLAG_BUF_VISITED: u32 = 1 << 8;
 const FLAG_MASK: u32 = 0xFFFF;
 const GEN_SHIFT: u5 = 16;
+
+const empty_values = [_]usize{0};
 
 const FREE_END: u32 = std.math.maxInt(u32);
 
@@ -77,6 +84,7 @@ pub const HandlePool = struct {
     registered_addrs: std.AutoHashMapUnmanaged(*usize, void) = .empty,
     freelist_head: u32 = FREE_END,
     active_count: usize = 0,
+    value_buf_count: u32 = 0,
 
     fn acquireLock(self: *HandlePool) void {
         while (!self.lock.tryLock()) std.Thread.yield() catch {};
@@ -145,9 +153,18 @@ pub const HandlePool = struct {
 
     pub fn freeOwnedBuf(self: *HandlePool, slot: *HandleSlot) void {
         slot.slot_flags &= ~(FLAG_RSTRING_PTR | FLAG_FROZEN_CSTR);
+        const is_value_buf = (slot.slot_flags & FLAG_VALUE_BUF) != 0;
+        if (is_value_buf) {
+            slot.slot_flags &= ~(FLAG_VALUE_BUF | FLAG_FROZEN_VALUE_BUF);
+            self.value_buf_count -= 1;
+        }
         if (slot.slot_flags & FLAG_OWN_BUF != 0 and slot.cstr_buf != 0) {
             const len: usize = slot.cstr_len;
-            self.allocator.free(@as([*]u8, @ptrFromInt(slot.cstr_buf))[0 .. len + 1]);
+            if (is_value_buf) {
+                self.allocator.free(@as([*]usize, @ptrFromInt(slot.cstr_buf))[0..len]);
+            } else {
+                self.allocator.free(@as([*]u8, @ptrFromInt(slot.cstr_buf))[0 .. len + 1]);
+            }
             slot.cstr_buf = 0;
             slot.cstr_len = 0;
             slot.slot_flags &= ~FLAG_OWN_BUF;
@@ -311,15 +328,61 @@ pub const HandlePool = struct {
         return try self.setOwnedCStr(slot, bytes);
     }
 
-    pub fn attachOwnedBuf(self: *HandlePool, c_val: usize, buf: []u8, byte_len: usize) bool {
+    fn entryMatchesUnlocked(self: *const HandlePool, c_val: usize, v: Value) bool {
+        if (!v.isHeapObject()) return c_val == v.raw();
+        const slot = self.getSlot(c_val) orelse return false;
+        return slot.value == v;
+    }
+
+    fn toCValueUnlocked(self: *HandlePool, rt: *Runtime, val: Value) !usize {
+        if (!val.isHeapObject()) return val.raw();
+        const idx = try self.acquireIndexUnlocked(rt, val);
+        return encodeHandle(idx);
+    }
+
+    /// Materialize an 8-byte aligned `const VALUE *` buffer for `RARRAY_CONST_PTR`.
+    /// Element handles stored in the buffer are kept rooted while `c_val` is marked.
+    pub fn rarrayConstPtr(
+        self: *HandlePool,
+        rt: *Runtime,
+        c_val: usize,
+        items: []const Value,
+        is_frozen: bool,
+    ) !?[*]const usize {
         self.acquireLock();
         defer self.releaseLock();
-        const slot = self.getSlot(c_val) orelse return false;
+        const slot = self.getSlot(c_val) orelse return null;
+        if (items.len == 0) {
+            if (slot.slot_flags & FLAG_VALUE_BUF != 0) {
+                self.freeOwnedBuf(slot);
+            }
+            return &empty_values;
+        }
+        if (is_frozen and (slot.slot_flags & FLAG_FROZEN_VALUE_BUF) != 0 and slot.cstr_buf != 0) {
+            return @ptrFromInt(slot.cstr_buf);
+        }
+        if ((slot.slot_flags & FLAG_VALUE_BUF) != 0 and slot.cstr_buf != 0 and slot.cstr_len == items.len) {
+            const out: [*]usize = @ptrFromInt(slot.cstr_buf);
+            for (items, 0..) |v, i| {
+                if (!self.entryMatchesUnlocked(out[i], v)) {
+                    out[i] = try self.toCValueUnlocked(rt, v);
+                }
+            }
+            if (is_frozen) slot.slot_flags |= FLAG_FROZEN_VALUE_BUF;
+            return out;
+        }
+        if (items.len > std.math.maxInt(u32)) return error.OutOfMemory;
+        const buf = try self.allocator.alloc(usize, items.len);
+        errdefer self.allocator.free(buf);
+        for (items, 0..) |v, i| {
+            buf[i] = try self.toCValueUnlocked(rt, v);
+        }
         self.freeOwnedBuf(slot);
         slot.cstr_buf = @intFromPtr(buf.ptr);
-        slot.cstr_len = @intCast(byte_len);
-        slot.slot_flags |= FLAG_OWN_BUF;
-        return true;
+        slot.cstr_len = @intCast(items.len);
+        slot.slot_flags |= FLAG_OWN_BUF | FLAG_VALUE_BUF | (if (is_frozen) FLAG_FROZEN_VALUE_BUF else 0);
+        self.value_buf_count += 1;
+        return buf.ptr;
     }
 
     pub fn setOwnedCStr(self: *HandlePool, slot: *HandleSlot, bytes: []const u8) ![*:0]const u8 {
@@ -505,6 +568,16 @@ pub const HandlePool = struct {
     pub fn visitHandleValue(self: *HandlePool, c_val: usize, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         if ((c_val & HANDLE_TAG) == 0 or (c_val & Value.TAG_MASK) != 0) return;
         const slot = self.getSlot(c_val) orelse return;
+        if ((slot.slot_flags & FLAG_VALUE_BUF) != 0 and slot.cstr_buf != 0 and slot.cstr_len != 0) {
+            const Adapter = struct {
+                fn call(raw_ctx: *anyopaque, val: *Value) void {
+                    const typed: @TypeOf(ctx) = @ptrCast(@alignCast(raw_ctx));
+                    visit(typed, val);
+                }
+            };
+            self.markAndVisitHandle(c_val, @ptrCast(ctx), Adapter.call);
+            return;
+        }
         slot.slot_flags |= FLAG_MARKED;
         if (slot.value.isHeapObject()) {
             visit(ctx, &slot.value);
@@ -520,8 +593,118 @@ pub const HandlePool = struct {
         }
     }
 
+    fn markAndVisitOne(
+        slot: *HandleSlot,
+        visit_ctx: ?*anyopaque,
+        visit: ?*const fn (*anyopaque, *Value) void,
+    ) void {
+        slot.slot_flags |= FLAG_MARKED;
+        if (visit) |vfn| {
+            if (slot.value.isHeapObject()) {
+                vfn(visit_ctx.?, &slot.value);
+            }
+        }
+    }
+
+    /// Mark and optionally visit `c_val` during `RData.dmark` (`rb_gc_mark`),
+    /// transitively visiting any element handles stored in `FLAG_VALUE_BUF`
+    /// buffers iteratively, with cycle/DAG deduplication and full re-entrancy
+    /// safety (all transient bits are cleared before any `visit` callback runs).
+    pub fn markAndVisitHandle(
+        self: *HandlePool,
+        c_val: usize,
+        visit_ctx: ?*anyopaque,
+        visit: ?*const fn (*anyopaque, *Value) void,
+    ) void {
+        const idx = decodeHandle(c_val) orelse return;
+        const slot = self.getSlot(c_val) orelse return;
+        if ((slot.slot_flags & FLAG_VALUE_BUF) == 0 or slot.cstr_buf == 0 or slot.cstr_len == 0) {
+            markAndVisitOne(slot, visit_ctx, visit);
+            return;
+        }
+
+        // Phase 1: Pure HandlePool BFS with zero `visit` callbacks (cannot re-enter).
+        var stack_buf: [64]u32 = undefined;
+        var heap_buf: std.ArrayList(u32) = .empty;
+        defer heap_buf.deinit(self.allocator);
+        var len: usize = 0;
+
+        slot.slot_flags |= FLAG_BUF_VISITED;
+        stack_buf[0] = idx;
+        len = 1;
+
+        var head: usize = 0;
+        while (head < len) : (head += 1) {
+            const cur_idx = if (heap_buf.items.len != 0) heap_buf.items[head] else stack_buf[head];
+            const cur = self.slotAt(cur_idx);
+            if ((cur.slot_flags & FLAG_VALUE_BUF) == 0 or cur.cstr_buf == 0 or cur.cstr_len == 0) continue;
+            const buf: [*]const usize = @ptrFromInt(cur.cstr_buf);
+            for (buf[0..cur.cstr_len]) |elem_c_val| {
+                const elem_idx = decodeHandle(elem_c_val) orelse continue;
+                const elem_slot = self.getSlot(elem_c_val) orelse continue;
+                if ((elem_slot.slot_flags & FLAG_BUF_VISITED) != 0) continue;
+                elem_slot.slot_flags |= FLAG_BUF_VISITED;
+                if (heap_buf.items.len != 0) {
+                    heap_buf.append(self.allocator, elem_idx) catch @panic("GC OOM");
+                } else if (len < stack_buf.len) {
+                    stack_buf[len] = elem_idx;
+                } else {
+                    heap_buf.ensureTotalCapacity(self.allocator, stack_buf.len * 2) catch @panic("GC OOM");
+                    heap_buf.appendSliceAssumeCapacity(&stack_buf);
+                    heap_buf.appendAssumeCapacity(elem_idx);
+                }
+                len += 1;
+            }
+        }
+
+        const collected: []const u32 = if (heap_buf.items.len != 0) heap_buf.items else stack_buf[0..len];
+        for (collected) |cur_idx| {
+            self.slotAt(cur_idx).slot_flags &= ~FLAG_BUF_VISITED;
+        }
+
+        // Phase 2: All transient bits are cleared, so `visit` may safely re-enter
+        // `rb_gc_mark` (e.g. `-Dgc-verify-barriers` calling `verifyEdges` during `Gc.copy`).
+        for (collected) |cur_idx| {
+            markAndVisitOne(self.slotAt(cur_idx), visit_ctx, visit);
+        }
+    }
+
+    /// Transitively mark every element handle stored in marked `FLAG_VALUE_BUF`
+    /// buffers (iterative, zero-allocation, cycle-safe, scans each buffer once).
+    fn propagateValueBufMarks(self: *HandlePool) void {
+        if (self.value_buf_count == 0) return;
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (self.slabs.items) |slab| {
+                for (slab) |*slot| {
+                    const want = FLAG_IN_USE | FLAG_MARKED | FLAG_VALUE_BUF;
+                    if (slot.slot_flags & (want | FLAG_BUF_VISITED) != want) continue;
+                    slot.slot_flags |= FLAG_BUF_VISITED;
+                    if (slot.cstr_buf == 0 or slot.cstr_len == 0) continue;
+                    const buf: [*]const usize = @ptrFromInt(slot.cstr_buf);
+                    for (buf[0..slot.cstr_len]) |elem_c_val| {
+                        if (self.getSlot(elem_c_val)) |elem_slot| {
+                            if (elem_slot.slot_flags & FLAG_MARKED == 0) {
+                                elem_slot.slot_flags |= FLAG_MARKED;
+                                if (elem_slot.slot_flags & FLAG_VALUE_BUF != 0) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (self.slabs.items) |slab| {
+            for (slab) |*slot| {
+                slot.slot_flags &= ~FLAG_BUF_VISITED;
+            }
+        }
+    }
     pub fn forEachRoot(self: *HandlePool, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         if (self.active_count == 0) return;
+        self.propagateValueBufMarks();
         for (self.slabs.items) |slab| {
             for (slab) |*slot| {
                 if ((slot.slot_flags & FLAG_IN_USE) != 0 and (slot.slot_flags & FLAG_MARKED) != 0) {
