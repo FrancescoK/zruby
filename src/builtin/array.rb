@@ -114,7 +114,7 @@ class Array
     n = Primitive.coerce_to(n, :long)
     raise ArgumentError, "negative array size" if n < 0
     limit = n < length ? n : length
-    out = []
+    out = Primitive.rb_ary_new_capa(limit)
     i = 0
     until i >= limit
       out << self[i]
@@ -131,7 +131,7 @@ class Array
     n = Primitive.coerce_to(n, :long)
     raise ArgumentError, "negative array size" if n < 0
     i = n < length ? length - n : 0
-    out = []
+    out = Primitive.rb_ary_new_capa(length - i)
     until i >= length
       out << self[i]
       i = i.saturating_succ
@@ -142,8 +142,8 @@ class Array
   # @frozen
   #: () -> Array
   def reverse
-    out = []
     i = length
+    out = Primitive.rb_ary_new_capa(i)
     until i == 0
       i -= 1
       out << self[i]
@@ -304,7 +304,7 @@ class Array
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def map
     return to_enum(:map) { size } unless block_given?
-    out = []
+    out = Primitive.rb_ary_new_capa(length)
     i = 0
     until i >= length
       out << yield(self[i])
@@ -333,7 +333,7 @@ class Array
   #: (Array) -> Array
   def + other
     other = Primitive.coerce_to(other, :array)
-    out = []
+    out = Primitive.rb_ary_new_capa(length + other.length)
     i = 0
     until i >= length
       out << self[i]
@@ -946,7 +946,8 @@ class Array
   #: (*Array[untyped]) -> Array[Array[untyped]]
   #: (*Array[untyped]) { (Array[untyped]) -> void } -> self
   def product *others
-    arys = [self]
+    arys = Primitive.rb_ary_new_capa(others.length + 1)
+    arys << self
     i = 0
     until i >= others.length
       other = others[i]
@@ -965,7 +966,6 @@ class Array
     end
 
     has_block = block_given?
-    out = has_block ? nil : []
     total = 1
     j = 0
     until j >= arys.length
@@ -979,10 +979,11 @@ class Array
       raise RangeError, "too big to product" if total > LONG_MAX
       raise ArgumentError, "array size too big" if total > ARY_MAX_SIZE
     end
+    out = has_block ? nil : Primitive.rb_ary_new_capa(total)
 
     indices = Array.new(arys.length, 0)
     while true
-      tuple = []
+      tuple = Primitive.rb_ary_new_capa(arys.length)
       k = 0
       until k >= arys.length
         tuple << arys[k][indices[k]]
@@ -1134,9 +1135,9 @@ class Array
   #: (?Integer) -> Array
   def rotate count = 1
     count = Primitive.coerce_to(count, :long)
-    out = []
     len = length
-    return out if len == 0
+    return [] if len == 0
+    out = Primitive.rb_ary_new_capa(len)
     start = count % len
     i = start
     while i < len
@@ -1171,7 +1172,7 @@ class Array
   # @frozen
   #: (*Integer) ?{ (Integer) -> untyped } -> Array
   def fetch_values *indexes, &block
-    out = []
+    out = Primitive.rb_ary_new_capa(indexes.length)
     i = 0
     while i < indexes.length
       out << fetch(indexes[i], &block)
@@ -1368,17 +1369,19 @@ class Array
   #: (*untyped) { (Array[untyped]) -> void } -> nil
   def zip *others
     len = length
-    cols = []
+    cols = Primitive.rb_ary_new_capa(others.length)
     i = 0
     while i < others.length
       cols << zip_take(others[i], len)
       i = i.saturating_succ
     end
 
-    out = block_given? ? nil : []
+    out = block_given? ? nil : Primitive.rb_ary_new_capa(len)
+    row_len = cols.length + 1
     i = 0
     while i < len
-      tuple = [self[i]]
+      tuple = Primitive.rb_ary_new_capa(row_len)
+      tuple << self[i]
       j = 0
       while j < cols.length
         tuple << cols[j][i]
@@ -1397,14 +1400,21 @@ class Array
   # @frozen
   #: () -> Array[Array[untyped]]
   def transpose
-    out = []
+    len = length
+    return [] if len == 0
+    out = nil
     width = nil
     i = 0
-    while i < length
+    while i < len
       row = Primitive.coerce_to(self[i], :array)
       if width.nil?
         width = row.length
-        width.times { out << [] }
+        out = Primitive.rb_ary_new_capa(width)
+        k = 0
+        while k < width
+          out << Primitive.rb_ary_new_capa(len)
+          k = k.saturating_succ
+        end
       elsif row.length != width
         raise IndexError, "element size differs (#{row.length} should be #{width})"
       end
@@ -1596,7 +1606,7 @@ class Array
     raise ArgumentError, "negative sample number" if n < 0
     n = len if n > len
     if n <= 10
-      rnds = []
+      rnds = Primitive.rb_ary_new_capa(n)
       i = 0
       while i < n
         rnds << rand_upto(random, len - i)
@@ -1642,8 +1652,10 @@ class Array
 
       # Each draw counts among the indexes not taken yet; walking the taken ones
       # in order turns it into a real index.
-      sorted = [rnds[0]]
-      out = [self[rnds[0]]]
+      sorted = Primitive.rb_ary_new_capa(n)
+      sorted << rnds[0]
+      out = Primitive.rb_ary_new_capa(n)
+      out << self[rnds[0]]
       i = 1
       while i < n
         k = rnds[i]
@@ -1670,7 +1682,7 @@ class Array
     end
     if n <= memo_threshold / 2
       # A Fisher-Yates over indexes, with only the swapped slots remembered.
-      picks = []
+      picks = Primitive.rb_ary_new_capa(n)
       max_idx = 0
       i = 0
       while i < n
@@ -1686,7 +1698,7 @@ class Array
         n = len
       end
       swapped = {}
-      out = []
+      out = Primitive.rb_ary_new_capa(n)
       i = 0
       while i < n
         j = picks[i]
@@ -1744,7 +1756,7 @@ class Array
   # @frozen
   #: (Array, Array[Integer]) -> Array
   def picks_of items, picks
-    out = []
+    out = Primitive.rb_ary_new_capa(picks.length)
     i = 0
     while i < picks.length
       out << items[picks[i]]
@@ -1828,8 +1840,8 @@ class Array
     ary = Array.try_convert(obj)
     return ary unless ary.nil?
     raise TypeError, "wrong argument type #{obj.class} (must respond to :each)" unless Primitive.rb_respond_to(obj, :each)
-    out = []
-    return out if n == 0
+    return [] if n == 0
+    out = Primitive.rb_ary_new_capa(n)
     obj.each do |*vals|
       out << (vals.length <= 1 ? vals[0] : vals)
       break if out.length >= n
@@ -2011,7 +2023,8 @@ class Array
     rlen = max_len if rlen > max_len
     return [] if rlen <= 0
 
-    out = []
+    abs_step = step > 0 ? step : -step
+    out = Primitive.rb_ary_new_capa((rlen - 1) / abs_step + 1)
     if step > 0
       i = beg
       limit = beg + rlen
@@ -2038,11 +2051,14 @@ class Array
     end
     n = Primitive.coerce_to(arg, :long)
     raise ArgumentError, "negative argument" if n < 0
-    res = []
+    len = length
+    return [] if n == 0 || len == 0
+    raise ArgumentError, "argument too big" if n > (1 << 30) / len
+    res = Primitive.rb_ary_new_capa(len * n)
     i = 0
     while i < n
-      res.concat(self)
-      i += 1
+      Primitive.rb_builtin_ary_concat(res, self)
+      i = i.saturating_succ
     end
     res
   end

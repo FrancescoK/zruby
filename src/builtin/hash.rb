@@ -200,7 +200,7 @@ class Hash
   # @frozen
   #: (*untyped) ?{ (untyped) -> untyped } -> Array
   def fetch_values *keys
-    out = []
+    out = Primitive.rb_ary_new_capa(keys.length)
     i = 0
     while i < keys.length
       k = keys[i]
@@ -253,7 +253,7 @@ class Hash
   # @frozen
   #: (*untyped) -> Array
   def values_at *keys
-    out = []
+    out = Primitive.rb_ary_new_capa(keys.length)
     i = 0
     while i < keys.length
       out << self[keys[i]]
@@ -454,7 +454,7 @@ class Hash
   # @frozen
   #: () -> Array
   def values
-    out = []
+    out = Primitive.rb_ary_new_capa(size)
     each_value { |v| out << v }
     out
   end

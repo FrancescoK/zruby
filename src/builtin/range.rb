@@ -192,7 +192,7 @@ class Range
     n = coerce_count(args[0])
     raise ArgumentError, "negative array size" if n < 0
     n = len if !len.nil? && n > len
-    res = []
+    res = Primitive.rb_ary_new_capa(n)
     v = e - n
     while n > 0
       v += 1
@@ -206,6 +206,20 @@ class Range
   #: () -> Array
   def to_a
     raise RangeError, "cannot convert endless range to an array" if self.end.nil?
+    b = self.begin
+    e = self.end
+    if self.class.equal?(Range) && b.is_a?(Integer) && e.is_a?(Integer)
+      len = e - b + (exclude_end? ? 0 : 1)
+      return [] if len <= 0
+      out = Primitive.rb_ary_new_capa(len)
+      i = b
+      limit = exclude_end? ? e : e + 1
+      while i < limit
+        out << i
+        i += 1
+      end
+      return out
+    end
     super
   end
   alias entries to_a
@@ -399,7 +413,7 @@ class Range
       end
       if b.is_a?(Integer)
         if e.nil?
-          res = []
+          res = Primitive.rb_ary_new_capa(n)
           i = 0
           while i < n
             res << b + i
@@ -416,7 +430,7 @@ class Range
           ef - b + (exclude_end? && e == ef ? 0 : 1)
         end
         count = len < n ? len : n
-        res = []
+        res = Primitive.rb_ary_new_capa(count)
         i = 0
         while i < count
           res << b + i
@@ -464,7 +478,7 @@ class Range
       if b.nil?
         raise TypeError, "cannot iterate from NilClass" unless e.is_a?(Integer)
         start = exclude_end? ? e - 1 : e
-        res = []
+        res = Primitive.rb_ary_new_capa(n)
         i = 0
         while i < n
           res << start - i
@@ -477,7 +491,7 @@ class Range
         return [] if last < b
         len = last - b + 1
         count = len < n ? len : n
-        res = []
+        res = Primitive.rb_ary_new_capa(count)
         i = 0
         while i < count
           res << last - i

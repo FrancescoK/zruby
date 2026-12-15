@@ -153,7 +153,7 @@ class Struct
   #: () -> Array
   def to_a
     len = Primitive.rb_struct_size(self)
-    out = []
+    out = Primitive.rb_ary_new_capa(len)
     i = 0
     until i >= len
       out << Primitive.rb_struct_aref(self, i)
