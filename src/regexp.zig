@@ -872,7 +872,6 @@ pub const RMatchData = struct {
         rt.cMatchData = try rt.defineClass("MatchData", rt.cObject);
         // Same reason as `Regexp`: there is no valid empty `MatchData`.
         try rt.undefAllocFunc(rt.cMatchData);
-        try rt.defineFrozenMethod(rt.cMatchData, "[]", mdAref);
         try rt.defineFrozenMethod(rt.cMatchData, "size", mdSize);
         try rt.defineFrozenMethod(rt.cMatchData, "length", mdSize);
         try rt.defineFrozenMethod(rt.cMatchData, "to_a", mdToA);
@@ -1856,20 +1855,30 @@ fn reMatchLastLine(rt: *Runtime, recv: Value) Error!Value {
 
 pub fn mdAref(rt: *Runtime, recv: Value, arg: Value) Error!Value {
     const md = try castMatchData(rt, recv);
-    if (arg.isString() or arg.isSymbol()) {
-        const name = try nameArg(rt, arg);
-        return md.group(rt, try groupNumber(rt, md, name));
-    }
-    const scope = rt.newScope();
-    defer scope.release();
-    const md_h = scope.holdRef(recv);
-    const i = if (arg.isFixnum()) arg.toInt() else try @import("numeric.zig").RNumeric.toLong(rt, arg);
-    const m = md_h.get().cast(RMatchData);
-    const n: i64 = @intCast(m.num_regs);
+    if (arg.isFixnum()) return mdGroupAt(rt, md, arg.toInt());
+    const name = try nameArg(rt, arg);
+    return md.group(rt, try groupNumber(rt, md, name));
+}
+
+pub fn mdSlice(rt: *Runtime, recv: Value, first_v: Value, count_v: Value) Error!Value {
+    const md = try castMatchData(rt, recv);
+    if (!first_v.isFixnum() or !count_v.isFixnum()) return Value.qnil;
+    const n: i64 = @intCast(md.num_regs);
+    var first_i = first_v.toInt();
+    const count_i = count_v.toInt();
+    if (first_i < 0) first_i += n;
+    if (first_i < 0 or first_i > n or count_i < 0) return Value.qnil;
+    const first: usize = @intCast(first_i);
+    const count: usize = @min(@as(usize, @intCast(count_i)), md.num_regs - first);
+    return groupSlice(rt, Value.fromHeapPtr(md), first, count);
+}
+
+fn mdGroupAt(rt: *Runtime, md: *RMatchData, i: i64) Error!Value {
+    const n: i64 = @intCast(md.num_regs);
     // A negative index counts back from the last group, and -n is out of range (cannot index group 0 negatively).
     const idx = if (i < 0) i + n else i;
     if (idx < 0 or idx >= n or (i < 0 and idx == 0)) return Value.qnil;
-    return m.group(rt, @intCast(idx));
+    return md.group(rt, @intCast(idx));
 }
 
 /// A `String` or `Symbol` group name, as `MatchData#[]` accepts both.
@@ -1908,15 +1917,20 @@ fn mdCaptures(rt: *Runtime, recv: Value) Error!Value {
 /// Groups `first..` as an Array. Held across each `substr`, which allocates.
 fn groupArray(rt: *Runtime, md: *RMatchData, first: usize) Error!Value {
     const n = md.num_regs;
+    return groupSlice(rt, Value.fromHeapPtr(md), first, n - @min(n, first));
+}
+
+/// `count` groups starting at `first` as an Array. Held across each `substr`, which allocates.
+fn groupSlice(rt: *Runtime, md: Value, first: usize, count: usize) Error!Value {
+    if (count == 0) return rt.newArray(0);
     const scope = rt.newScope();
     defer scope.release();
-    const held_md = scope.holdRef(Value.fromHeapPtr(md));
-    const out = scope.holdRef(try rt.newArray(n - @min(n, first)));
+    const held_md = scope.holdRef(md);
+    const out = scope.holdRef(try rt.newArray(count));
 
-    var i = first;
-    while (i < n) : (i += 1) {
-        const s = try held_md.get().cast(RMatchData).group(rt, i);
-        try out.get().cast(RArray).push(rt, s);
+    for (0..count) |offset| {
+        const s = try held_md.get().cast(RMatchData).group(rt, first + offset);
+        out.get().cast(RArray).pushPresized(rt.heap, s);
     }
     return out.get();
 }

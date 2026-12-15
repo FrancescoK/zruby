@@ -273,12 +273,6 @@ load_error	spec/ruby/library/getoptlong/ordering_spec.rb
 load_error	spec/ruby/library/getoptlong/set_options_spec.rb
 load_error	spec/ruby/library/getoptlong/terminate_spec.rb
 load_error	spec/ruby/library/getoptlong/terminated_spec.rb
-load_error	spec/ruby/library/ipaddr/hton_spec.rb
-load_error	spec/ruby/library/ipaddr/ipv4_conversion_spec.rb
-load_error	spec/ruby/library/ipaddr/new_spec.rb
-load_error	spec/ruby/library/ipaddr/operator_spec.rb
-load_error	spec/ruby/library/ipaddr/reverse_spec.rb
-load_error	spec/ruby/library/ipaddr/to_s_spec.rb
 load_error	spec/ruby/library/logger/device/close_spec.rb
 load_error	spec/ruby/library/logger/device/new_spec.rb
 load_error	spec/ruby/library/logger/device/write_spec.rb
