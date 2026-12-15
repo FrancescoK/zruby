@@ -1205,17 +1205,19 @@ pub const VM = struct {
         }
 
         /// Prepend the missing method's symbol in front of the arguments for `method_missing`.
-        fn unshiftMethodMissing(self: *CallConv, name: SymbolId, info: CallInfo, def: *const RMethodDef) RtError!void {
-            const vm = self.vm;
-            const mm = def.arity();
+        fn unshiftMethodMissing(self: *CallConv, fp: usize, name: SymbolId, info: CallInfo, def: *const RMethodDef) RtError!void {
             if (self.given + 1 <= window) {
                 var i: usize = self.given;
                 while (i >= 1) : (i -= 1) self.set(i, self.get(i - 1));
                 self.set(0, Value.fromSymbolId(name));
                 self.given += 1;
-            } else if ((def.kind == .iseq or def.kind == .bmethod) and mm.has_rest and !mm.forwards and
-                !info.flags.has_kw and !info.flags.has_kwsplat)
-            {
+                return;
+            }
+            const vm = self.vm;
+            const mm = def.arity();
+            const kw_flags = if (info.flags.has_forward) CallInfo.fromValue(vm.forwardedCall(fp)).flags else info.flags;
+            const has_kw = kw_flags.has_kw or kw_flags.has_kwsplat;
+            if ((def.kind == .iseq or def.kind == .bmethod) and mm.has_rest and !mm.forwards and !has_kw) {
                 if (!mm.acceptsPositional(self.given + 1)) {
                     return vm.rt.raiseArityFor(mm, self.given + 1);
                 }
@@ -2909,14 +2911,29 @@ pub const VM = struct {
                         continue :vm v.step(publish, pc);
                     }
 
-                    const start = self.rt.superStart(regs[0], running) orelse {
+                    const recv_class = self.rt.classOf(regs[0]);
+                    const start = self.rt.superStartInChain(recv_class, running) orelse {
                         const err = self.rt.raiseSuperOutsideMethod();
                         try self.intoHandler(err, cursor, entry_sp);
                         continue :vm v.step(publish, pc);
                     };
                     // Look up the original definition name in case the method was aliased.
-                    const id = running.cast(RMethod).body().original_id;
-                    break :sup self.rt.findInstanceMethodWithCref(start, id, frame_cref, running.cast(RMethod).def) orelse {
+                    const rm = running.cast(RMethod);
+                    const id = rm.body().original_id;
+                    const found = if (self.rt.findInstanceMethodWithCref(start, id, frame_cref, rm.def)) |entry|
+                        if (entry.cast(RMethod).body().kind == .zsuper)
+                            self.rt.resolveZSuper(recv_class, entry)
+                        else
+                            entry
+                    else
+                        null;
+                    break :sup found orelse mm: {
+                        if (id != self.rt.id_method_missing) {
+                            if (self.rt.findMethodMissing(regs[0])) |m| {
+                                missing = id;
+                                break :mm m;
+                            }
+                        }
                         const err = self.rt.raiseNoSuperMethod(regs[0], id);
                         try self.intoHandler(err, cursor, entry_sp);
                         continue :vm v.step(publish, pc);
@@ -3158,7 +3175,7 @@ pub const VM = struct {
                     const scope = self.rt.newScope();
                     defer scope.release();
                     const held_target = scope.holdRef(target);
-                    const res = cc.unshiftMethodMissing(name, info, def);
+                    const res = cc.unshiftMethodMissing(fp, name, info, def);
                     target = held_target.get();
                     def = target.cast(RMethod).body();
                     v.reload();
@@ -11624,6 +11641,21 @@ test "super raises when there is no method above it and no method at all" {
         \\ end
     );
     try testing.expectEqualStrings("super called outside of method", ex2.getMessageSlice().?);
+}
+
+test "super with wide argument forwarding and keywords into method_missing raises NotImplementedError" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const ex = try vm.expectRaises(mem, vm.eNotImplementedError(),
+        \\ class A
+        \\   def method_missing(name, *args, **kw) = [name, args, kw]
+        \\   def fwd(...) = super
+        \\ end
+        \\ A.new.fwd(1, 2, 3, 4, 5, 6, 7, k: 8)
+    );
+    try testing.expectEqualStrings("method_missing past the argument-register window without a rest to take the arguments", ex.getMessageSlice().?);
 }
 
 test "eval balances the value stack across a frame" {
