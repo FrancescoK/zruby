@@ -839,7 +839,7 @@ pub export fn rb_const_get(c_klass: usize, id: usize) callconv(.c) usize {
     const klass = toVal(rt, c_klass);
     const sym_id = cIdToSymId(rt, id);
     if (rt.scopedConstGet(klass, sym_id)) |hit| {
-        return toC(rt, hit.value);
+        if (hit.value != Value.absent and !hit.deprecated) return toC(rt, hit.value);
     }
     const sym = Value.fromSymbolId(sym_id);
     return toC(rt, unwrap(rt, rt.callRuby(klass, "const_get", &.{sym})));
@@ -849,8 +849,8 @@ pub export fn rb_const_get_at(c_klass: usize, id: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     const klass = toVal(rt, c_klass);
     const sym_id = cIdToSymId(rt, id);
-    if (klass.cast(RClass).constGet(sym_id)) |v| {
-        return toC(rt, v);
+    if (klass.cast(RClass).constLookupEntry(sym_id)) |entry| {
+        if (entry.value != Value.absent and !entry.deprecated) return toC(rt, entry.value);
     }
     const sym = Value.fromSymbolId(sym_id);
     return toC(rt, unwrap(rt, rt.callRuby(klass, "const_get", &.{ sym, Value.qfalse })));

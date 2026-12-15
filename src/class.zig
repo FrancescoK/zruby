@@ -124,10 +124,12 @@ pub const RClass = extern struct {
         std.debug.assert(@offsetOf(RClass, "fields") == @sizeOf(ObjectHeader));
     }
 
-    pub const Constant = struct { name: SymbolId, value: Value, private: bool = false };
+    pub const Constant = struct { name: SymbolId, value: Value, private: bool = false, deprecated: bool = false };
 
     /// `IdTable` flag for a constant made private with `private_constant`.
     const const_private: u8 = 1;
+    /// `IdTable` flag for a constant marked deprecated with `deprecate_constant`.
+    const const_deprecated: u8 = 2;
 
     /// The method table, read without a lock: its owner replaces it with
     /// `publishRef` when it grows.
@@ -601,13 +603,26 @@ pub const RClass = extern struct {
     pub fn constLookupEntry(self: *RClass, name: SymbolId) ?Constant {
         if (!self.constTable().isHeapObject()) return null;
         const e = self.constTable().cast(IdTable).getEntry(name) orelse return null;
-        return .{ .name = name, .value = e.value, .private = e.flags & const_private != 0 };
+        return .{
+            .name = name,
+            .value = e.value,
+            .private = e.flags & const_private != 0,
+            .deprecated = e.flags & const_deprecated != 0,
+        };
     }
 
     /// False when this class defines no constant `name`.
     pub fn setConstPrivate(self: *RClass, name: SymbolId, private: bool) bool {
         if (!self.constTable().isHeapObject()) return false;
-        return self.constTable().cast(IdTable).setFlags(name, if (private) const_private else 0);
+        return if (private)
+            self.constTable().cast(IdTable).updateFlags(name, const_private, 0)
+        else
+            self.constTable().cast(IdTable).updateFlags(name, 0, const_private);
+    }
+
+    pub fn setConstDeprecated(self: *RClass, name: SymbolId) bool {
+        if (!self.constTable().isHeapObject()) return false;
+        return self.constTable().cast(IdTable).updateFlags(name, const_deprecated, 0);
     }
 
     pub fn isAutoload(self: *RClass, name: SymbolId) bool {
@@ -1176,13 +1191,14 @@ pub const RClass = extern struct {
             return rt.raisef(rt.eNameError, "'{s}' is not allowed as a constant variable name", .{rt.id2name(id)});
         }
         try rt.checkConstOwner(mod.get());
-        const cls = mod.get().cast(RClass);
-        const old = cls.constEntry(id) orelse {
+        const entry = mod.get().cast(RClass).constLookupEntry(id) orelse {
             var buf: [128]u8 = undefined;
-            return rt.raisef(rt.eNameError, "constant {s}::{s} not defined", .{ cls.class2name(&buf), rt.id2name(id) });
+            return rt.raisef(rt.eNameError, "constant {s}::{s} not defined", .{ mod.get().cast(RClass).class2name(&buf), rt.id2name(id) });
         };
-        cls.constRemove(rt.heap, id);
-        return if (old == Value.absent) Value.qnil else old;
+        const old = scope.holdRef(if (entry.value == Value.absent) Value.qnil else entry.value);
+        mod.get().cast(RClass).constRemove(rt.heap, id);
+        if (entry.deprecated) try rt.warnDeprecatedConst(mod.get(), id, null);
+        return old.get();
     }
 
     pub const MethodFilter = enum {
@@ -1595,6 +1611,25 @@ pub const RClass = extern struct {
         return setConstVisibility(rt, recv, args, false);
     }
 
+    pub fn primitiveModDeprecateConstant(rt: *Runtime, recv: Value, names: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
+        const ary = scope.hold(RArray, names);
+        try rt.checkConstOwner(mod.get());
+        if (mod.get().isFrozen()) return rt.raiseFrozen(mod.get());
+
+        const len = ary.ptr().len();
+        for (0..len) |i| {
+            const elem = try ary.ptr().get(@intCast(i));
+            const id = try rt.nameArgToId(elem);
+            if (!mod.get().cast(RClass).setConstDeprecated(id)) {
+                return raiseUndefinedConstant(rt, mod.get(), rt.id2name(id));
+            }
+        }
+        return mod.get();
+    }
+
     fn modModuleFunction(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
         if (!recv.isModule()) {
             return rt.raisef(rt.eTypeError, "module_function must be called for modules", .{});
@@ -1791,12 +1826,14 @@ pub const RClass = extern struct {
         const mod = scope.holdRef(mod_in);
         while (true) {
             const node = scope.holdRef(constNodeFor(rt, mod.get(), id, reach) orelse break);
-            if (node.get().cast(RClass).isAutoload(id)) {
+            const entry = node.get().cast(RClass).constLookupEntry(id) orelse break;
+            if (entry.value == Value.absent) {
                 if (!try rt.autoloadConst(node.get(), id)) break;
                 continue;
             }
-            const val = node.get().cast(RClass).constGet(id) orelse break;
-            return rt.checkConstRead(node.get(), id, val);
+            const val = scope.holdRef(try rt.checkConstRead(node.get(), id, entry.value));
+            if (entry.deprecated) try rt.warnDeprecatedConst(node.get(), id, null);
+            return val.get();
         }
         const missing = try rt.intern("const_missing");
         return rt.funcall(mod.get(), missing, &.{Value.fromSymbolId(id)});

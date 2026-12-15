@@ -594,7 +594,21 @@ pub const Scheduler = struct {
             }
         }
         // A thread that ends holding Mutexes lets them go, so their waiters can run.
-        _ = rt.callRuby(ts.rthread, "release_mutexes", &.{}) catch {};
+        const was_uninterruptible = ts.uninterruptible;
+        ts.uninterruptible = true;
+        ts.pending_interrupts = Value.absent;
+        if (rt.intern("release_mutexes")) |id| {
+            _ = rt.dispatch(id, ts.rthread, &.{}) catch {};
+        } else |_| {}
+        if (ts != sched.main) if (ts.rthread.cast(RThread).escaped) |esc| if (esc == error.RubyException) {
+            if (rt.intern("handle_unhandled_exception")) |id| {
+                const exc = ts.rthread.cast(RThread).exception;
+                if (rt.unwrapFatal(exc) == exc) {
+                    _ = rt.dispatch(id, ts.rthread, &.{exc}) catch {};
+                }
+            } else |_| {}
+        };
+        ts.uninterruptible = was_uninterruptible;
         // A non-main thread that called `Process.fork` became the child's main thread.
         // Its block returning ends the child process rather than reaping `sched.main`.
         if (ts == sched.main) {

@@ -114,6 +114,13 @@ pub const IdTable = struct {
         return true;
     }
 
+    pub fn updateFlags(self: *IdTable, id: SymbolId, set_bits: u8, clear_bits: u8) bool {
+        const i = self.find(@backingInt(id)) orelse return false;
+        const cur = @atomicLoad(u8, &self.flagBytes()[i], .acquire);
+        @atomicStore(u8, &self.flagBytes()[i], (cur & ~clear_bits) | set_bits, .release);
+        return true;
+    }
+
     /// Insert or rebind `id`. `error.FullTable` when a new key would push the slots
     /// in use past one half; the owner grows and retries. Never allocates.
     pub fn put(self: *IdTable, heap: *Heap, id: SymbolId, value: Value) error{FullTable}!void {

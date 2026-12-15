@@ -82,16 +82,10 @@ class Module
     attr_reader(*names)
   end
 
-  # FIXME: doesn't actually warn yet
   # @frozen
-  #: (*Symbol | String) -> self
+  #: (*untyped) -> self
   def deprecate_constant *names
-    names.each do |name|
-      unless const_defined?(name, false)
-        raise NameError, "constant #{self}::#{name} not defined"
-      end
-    end
-    self
+    Primitive.rb_mod_deprecate_constant(self, names)
   end
 
   # @frozen

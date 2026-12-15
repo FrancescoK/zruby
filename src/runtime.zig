@@ -1602,11 +1602,11 @@ pub const Runtime = struct {
 
     /// Where a lookup landed. `value` is `Value.absent` for a pending autoload, which
     /// `owner` registered.
-    pub const ConstHit = struct { owner: Value, value: Value, private: bool = false };
+    pub const ConstHit = struct { owner: Value, value: Value, private: bool = false, deprecated: bool = false };
 
     fn constHitIn(owner: Value, id: SymbolId) ?ConstHit {
         const entry = owner.cast(RClass).constLookupEntry(id) orelse return null;
-        return .{ .owner = owner, .value = entry.value, .private = entry.private };
+        return .{ .owner = owner, .value = entry.value, .private = entry.private, .deprecated = entry.deprecated };
     }
 
     pub fn crefConstGet(self: *const Runtime, cref: Value, id: SymbolId) ?ConstHit {
@@ -1671,11 +1671,11 @@ pub const Runtime = struct {
         const rooted = std.mem.startsWith(u8, path, "::");
         const owner = scope.holdRef(if (rooted) self.cObject else from);
         var names = std.mem.splitSequence(u8, if (rooted) path[2..] else path, "::");
-        while (names.next()) |name| owner.set(try self.constLookup(owner.get(), try self.intern(name)));
+        while (names.next()) |name| owner.set(try self.constLookup(owner.get(), try self.intern(name), null));
         return owner.get();
     }
 
-    pub fn constLookup(self: *Runtime, owner_in: Value, id: SymbolId) Error!Value {
+    pub fn constLookup(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!Value {
         const scope = self.newScope();
         defer scope.release();
         const owner = scope.holdRef(owner_in);
@@ -1697,7 +1697,12 @@ pub const Runtime = struct {
 
             const hit = found orelse return self.constMissing(owner.get(), id, Value.qnil);
             if (is_scoped and hit.private) return self.constMissing(owner.get(), id, hit.owner);
-            if (hit.value != Value.absent) return self.checkConstRead(hit.owner, id, hit.value);
+            if (hit.value != Value.absent) {
+                const hit_owner = scope.holdRef(hit.owner);
+                const val = scope.holdRef(try self.checkConstRead(hit.owner, id, hit.value));
+                if (hit.deprecated) try self.warnDeprecatedConst(hit_owner.get(), id, caller_pc);
+                return val.get();
+            }
             // A settled load bound the constant or dropped the entry, so the next pass
             // makes progress.
             if (!try self.autoloadConst(hit.owner, id)) return self.constMissing(owner.get(), id, Value.qnil);
@@ -3587,6 +3592,33 @@ pub const Runtime = struct {
         const path = if (at) |a| self.id2name(a.path.?) else null;
         const line: ?i32 = if (at) |a| if (a.line) |l| @intCast(l) else null else null;
         try self.warn(path, line, message);
+    }
+
+    pub fn warnDeprecatedConst(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!void {
+        std.debug.assert(self.mWarning != Value.absent);
+        const scope = self.newScope();
+        defer scope.release();
+        const owner = scope.holdRef(owner_in);
+
+        const saved_pc = self.ec().pc;
+        if (caller_pc) |pc| self.ec().pc = pc;
+        defer self.ec().pc = saved_pc;
+
+        const infos = try interp.resolveStack(self.mem, self.ec());
+        defer self.mem.free(infos);
+        const at: ?interp.FrameInfo = for (infos) |info| {
+            const p = info.path orelse continue;
+            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
+        } else null;
+
+        const path_val = scope.holdRef(if (at) |a| try self.newString(self.id2name(a.path.?)) else Value.qnil);
+        const line_val = if (at) |a| if (a.line) |l| Value.fromInt(@intCast(l)) else Value.qnil else Value.qnil;
+        const method_id = try self.intern("deprecated_constant");
+        _ = self.dispatch(method_id, self.mWarning, &.{ owner.get(), Value.fromSymbolId(id), path_val.get(), line_val }) catch |err| switch (err) {
+            error.RubyException => self.ec().errinfo = Value.qnil,
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotImplemented => {},
+        };
     }
 
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {

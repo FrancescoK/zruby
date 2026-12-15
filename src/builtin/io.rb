@@ -1429,6 +1429,19 @@ module Warning
     category
   end
   private_class_method :check_category
+
+  #: (Module, Symbol, String?, Integer?) -> nil
+  def self.deprecated_constant owner, name, path, line
+    return nil if $VERBOSE.nil? || !@categories[:deprecated]
+    prefix = owner.equal?(Object) ? "" : owner.to_s
+    loc = if path
+      line ? "#{path}:#{line}: " : "#{path}: "
+    else
+      ""
+    end
+    ::Warning.warn("#{loc}warning: constant #{prefix}::#{name} is deprecated\n", category: :deprecated)
+  end
+  private_class_method :deprecated_constant
 end
 
 module Kernel

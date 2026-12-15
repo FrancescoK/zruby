@@ -1,2 +1,0 @@
-fails:Net::HTTPServerException is a subclass of Net::ProtoServerError and is warned as deprecated
-fails:Net::HTTPServerException includes the Net::HTTPExceptions module and is warned as deprecated

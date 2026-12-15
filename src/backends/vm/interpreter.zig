@@ -2790,7 +2790,7 @@ pub const VM = struct {
             .ldrconst => {
                 const x: GetConstant = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                regs[x.dst] = self.rt.constLookup(regs[x.owner], v.iseq.symbolIds()[x.sym]) catch |err| {
+                regs[x.dst] = self.rt.constLookup(regs[x.owner], v.iseq.symbolIds()[x.sym], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
