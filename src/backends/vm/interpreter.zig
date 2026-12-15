@@ -4004,27 +4004,38 @@ pub const VM = struct {
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
-            .ldrglobal => {
+            .ldrglobal, .ldrrglobal => |op| {
                 const x: GetGlobal = @bitCast(v.words[pc]);
-                if (self.rt.ractor_id != 0) {
+                const sym = v.iseq.symbolIds()[x.sym];
+                if (op == .ldrglobal and self.rt.ractor_id != 0) {
                     self.ec.sp = sp;
-                    try self.intoHandler(self.rt.raiseGlobalAccess(v.iseq.symbolIds()[x.sym]), cursor, entry_sp);
+                    try self.intoHandler(self.rt.raiseGlobalAccess(sym), cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 }
-                regs[x.dst] = self.rt.globalGet(v.iseq.symbolIds()[x.sym]);
-                pc += 1;
-                continue :vm v.step(publish, pc);
-            },
-            .ldrrglobal => {
-                const x: GetGlobal = @bitCast(v.words[pc]);
-                regs[x.dst] = self.rt.globalGet(v.iseq.symbolIds()[x.sym]);
+                if (self.rt.globalAliasTarget(sym)) |target| if (target != sym) {
+                    self.ec.sp = sp;
+                    if (!publish) self.ec.pc = pc;
+                    const val = self.rt.rubyGlobalGetAliased(target);
+                    if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                    regs[x.dst] = val catch |err| {
+                        try self.intoHandler(err, cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    };
+                    v.reload();
+                    pc += 1;
+                    continue :vm v.step(publish, pc);
+                };
+                regs[x.dst] = self.rt.globalGetRaw(sym);
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
             .strglobal => {
                 const x: SetGlobal = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const wrote = self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                wrote catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4624,6 +4635,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
         .ivar => on.ivarDefined(rt, id),
         .gvar => blk: {
             try rt.checkGlobalAccess(id);
+            try rt.checkGlobalAccess(rt.resolveGlobalAlias(id));
             break :blk rt.globalDefined(id);
         },
         .cvar => on.cvarDefined(rt, id),

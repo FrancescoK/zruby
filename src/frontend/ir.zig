@@ -888,11 +888,11 @@ pub const Instruction = union(InstructionName) {
             // Env frame slots.
             .getlocal => Effect.readOnly(.Locals),
             .setlocal => Effect.writeOnly(.Locals),
-            // Both raise from a non-main Ractor for a global it may not touch, but
-            // reading a Ractor-local one never raises. Writing one can (`$/ = 1`).
-            .get_global => |x| if (@import("../ractor.zig").isLocalGlobal(x.name)) Effect.readOnly(.Heap) else Effect.readWrite(.Heap, .Raise),
+            // Any global may be aliased at runtime to `$@` (calls `backtrace`/`set_backtrace`),
+            // `$stdout` (calls `respond_to?`), `$0` (calls `to_str`), or `$&` (allocates),
+            // so global reads and writes can run Ruby and observe or mutate any memory.
+            .get_global, .set_global => .{ .read = .Any, .write = effect.AbstractHeap.Any.exclude(.Reenter) },
             .loadself => Effect.readOnly(.Self),
-            .set_global => Effect.writeOnly(effect.AbstractHeap.Heap.unionWith(.Raise)),
 
             // Constant table. `get_constant` can raise NameError, so it writes
             // `Raise` (which is what keeps it critical); `get_cbase` cannot.

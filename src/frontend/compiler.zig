@@ -430,6 +430,7 @@ pub const Compiler = struct {
         if (scope.origins != null) scope.current_origin = try cc.originOf(node);
 
         const opnd = switch (node.*.type) {
+            c.PM_ALIAS_GLOBAL_VARIABLE_NODE => try cc.compileAliasGlobalVariableNode(scope, @ptrCast(@alignCast(node))),
             c.PM_ALIAS_METHOD_NODE => try cc.compileAliasMethodNode(scope, @ptrCast(@alignCast(node))),
             c.PM_AND_NODE => try cc.compileAndNode(scope, @ptrCast(@alignCast(node))),
             c.PM_ARRAY_NODE => try cc.compileArrayNode(scope, @ptrCast(@alignCast(node))),
@@ -2597,7 +2598,7 @@ pub const Compiler = struct {
             c.PM_GLOBAL_VARIABLE_READ_NODE => blk: {
                 const read: *const c.pm_global_variable_read_node_t = @ptrCast(@alignCast(value));
                 const self_op = try scope.readSelf();
-                break :blk try scope.pushDefinedNode(self_op, self_op, canonicalGlobalName(cc.stringFromId(read.*.name)), .gvar);
+                break :blk try scope.pushDefinedNode(self_op, self_op, cc.stringFromId(read.*.name), .gvar);
             },
             c.PM_CALL_NODE => blk: {
                 const call: *const c.pm_call_node_t = @ptrCast(@alignCast(value));
@@ -3951,13 +3952,7 @@ pub const Compiler = struct {
     /// come through here.
     fn compileBackReferenceReadNode(cc: *Compiler, scope: *Scope, node: *const c.pm_back_reference_read_node_t) !*Insn {
         const name = cc.stringFromId(node.*.name);
-        const which: regexp.Backref = if (name.len == 2) switch (name[1]) {
-            '&' => .{ .kind = .group, .n = 0 },
-            '`' => .{ .kind = .pre },
-            '\'' => .{ .kind = .post },
-            '+' => .{ .kind = .last },
-            else => return cc.notImplemented(@ptrCast(node), "this back reference"),
-        } else return cc.notImplemented(@ptrCast(node), "this back reference");
+        const which = runtime.backrefForGlobalName(name) orelse return cc.notImplemented(@ptrCast(node), "this back reference");
         return try scope.pushGetBackref(which);
     }
 
@@ -3970,12 +3965,7 @@ pub const Compiler = struct {
         return try scope.pushGetBackref(.{ .kind = .group, .n = @intCast(n) });
     }
 
-    fn canonicalGlobalName(name: []const u8) []const u8 {
-        return runtime.global_aliases.get(name) orelse name;
-    }
-
-    fn readGlobalVariable(scope: *Scope, name_in: []const u8) !*Insn {
-        const name = canonicalGlobalName(name_in);
+    fn readGlobalVariable(scope: *Scope, name: []const u8) !*Insn {
         // `$!` is the exception in flight, which a handler keeps in `errinfo`.
         if (std.mem.eql(u8, name, "$!")) {
             const index = comptime primitive.indexOf(&primitive.table, "rb_errinfo_visible").?;
@@ -3993,8 +3983,7 @@ pub const Compiler = struct {
         return try scope.pushGetGlobalVariable(name);
     }
 
-    fn writeGlobalVariable(scope: *Scope, name_in: []const u8, value: *Insn) !void {
-        const name = canonicalGlobalName(name_in);
+    fn writeGlobalVariable(scope: *Scope, name: []const u8, value: *Insn) !void {
         if (std.mem.eql(u8, name, "$~")) {
             const index = comptime primitive.indexOf(&primitive.table, "rb_backref_set").?;
             _ = try scope.pushInvokeBuiltin(index, "rb_backref_set", &.{value});
@@ -4008,7 +3997,7 @@ pub const Compiler = struct {
         // Builtins write `$?` and friends directly.
         if (!scope.trusted and runtime.global_setters.has(name)) {
             const index = comptime primitive.indexOf(&primitive.table, "rb_gvar_check").?;
-            const checked = try scope.pushInvokeBuiltin(index, "rb_gvar_check", &.{ try scope.pushLoadSymbol(name_in), value });
+            const checked = try scope.pushInvokeBuiltin(index, "rb_gvar_check", &.{ try scope.pushLoadSymbol(name), value });
             return try scope.pushSetGlobalVariable(name, checked);
         }
         try scope.pushSetGlobalVariable(name, value);
@@ -5270,6 +5259,30 @@ pub const Compiler = struct {
             try phi_params.appendSlice(cc.allocator, &.{ body_val, else_val });
             return try scope.pushPhi(phi_params);
         }
+    }
+
+    fn globalVariableAliasName(self: *Compiler, node: *const c.pm_node_t) ![]const u8 {
+        return switch (node.*.type) {
+            c.PM_GLOBAL_VARIABLE_READ_NODE => blk: {
+                const n: *const c.pm_global_variable_read_node_t = @ptrCast(@alignCast(node));
+                break :blk self.stringFromId(n.*.name);
+            },
+            c.PM_BACK_REFERENCE_READ_NODE => blk: {
+                const n: *const c.pm_back_reference_read_node_t = @ptrCast(@alignCast(node));
+                break :blk self.stringFromId(n.*.name);
+            },
+            else => self.notImplemented(node, "this global variable alias"),
+        };
+    }
+
+    fn compileAliasGlobalVariableNode(self: *Compiler, scope: *Scope, node: *const c.pm_alias_global_variable_node_t) !*Insn {
+        const new_name = try self.globalVariableAliasName(node.*.new_name);
+        const old_name = try self.globalVariableAliasName(node.*.old_name);
+        const index = comptime primitive.indexOf(&primitive.table, "rb_gvar_alias").?;
+        return try scope.pushInvokeBuiltin(index, "rb_gvar_alias", &.{
+            try scope.pushLoadSymbol(new_name),
+            try scope.pushLoadSymbol(old_name),
+        });
     }
 
     fn compileAliasMethodNode(self: *Compiler, scope: *Scope, node: *const c.pm_alias_method_node_t) !*Insn {
