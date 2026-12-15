@@ -550,7 +550,15 @@ class IO
     i = 0
     while i < args.length
       s = args[i]
-      s = s.to_s unless Primitive.rb_builtin_is_string(s)
+      unless Primitive.rb_builtin_is_string(s)
+        res = s.to_s
+        s = if Primitive.rb_builtin_is_string(res)
+          res
+        else
+          cls = ::Kernel.instance_method(:class).bind_call(s)
+          "#<#{cls.name || cls.to_s}:0x#{::Kernel.sprintf('%016x', Primitive.address_of(s))}>"
+        end
+      end
       total += Primitive.rb_builtin_io_write(self, s)
       i += 1
     end
@@ -1262,21 +1270,18 @@ class IO
   # @frozen
   #: (*untyped) -> nil
   def print *args
-    args = [$_] if args.empty?
-    sep = $,
+    args << $_ if args.empty?
     i = 0
     while i < args.length
-      if i > 0 && !sep.nil?
-        Primitive.send(self, :write, if Primitive.rb_builtin_is_string(sep) then sep else sep.to_s end)
+      if i > 0
+        sep = $,
+        Primitive.send(self, :write, sep) unless sep.nil?
       end
-      arg = args[i]
-      Primitive.send(self, :write, if Primitive.rb_builtin_is_string(arg) then arg else arg.to_s end)
+      Primitive.send(self, :write, args[i])
       i += 1
     end
     rs = $\
-    unless rs.nil?
-      Primitive.send(self, :write, if Primitive.rb_builtin_is_string(rs) then rs else rs.to_s end)
-    end
+    Primitive.send(self, :write, rs) unless rs.nil?
     nil
   end
 end
@@ -1330,8 +1335,20 @@ module Kernel
   # @frozen
   #: (*untyped) -> nil
   def print *args
-    args = [$_] if args.empty?
-    $stdout.print(*args)
+    out = $stdout
+    args << $_ if args.empty?
+    i = 0
+    while i < args.length
+      if i > 0
+        sep = $,
+        Primitive.send(out, :write, sep) unless sep.nil?
+      end
+      Primitive.send(out, :write, args[i])
+      i += 1
+    end
+    rs = $\
+    Primitive.send(out, :write, rs) unless rs.nil?
+    nil
   end
 
   # @frozen

@@ -192,7 +192,6 @@ load_error	spec/ruby/library/datetime/zone_spec.rb
 load_error	spec/ruby/library/drb/start_service_spec.rb
 load_error	spec/ruby/library/English/alias_spec.rb
 load_error	spec/ruby/library/English/English_spec.rb
-timeout	spec/ruby/library/erb/run_spec.rb
 load_error	spec/ruby/library/expect/expect_spec.rb
 load_error	spec/ruby/library/fiddle/handle/initialize_spec.rb
 load_error	spec/ruby/library/getoptlong/each_option_spec.rb
@@ -460,7 +459,6 @@ no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
 no_finish ()	spec/ruby/core/thread/raise_spec.rb
 no_finish ()	spec/ruby/core/thread/report_on_exception_spec.rb
-no_finish ()	spec/ruby/library/erb/run_spec.rb
 combined_error	spec/ruby/core/enumerator/product/each_spec.rb
 combined_error	spec/ruby/core/file/chmod_spec.rb
 combined_error	spec/ruby/core/file/chown_spec.rb
