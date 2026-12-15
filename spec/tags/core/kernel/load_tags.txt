@@ -1,4 +1,3 @@
-fails:Kernel#load is a private method
 fails:Kernel#load loads a file that recursively requires itself
 fails:Kernel#load when passed true for 'wrap' sets the enclosing scope to an anonymous module
 fails:Kernel#load when passed true for 'wrap' sets self as a copy of the top-level main
@@ -8,4 +7,3 @@ fails:Kernel#load when passed a module for 'wrap' sets the enclosing scope to th
 fails:Kernel#load when passed a module for 'wrap' makes constants and instance methods in the source file reachable with the supplied module
 fails:Kernel#load when passed a module for 'wrap' makes instance methods in the source file private
 fails:Kernel#load (shell expansion) expands a tilde to the HOME environment variable as the path to load
-fails:Kernel.load is a public method

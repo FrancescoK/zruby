@@ -170,5 +170,5 @@ module Kernel
     path = iseq&.absolute_path
     path.nil? ? nil : File.dirname(path)
   end
-  module_function :autoload, :autoload?, :autoload_relative, :__dir__
+  module_function :require, :require_relative, :load, :autoload, :autoload?, :autoload_relative, :__dir__
 end
