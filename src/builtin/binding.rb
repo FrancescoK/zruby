@@ -6,17 +6,18 @@ class Binding
   end
 
   # @frozen
-  #: (Symbol | String) -> untyped
+  #: (untyped) -> untyped
   def local_variable_get name
-    Primitive.rb_binding_local_get(self, name)
+    Primitive.rb_binding_local_get(self, coerce_var_name(name))
   end
 
   # Writing a local the frame already has goes through to the frame, as in CRuby,
   # but that isn't promised: the compiler may stop keeping the frame's locals in
   # the env the binding sees.
   # @frozen
-  #: (Symbol | String, untyped) -> untyped
+  #: (untyped, untyped) -> untyped
   def local_variable_set name, value
+    name = coerce_var_name(name)
     unless Primitive.rb_binding_local_set(self, name, value)
       Primitive.rb_eval_compile(nil, "#{name} = nil", self, nil, nil).call(self)
       Primitive.rb_binding_local_set(self, name, value)
@@ -25,9 +26,9 @@ class Binding
   end
 
   # @frozen
-  #: (Symbol | String) -> bool
+  #: (untyped) -> bool
   def local_variable_defined? name
-    Primitive.rb_binding_local_defined(self, name)
+    Primitive.rb_binding_local_defined(self, coerce_var_name(name))
   end
 
   # @frozen
@@ -43,35 +44,27 @@ class Binding
   end
 
   # @frozen
-  #: (Symbol | String) -> untyped
+  #: (untyped) -> untyped
   def implicit_parameter_get name
-    unless name.is_a?(Symbol) || Primitive.rb_builtin_is_string(name)
-      if Primitive.rb_respond_to(name, :to_str)
-        name = Primitive.coerce_to(name, :str)
-      else
-        raise TypeError, "#{name.inspect} is not a symbol nor a string"
-      end
-    end
-    Primitive.rb_binding_implicit_parameter_get(self, name)
+    Primitive.rb_binding_implicit_parameter_get(self, coerce_var_name(name))
   end
 
   # @frozen
-  #: (Symbol | String) -> bool
+  #: (untyped) -> bool
   def implicit_parameter_defined? name
-    unless name.is_a?(Symbol) || Primitive.rb_builtin_is_string(name)
-      if Primitive.rb_respond_to(name, :to_str)
-        name = Primitive.coerce_to(name, :str)
-      else
-        raise TypeError, "#{name.inspect} is not a symbol nor a string"
-      end
-    end
-    Primitive.rb_binding_implicit_parameter_defined(self, name)
+    Primitive.rb_binding_implicit_parameter_defined(self, coerce_var_name(name))
   end
 
   # @frozen
   #: () -> untyped
   def receiver
     Primitive.rb_binding_receiver(self)
+  end
+
+  # @frozen
+  #: () -> Array
+  def source_location
+    Primitive.rb_binding_source_location(self)
   end
 
   # @frozen
@@ -92,5 +85,24 @@ class Binding
     Primitive.send d, :initialize_clone, self
     d.freeze if frozen?
     d
+  end
+
+  private
+
+  # @frozen
+  #: (untyped) -> (Symbol | String)
+  def coerce_var_name name
+    return name if Symbol === name || Primitive.rb_builtin_is_string(name)
+    sentinel = Object.new
+    res = Primitive.rb_check_funcall(name, :to_str, sentinel)
+    unless sentinel.equal?(res)
+      return res if Primitive.rb_builtin_is_string(res)
+      unless res.nil?
+        cls = ::Kernel.instance_method(:class).bind_call(name)
+        desc = true.equal?(res) || false.equal?(res) ? res.inspect : ::Kernel.instance_method(:class).bind_call(res)
+        raise TypeError, "can't convert #{cls} to String (#{cls}#to_str gives #{desc})"
+      end
+    end
+    raise TypeError, "#{name.inspect} is not a symbol nor a string"
   end
 end

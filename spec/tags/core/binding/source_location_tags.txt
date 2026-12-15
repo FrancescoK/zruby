@@ -1,2 +1,0 @@
-fails:Binding#source_location returns an [file, line] pair
-fails:Binding#source_location works for eval with a given line

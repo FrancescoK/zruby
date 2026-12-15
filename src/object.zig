@@ -423,7 +423,7 @@ pub const ObjectHeader = extern struct {
     pub const Bits = bitpack struct(u64) {
         layout: Layout,
         /// Bit 0 `hash_from_address`, bit 1 `has_hash_field` (see `identityHash`), bit 2
-        /// `shareable_flag`, bit 3 `fstring_flag`.
+        /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`.
         flags: u8 = 0,
         payload: Payload = .{ .raw = 0 },
         shape: ShapeWord = .{ .id = .root, .layout = .none },
@@ -713,6 +713,7 @@ fn reserveObjectIdField(rt: *Runtime, obj: handle.Local(ObjectHeader)) Error!voi
         _ = try RObject.objObjectId(rt, obj.get());
         return;
     }
+    if (rt.shared.shapes.indexOf(word.id, .object_id) != null) return;
     if (word.layout == .none) {
         if (!obj.ptr().canPrepareFields()) return;
         try obj.ptr().prepareFields(rt);
@@ -733,6 +734,7 @@ pub fn hasObjectIdRoom(rt: *Runtime, v: Value) bool {
         // Only blocks and methods allocate to get field storage.
         .none => h.bits.layout != .block and h.bits.layout != .method,
         .embedded, .spilled => blk: {
+            if (rt.shared.shapes.indexOf(word.id, .object_id) != null) break :blk true;
             const n = rt.shared.shapes.at(word.id).fieldCount();
             break :blk n == 255 or n < h.fieldsBase().len;
         },
@@ -897,8 +899,9 @@ pub const RObject = struct {
         }
         if (word.layout != .embedded and word.layout != .spilled) return null;
         if (word.has_object_id) return obj.ptr().fieldsBase()[rt.shared.shapes.indexOf(word.id, .object_id).?];
-        const next_shape = (try rt.shared.shapes.transition(rt.mem, word.id, .object_id)) orelse return null;
-        const index = rt.shared.shapes.at(next_shape).fieldCount() - 1;
+        const existing = rt.shared.shapes.indexOf(word.id, .object_id);
+        const next_shape = if (existing != null) word.id else (try rt.shared.shapes.transition(rt.mem, word.id, .object_id)) orelse return null;
+        const index = existing orelse (rt.shared.shapes.at(next_shape).fieldCount() - 1);
         const fields = obj.ptr().fieldsBase();
         if (index >= fields.len) return null;
         if (@cmpxchgStrong(Value, &fields[index], Value.qundef, id_val, .acq_rel, .acquire)) |winner| return winner;
@@ -966,15 +969,19 @@ pub const RObject = struct {
         const id_val = scope.holdRef(try nextObjectId(rt));
 
         const cur = obj.ptr().shape();
-        const next_shape = (if (cur.complex) null else try rt.shared.shapes.transition(rt.mem, cur.id, .object_id)) orelse {
-            if (!cur.complex) try obj.ptr().goComplex(rt);
-            try obj.ptr().complexSet(rt, .object_id, id_val.get());
-            var word = obj.ptr().shape();
-            word.has_object_id = true;
-            obj.ptr().setShape(word);
-            return id_val.get();
-        };
-        const index = rt.shared.shapes.at(next_shape).fieldCount() - 1;
+        const existing = if (cur.complex) null else rt.shared.shapes.indexOf(cur.id, .object_id);
+        const next_shape = if (existing != null)
+            cur.id
+        else
+            (if (cur.complex) null else try rt.shared.shapes.transition(rt.mem, cur.id, .object_id)) orelse {
+                if (!cur.complex) try obj.ptr().goComplex(rt);
+                try obj.ptr().complexSet(rt, .object_id, id_val.get());
+                var word = obj.ptr().shape();
+                word.has_object_id = true;
+                obj.ptr().setShape(word);
+                return id_val.get();
+            };
+        const index = existing orelse (rt.shared.shapes.at(next_shape).fieldCount() - 1);
 
         // `freeze` reserved this slot.
         std.debug.assert(!obj.ptr().shape().frozen or index < obj.ptr().fieldsBase().len);
@@ -1343,6 +1350,7 @@ pub fn builtinIsHeapObject(_: *Runtime, v: Value) Error!Value {
 
 pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
     if (!orig_val.isHeapObject() or !dest_val.isHeapObject()) return dest_val;
+    if (dest_val == orig_val) return dest_val;
     // An exception's message and backtrace live beside its ivars.
     if (orig_val.header().bits.layout == .exception and dest_val.header().bits.layout == .exception) {
         const o = orig_val.cast(RException);
@@ -1352,6 +1360,8 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
         rt.heap.writeRef(dest_val, &dest_val.cast(RException).backtrace_locations, o.backtrace_locations);
         rt.heap.writeRef(dest_val, &dest_val.cast(RException).cause, o.cause);
     }
+    var dest_out = dest_val;
+    var orig_out = orig_val;
     const orig_shape = orig_val.header().shape();
     if (orig_shape.complex) {
         const scope = rt.newScope();
@@ -1371,34 +1381,48 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
         word.complex = true;
         word.layout = .side_table;
         h.setShape(word);
-        return dest.get();
+        dest_out = dest.get();
+        orig_out = orig.get();
+    } else {
+        const count = rt.shared.shapes.at(orig_shape.id).fieldCount();
+        if (count == 0) {
+            // Bound types and declarations are on the shape too.
+            const h = dest_val.header();
+            h.setShape(h.shape().withId(orig_shape.id));
+        } else {
+            const scope = rt.newScope();
+            defer scope.release();
+            const dest = scope.hold(ObjectHeader, dest_val);
+            const orig = scope.hold(ObjectHeader, orig_val);
+
+            try dest.ptr().prepareFields(rt);
+            try ensureFields(rt, dest, count - 1);
+
+            for (0..count) |i| {
+                const v = orig.ptr().fieldsBase()[i];
+                rt.heap.writeRef(dest.ptr().fieldsOwner(), &dest.ptr().fieldsBase()[i], v);
+            }
+            if (orig_shape.has_object_id) {
+                const id_slot = rt.shared.shapes.indexOf(orig_shape.id, .object_id).?;
+                dest.ptr().fieldsBase()[id_slot] = Value.qundef;
+            }
+
+            var word = dest.ptr().shape();
+            word.id = orig_shape.id;
+            dest.ptr().setShape(word);
+            dest_out = dest.get();
+            orig_out = orig.get();
+        }
     }
-    const count = rt.shared.shapes.at(orig_shape.id).fieldCount();
-    if (count == 0) {
-        // Bound types and declarations are on the shape too.
-        const h = dest_val.header();
-        h.setShape(h.shape().withId(orig_shape.id));
-        return dest_val;
+
+    if (hasFinalizer(orig_out) and !(dest_out.isClass() and dest_out.cast(class.RClass).attached != Value.absent)) {
+        const scope = rt.newScope();
+        defer scope.release();
+        const d = scope.holdRef(dest_out);
+        try rt.copyFinalizer(d.get(), orig_out);
+        return d.get();
     }
-
-    const scope = rt.newScope();
-    defer scope.release();
-    const dest = scope.hold(ObjectHeader, dest_val);
-    const orig = scope.hold(ObjectHeader, orig_val);
-
-    try dest.ptr().prepareFields(rt);
-    try ensureFields(rt, dest, count - 1);
-
-    for (0..count) |i| {
-        const v = orig.ptr().fieldsBase()[i];
-        rt.heap.writeRef(dest.ptr().fieldsOwner(), &dest.ptr().fieldsBase()[i], v);
-    }
-
-    var word = dest.ptr().shape();
-    word.id = orig.ptr().shape().id;
-    dest.ptr().setShape(word);
-
-    return dest.get();
+    return dest_out;
 }
 
 /// Direct C-level clone (equivalent to CRuby's `rb_obj_clone`), bypassing any
@@ -1483,10 +1507,24 @@ const has_hash_field: u8 = 1 << 1;
 const shareable_flag: u8 = 1 << 2;
 /// Set on strings in the fstring table; cannot have a singleton class.
 const fstring_flag: u8 = 1 << 3;
+/// Set while the object has at least one finalizer registered (CRuby's `FL_FINALIZE`).
+const has_finalizer_flag: u8 = 1 << 4;
 
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
 fn flagsByte(v: Value) *u8 {
     return @ptrCast(@as([*]u8, @ptrCast(&v.header().bits)) + @bitOffsetOf(ObjectHeader.Bits, "flags") / 8);
+}
+
+pub fn hasFinalizer(v: Value) bool {
+    return @atomicLoad(u8, flagsByte(v), .acquire) & has_finalizer_flag != 0;
+}
+
+pub fn setHasFinalizer(v: Value) void {
+    _ = @atomicRmw(u8, flagsByte(v), .Or, has_finalizer_flag, .release);
+}
+
+pub fn clearHasFinalizer(v: Value) void {
+    _ = @atomicRmw(u8, flagsByte(v), .And, ~has_finalizer_flag, .release);
 }
 
 pub fn isMarkedShareable(v: Value) bool {

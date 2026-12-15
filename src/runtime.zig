@@ -3561,8 +3561,10 @@ pub const Runtime = struct {
                 _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(idx)), entry.get());
             } else {
                 self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, obj.get());
+                errdefer self.finalizer_targets.cast(WeakList).len -= 1;
                 try self.finalizer_entries.cast(RArray).push(self, entry.get());
             }
+            object.setHasFinalizer(obj.get());
         }
 
         const ret = scope.hold(RArray, try RArray.init(self, 2, self.cArray));
@@ -3575,16 +3577,81 @@ pub const Runtime = struct {
         if (!obj_in.isHeapObject() or obj_in.isBignum() or obj_in.isFloat() or obj_in.isFrozen()) {
             return self.raiseFrozen(obj_in);
         }
+        if (!object.hasFinalizer(obj_in)) return obj_in;
+        object.clearHasFinalizer(obj_in);
         if (self.finalizer_targets.isHeapObject()) {
+            const scope = self.newScope();
+            defer scope.release();
+            const obj = scope.holdRef(obj_in);
             for (self.finalizer_targets.cast(WeakList).slots(), 0..) |*slot, i| {
-                if (slot.* == obj_in) {
+                if (slot.* == obj.get()) {
                     slot.* = Value.qnil;
                     _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(i)), Value.qnil);
                     break;
                 }
             }
+            return obj.get();
         }
         return obj_in;
+    }
+
+    /// Copies finalizers registered on `orig_in` onto `dest_in` (used by `objInitCopy`),
+    /// giving `dest_in` its own `object_id` and independent callable list.
+    pub fn copyFinalizer(self: *Runtime, dest_in: Value, orig_in: Value) Error!void {
+        if (dest_in == orig_in) return;
+        if (!self.finalizer_targets.isHeapObject()) return;
+        if (!dest_in.isHeapObject() or dest_in.isBignum() or dest_in.isFloat()) return;
+        if (!object.hasFinalizer(orig_in)) return;
+
+        var orig_idx: ?usize = null;
+        for (self.finalizer_targets.cast(WeakList).slots(), 0..) |slot, i| {
+            if (slot == orig_in) {
+                orig_idx = i;
+                break;
+            }
+        }
+        const idx = orig_idx orelse return;
+        const orig_entry = self.finalizer_entries.cast(RArray).slice()[idx];
+        if (!orig_entry.isArray()) return;
+
+        const scope = self.newScope();
+        defer scope.release();
+        const dest = scope.holdRef(dest_in);
+        const orig_callables = scope.holdRef(orig_entry.cast(RArray).slice()[1]);
+
+        const obj_id = scope.holdRef(try RObject.objObjectId(self, dest.get()));
+        const len = orig_callables.get().cast(RArray).len();
+        const callables = scope.hold(RArray, try RArray.init(self, len, self.cArray));
+        for (orig_callables.get().cast(RArray).slice()) |cb| {
+            callables.ptr().pushPresized(self.heap, cb);
+        }
+        const entry = scope.hold(RArray, try RArray.init(self, 2, self.cArray));
+        entry.ptr().pushPresized(self.heap, obj_id.get());
+        entry.ptr().pushPresized(self.heap, callables.get());
+
+        var dest_idx: ?usize = null;
+        var free_idx: ?usize = null;
+        for (self.finalizer_targets.cast(WeakList).slots(), 0..) |slot, i| {
+            if (slot == dest.get()) {
+                dest_idx = i;
+                break;
+            }
+            if (free_idx == null and slot.isNil() and self.finalizer_entries.cast(RArray).slice()[i].isNil()) {
+                free_idx = i;
+            }
+        }
+
+        if (dest_idx) |di| {
+            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(di)), entry.get());
+        } else if (free_idx) |fi| {
+            self.heap.writeRef(self.finalizer_targets, &self.finalizer_targets.cast(WeakList).slots()[fi], dest.get());
+            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(fi)), entry.get());
+        } else {
+            self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, dest.get());
+            errdefer self.finalizer_targets.cast(WeakList).len -= 1;
+            try self.finalizer_entries.cast(RArray).push(self, entry.get());
+        }
+        object.setHasFinalizer(dest.get());
     }
 
     fn invokeFinalizerEntry(self: *Runtime, entry_in: Value) void {

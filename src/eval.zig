@@ -18,7 +18,7 @@ const EvalScope = Compiler.EvalScope;
 /// A `Binding` is a plain object whose fields are ivars without an `@`, so Ruby
 /// can't reach them. `code` and `env` are the innermost scope it sees: the frame
 /// it was made in, or the last `eval` through it that defined locals.
-const Field = enum { self, cref, block, code, env };
+const Field = enum { self, cref, block, code, env, file, line };
 
 fn field(rt: *Runtime, b: Value, f: Field) Error!Value {
     return b.readIvarInternal(rt, try rt.intern(@tagName(f)));
@@ -33,10 +33,18 @@ fn setField(rt: *Runtime, b: Value, f: Field, v: Value) Error!void {
     try hb.get().writeIvarUnchecked(rt, id, hv.get());
 }
 
-fn newBinding(rt: *Runtime, self_v: Value, cref: Value, block: Value, code: Value, env: Value) Error!Value {
+fn newBinding(rt: *Runtime, self_v: Value, cref: Value, block: Value, code: Value, env: Value, file: Value, line: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
-    const vals = [_]handle_t{ scope.holdRef(self_v), scope.holdRef(cref), scope.holdRef(block), scope.holdRef(code), scope.holdRef(env) };
+    const vals = [_]handle_t{
+        scope.holdRef(self_v),
+        scope.holdRef(cref),
+        scope.holdRef(block),
+        scope.holdRef(code),
+        scope.holdRef(env),
+        scope.holdRef(file),
+        scope.holdRef(line),
+    };
     const b = scope.holdRef(try RObject.init(rt, rt.cBinding));
     inline for (comptime std.enums.values(Field), 0..) |f, i| try setField(rt, b.get(), f, vals[i].get());
     return b.get();
@@ -47,10 +55,11 @@ const handle_t = @import("handle.zig").Ref;
 pub fn initialize(rt: *Runtime) !void {
     rt.cBinding = try rt.defineClass("Binding", rt.cObject);
     try rt.undefAllocFunc(rt.cBinding);
-    _ = try rt.defineConst("TOPLEVEL_BINDING", try newBinding(rt, rt.top_self, rt.top_cref, .qnil, .qnil, .qnil));
+    const main_file = Value.fromSymbolId(try rt.intern("<main>"));
+    _ = try rt.defineConst("TOPLEVEL_BINDING", try newBinding(rt, rt.top_self, rt.top_cref, .qnil, .qnil, .qnil, main_file, Value.fromInt(0)));
 }
 
-pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize) Error!Value {
+pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize, line: i64) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const recv = scope.holdRef(self_v);
@@ -60,7 +69,12 @@ pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize) Error!Value {
     const block = scope.holdRef(cf.block);
     try rt.vm.escapeChain(code.get());
     if (block.get().isLayout(.block)) block.set(try rt.vm.reifyBlock(block.get()));
-    return newBinding(rt, recv.get(), method_mod.codeCref(code.get()), block.get(), code.get(), env.get());
+    const iseq = method_mod.codeIseq(code.get()).cast(RISeq);
+    const file = if (iseq.origin_len == 0 or iseq.origin_path == @as(SymbolId, @fromBackingInt(0)))
+        Value.qnil
+    else
+        Value.fromSymbolId(iseq.origin_path);
+    return newBinding(rt, recv.get(), method_mod.codeCref(code.get()), block.get(), code.get(), env.get(), file, Value.fromInt(line));
 }
 
 /// `Primitive.rb_binding_extend(binding)`, which an `eval` through a binding calls
@@ -331,6 +345,23 @@ pub fn primitiveLocalVariables(rt: *Runtime, b_in: Value) Error!Value {
 /// `Primitive.rb_binding_receiver(binding)`
 pub fn primitiveReceiver(rt: *Runtime, b: Value) Error!Value {
     return field(rt, b, .self);
+}
+
+/// `Primitive.rb_binding_source_location(binding)` -> `[file, line]`
+pub fn primitiveSourceLocation(rt: *Runtime, b_in: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const b = scope.holdRef(b_in);
+    const file_val = try field(rt, b.get(), .file);
+    const line_val = try field(rt, b.get(), .line);
+    const path = scope.holdRef(if (file_val.isSymbol())
+        try rt.newFrozenString(rt.id2name(file_val.toSymbolId()))
+    else
+        try rt.newFrozenString("<main>"));
+    const ary = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));
+    ary.ptr().pushPresized(rt.heap, path.get());
+    ary.ptr().pushPresized(rt.heap, if (line_val.isFixnum()) line_val else Value.fromInt(0));
+    return ary.get();
 }
 
 fn implicitParamName(rt: *Runtime, name: Value) Error!SymbolId {

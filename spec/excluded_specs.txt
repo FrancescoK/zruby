@@ -1,6 +1,3 @@
-load_error	spec/ruby/core/binding/implicit_parameter_defined_spec.rb
-load_error	spec/ruby/core/binding/implicit_parameter_get_spec.rb
-load_error	spec/ruby/core/binding/implicit_parameters_spec.rb
 load_error	spec/ruby/core/file/expand_path_spec.rb
 load_error	spec/ruby/core/file/lchown_spec.rb
 NotImplemented	spec/ruby/core/file/printf_spec.rb

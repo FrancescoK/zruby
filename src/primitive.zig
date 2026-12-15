@@ -340,6 +340,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_binding_implicit_parameter_get", @import("eval.zig").primitiveImplicitParameterGet, .top),
     Builtin.of("rb_binding_implicit_parameter_defined", @import("eval.zig").primitiveImplicitParameterDefined, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_binding_receiver", @import("eval.zig").primitiveReceiver, .top),
+    Builtin.of("rb_binding_source_location", @import("eval.zig").primitiveSourceLocation, .initOne(.array)),
     Builtin.of("rb_file_dirname", load.builtinFileDirname, .top),
     Builtin.of("rb_file_basename", load.builtinFileBasename, .top),
     Builtin.of("rb_file_expand_path", load.builtinFileExpandPath, .top),
