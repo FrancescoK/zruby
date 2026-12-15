@@ -1,1 +1,6 @@
 fails:File.open with a block does not propagate IOError with 'closed stream' message produced by close
+fails:File.open opens a file when given a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
+fails:File.open accepts extra flags as a keyword argument and combine with a string mode
+fails:File.open accepts extra flags as a keyword argument and combine with an integer mode
+fails:File.open 'x' flag does nothing if the file doesn't exist
+fails:File.open 'x' flag throws a Errno::EEXIST error if the file exists

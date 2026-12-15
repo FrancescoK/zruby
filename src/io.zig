@@ -2466,6 +2466,48 @@ fn statBlocking(rt: *Runtime, target: StatTarget, st: *Stat) Error!std.c.E {
     }
 }
 
+/// A libc call that returns -1 and sets errno on failure, run on a worker by
+/// `syscallBlocking`. errno is per OS thread, so the worker reads it.
+fn SyscallJob(comptime f: anytype) type {
+    return struct {
+        job: Job = .{ .run = run },
+        args: std.meta.ArgsTuple(@TypeOf(f)),
+        rc: isize = -1,
+        err: std.c.E = .INTR,
+
+        fn run(j: *Job) void {
+            const self: *@This() = @fieldParentPtr("job", j);
+            while (true) {
+                const rc = @call(.auto, f, self.args);
+                self.err = std.c.errno(rc);
+                if (self.err == .SUCCESS) {
+                    self.rc = rc;
+                    return;
+                }
+                if (self.err != .INTR or j.isInterrupted()) return;
+            }
+        }
+    };
+}
+
+const SyscallResult = struct { rc: isize, err: std.c.E };
+
+/// Runs `f(args...)` through the scheduler, so a file system call that blocks (a slow
+/// or network mount, `flock` on a held lock) parks only the calling thread. Pointers
+/// in `args` must stay put until it returns: point them at the caller's stack.
+fn syscallBlocking(rt: *Runtime, comptime f: anytype, args: std.meta.ArgsTuple(@TypeOf(f))) Error!SyscallResult {
+    while (true) {
+        var job: SyscallJob(f) = .{ .args = args };
+        try rt.checkThreadInterrupt(true);
+        rt.scheduler.runBlocking(&job.job);
+        if (job.err == .INTR) {
+            try rt.checkInterruptsBlocking();
+            continue;
+        }
+        return .{ .rc = job.rc, .err = job.err };
+    }
+}
+
 const PreadJob = struct {
     job: Job = .{ .run = run },
     fd: i32,
@@ -2765,7 +2807,9 @@ pub fn builtinGroupMember(rt: *Runtime, gid_arg: Value) Error!Value {
     return Value.qfalse;
 }
 
-pub fn builtinFileRealpath(rt: *Runtime, path_arg: Value, dir_arg: Value) Error!Value {
+/// `Primitive.rb_file_realpath(path, dir, strict)`. Not `strict` (`File.realdirpath`),
+/// the last component need not exist.
+pub fn builtinFileRealpath(rt: *Runtime, path_arg: Value, dir_arg: Value, strict: Value) Error!Value {
     if (!path_arg.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
 
     // Both arguments are copied into the buffer before anything allocates, so the
@@ -2792,29 +2836,61 @@ pub fn builtinFileRealpath(rt: *Runtime, path_arg: Value, dir_arg: Value) Error!
     pathbuf[len] = 0;
 
     var real: [std.fs.max_path_bytes]u8 = undefined;
-    if (std.c.realpath(@ptrCast(&pathbuf), &real)) |resolved| return rt.newString(std.mem.span(resolved));
-    const err = errno.last();
-    // glibc refuses `file/..` with ENOTDIR, and can say ENOENT for a path that exists
-    // (`/dev/fd/5`), so those are walked one component at a time instead.
-    var st: Stat = undefined;
-    if (err != .NOTDIR and !(err == .NOENT and statOf(.{ .path = @ptrCast(&pathbuf) }, &st) == .SUCCESS))
-        return errno.raise(rt, err, "rb_check_realpath_internal", pathbuf[0..len]);
-
-    var real_len: usize = 0;
-    if (pathbuf[0] != '/') {
-        const dir = cwd(&real) orelse return errno.raise(rt, errno.last(), "rb_dir_getwd_ospath", null);
-        real_len = if (dir.len == 1) 0 else dir.len;
-    }
-    var links: u8 = 0;
-    const walk_err = realpathWalk(&real, &real_len, pathbuf[0..len], &links);
-    if (walk_err != .SUCCESS) return errno.raise(rt, walk_err, "rb_check_realpath_internal", real[0..real_len]);
-    return rt.newString(if (real_len == 0) "/" else real[0..real_len]);
+    var job: RealpathJob = .{ .path = pathbuf[0..len :0], .real = &real, .strict = strict.isTruthy() };
+    rt.scheduler.runBlocking(&job.job);
+    if (job.err != .SUCCESS) return switch (job.failed) {
+        .path => errno.raise(rt, job.err, "rb_check_realpath_internal", pathbuf[0..len]),
+        .getwd => errno.raise(rt, job.err, "rb_dir_getwd_ospath", null),
+        .walk => errno.raise(rt, job.err, "rb_check_realpath_internal", real[0..job.len]),
+    };
+    return rt.newString(if (job.len == 0) "/" else real[0..job.len]);
 }
+
+/// Resolving touches the file system once per component, so it all happens on a worker.
+const RealpathJob = struct {
+    job: Job = .{ .run = run },
+    path: [:0]const u8,
+    real: *[std.fs.max_path_bytes]u8,
+    strict: bool,
+    len: usize = 0,
+    err: std.c.E = .SUCCESS,
+    failed: enum { path, getwd, walk } = .path,
+
+    fn run(j: *Job) void {
+        const self: *RealpathJob = @fieldParentPtr("job", j);
+        if (self.strict) {
+            if (std.c.realpath(self.path, self.real)) |resolved| {
+                self.len = std.mem.len(resolved);
+                return;
+            }
+            const err = errno.last();
+            // glibc refuses `file/..` with ENOTDIR, and can say ENOENT for a path that exists
+            // (`/dev/fd/5`), so those are walked one component at a time instead.
+            var st: Stat = undefined;
+            if (err != .NOTDIR and !(err == .NOENT and statOf(.{ .path = self.path }, &st) == .SUCCESS)) {
+                self.err = err;
+                return;
+            }
+        }
+        if (self.path[0] != '/') {
+            const dir = cwd(self.real) orelse {
+                self.err = errno.last();
+                self.failed = .getwd;
+                return;
+            };
+            self.len = if (dir.len == 1) 0 else dir.len;
+        }
+        var links: u8 = 0;
+        self.err = realpathWalk(self.real, &self.len, self.path, &links, self.strict);
+        self.failed = .walk;
+    }
+};
 
 /// Resolves `rest` onto `out[0..len.*]`, an absolute path without a trailing slash
 /// (empty for the root). `..` drops the last component without checking that it is a
-/// directory. std has no physical path walk, only the lexical `std.fs.path.resolve`.
-fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, links: *u8) std.c.E {
+/// directory. Not `strict`, the last component of `rest` may be missing. std has no
+/// physical path walk, only the lexical `std.fs.path.resolve`.
+fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, links: *u8, strict: bool) std.c.E {
     var it = std.mem.tokenizeScalar(u8, rest, '/');
     while (it.next()) |name| {
         if (std.mem.eql(u8, name, ".")) continue;
@@ -2831,6 +2907,7 @@ fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, 
 
         var st: Stat = undefined;
         const e = statOf(.{ .lpath = @ptrCast(out) }, &st);
+        if (e == .NOENT and !strict and it.peek() == null) return .SUCCESS;
         if (e != .SUCCESS) return e;
         if (!std.posix.S.ISLNK(st.mode)) continue;
 
@@ -2839,7 +2916,7 @@ fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, 
         var target_buf: [std.fs.max_path_bytes]u8 = undefined;
         const target = readLink(@ptrCast(out), &target_buf) orelse return errno.last();
         len.* = if (target.len > 0 and target[0] == '/') 0 else parent;
-        const sub = realpathWalk(out, len, target, links);
+        const sub = realpathWalk(out, len, target, links, strict);
         if (sub != .SUCCESS) return sub;
     }
     return .SUCCESS;
@@ -3464,7 +3541,10 @@ pub fn builtinFileOflags(rt: *Runtime) Error!Value {
     const flags = [_]O{
         .{ .ACCMODE = .RDONLY }, .{ .ACCMODE = .WRONLY }, .{ .ACCMODE = .RDWR },
         .{ .APPEND = true },     .{ .CREAT = true },      .{ .EXCL = true },
-        .{ .NONBLOCK = true },   .{ .TRUNC = true },
+        .{ .NONBLOCK = true },   .{ .TRUNC = true },      .{ .NOCTTY = true },
+        // Linux's `O_SYNC` carries the `O_DSYNC` bit too.
+        .{ .SYNC = true, .DSYNC = builtin.os.tag == .linux },
+        .{ .DSYNC = true },      .{ .NOFOLLOW = true },
     };
     const ary = try rt.newArray(flags.len);
     const a = ary.cast(RArray);
@@ -3481,8 +3561,8 @@ pub fn builtinFileAccess(rt: *Runtime, path_arg: Value, mode_arg: Value, effecti
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     if ((try tryCPath(rt, path_arg, &pathbuf)) == null) return Value.qfalse;
     const flags: c_uint = if (effective.isTruthy()) at_eaccess else 0;
-    const rc = std.c.faccessat(std.c.AT.FDCWD, @ptrCast(&pathbuf), @intCast(mode_arg.toInt()), flags);
-    return Value.fromBool(rc == 0);
+    const r = try syscallBlocking(rt, std.c.faccessat, .{ std.c.AT.FDCWD, @ptrCast(&pathbuf), @intCast(mode_arg.toInt()), flags });
+    return Value.fromBool(r.err == .SUCCESS);
 }
 
 /// `std.os.linux.AT` has no `EACCESS`; the kernel's value is 0x200.
@@ -3491,31 +3571,59 @@ const at_eaccess: c_uint = if (@hasDecl(std.c.AT, "EACCESS")) std.c.AT.EACCESS e
 pub fn builtinFileUnlink(rt: *Runtime, path_arg: Value) Error!Value {
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try cPath(rt, path_arg, &pathbuf);
-    const rc = std.c.unlink(@ptrCast(&pathbuf));
-    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "apply2files", path);
+    const r = try syscallBlocking(rt, std.c.unlink, .{@ptrCast(&pathbuf)});
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "apply2files", path);
     return Value.qnil;
 }
 
-/// `Primitive.rb_file_chown(path, owner, group)`; -1 leaves that id alone.
+/// The fd of an open IO argument, for the primitives that take a path or an IO.
+fn openFd(rt: *Runtime, io: Value) Error!i32 {
+    const fd = io.cast(RIO).fd;
+    if (fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+    return fd;
+}
+
+/// `Primitive.rb_file_chown(path_or_io, owner, group)`; -1 leaves that id alone.
 pub fn builtinFileChown(rt: *Runtime, path_arg: Value, owner: Value, group: Value) Error!Value {
-    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try cPath(rt, path_arg, &pathbuf);
     const uid: std.c.uid_t = @bitCast(std.math.cast(i32, owner.toInt()) orelse
         return rt.raiseWith(rt.eRangeError, "integer out of range"));
     const gid: std.c.gid_t = @bitCast(std.math.cast(i32, group.toInt()) orelse
         return rt.raiseWith(rt.eRangeError, "integer out of range"));
-    const rc = std.c.fchownat(std.c.AT.FDCWD, @ptrCast(&pathbuf), uid, gid, 0);
-    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "apply2files", path);
+    if (path_arg.isIO()) {
+        const r = try syscallBlocking(rt, std.c.fchown, .{ try openFd(rt, path_arg), uid, gid });
+        if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_chown", null);
+        return Value.qnil;
+    }
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try cPath(rt, path_arg, &pathbuf);
+    const r = try syscallBlocking(rt, std.c.fchownat, .{ std.c.AT.FDCWD, @ptrCast(&pathbuf), uid, gid, 0 });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "apply2files", path);
     return Value.qnil;
 }
 
-pub fn builtinFileChmod(rt: *Runtime, path_arg: Value, mode_arg: Value) Error!Value {
-    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = try cPath(rt, path_arg, &pathbuf);
+/// Not in Zig's std.
+extern "c" fn lchmod(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
+/// `Primitive.rb_file_chmod(path_or_io, mode, follow)`. `follow` false changes a
+/// symlink's own mode, which only some platforms can.
+pub fn builtinFileChmod(rt: *Runtime, path_arg: Value, mode_arg: Value, follow: Value) Error!Value {
+    if (!mode_arg.isFixnum()) return rt.raiseWith(rt.eRangeError, "integer out of range");
     const mode = std.math.cast(std.c.mode_t, mode_arg.toInt()) orelse
         return rt.raiseWith(rt.eRangeError, "integer out of range");
-    const rc = std.c.chmod(@ptrCast(&pathbuf), mode);
-    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "apply2files", path);
+    if (path_arg.isIO()) {
+        const r = try syscallBlocking(rt, std.c.fchmod, .{ try openFd(rt, path_arg), mode });
+        if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_chmod", null);
+        return Value.qnil;
+    }
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try cPath(rt, path_arg, &pathbuf);
+    const r = if (follow.isTruthy())
+        try syscallBlocking(rt, std.c.chmod, .{ @ptrCast(&pathbuf), mode })
+    else if (builtin.os.tag == .linux)
+        return rt.raiseWith(rt.eNotImplementedError, "lchmod() function is unimplemented on this machine")
+    else
+        try syscallBlocking(rt, lchmod, .{ @ptrCast(&pathbuf), mode });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "apply2files", path);
     return Value.qnil;
 }
 
@@ -3527,13 +3635,63 @@ pub fn builtinFileLink(rt: *Runtime, old_arg: Value, new_arg: Value, symbolic: V
     var newbuf: [std.fs.max_path_bytes]u8 = undefined;
     _ = try cPath(rt, new_arg, &newbuf);
     if (symbolic.isTruthy()) {
-        const rc = std.c.symlink(@ptrCast(&oldbuf), @ptrCast(&newbuf));
-        if (rc != 0) return errno.raise(rt, std.c.errno(rc), "symlink_s", old_path);
+        const r = try syscallBlocking(rt, std.c.symlink, .{ @ptrCast(&oldbuf), @ptrCast(&newbuf) });
+        if (r.err != .SUCCESS) return errno.raise(rt, r.err, "symlink_s", old_path);
     } else {
-        const rc = std.c.link(@ptrCast(&oldbuf), @ptrCast(&newbuf));
-        if (rc != 0) return errno.raise(rt, std.c.errno(rc), "rb_file_s_link", old_path);
+        const r = try syscallBlocking(rt, std.c.link, .{ @ptrCast(&oldbuf), @ptrCast(&newbuf) });
+        if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_s_link", old_path);
     }
     return Value.fromInt(0);
+}
+
+pub fn builtinFileRename(rt: *Runtime, old_arg: Value, new_arg: Value) Error!Value {
+    var oldbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const old_path = try cPath(rt, old_arg, &oldbuf);
+    var newbuf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try cPath(rt, new_arg, &newbuf);
+    const r = try syscallBlocking(rt, std.c.rename, .{ @ptrCast(&oldbuf), @ptrCast(&newbuf) });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_s_rename", old_path);
+    return Value.fromInt(0);
+}
+
+/// Not in Zig's std.
+extern "c" fn truncate(path: [*:0]const u8, length: std.c.off_t) c_int;
+
+/// `Primitive.rb_file_truncate(path_or_io, length)`. An IO must be open for writing.
+pub fn builtinFileTruncate(rt: *Runtime, path_arg: Value, len_arg: Value) Error!Value {
+    const len = try offArg(rt, len_arg);
+    if (path_arg.isIO()) {
+        const fd = try openFd(rt, path_arg);
+        if (!path_arg.cast(RIO).writable) return rt.raiseWith(rt.eIOError, "not opened for writing");
+        const r = try syscallBlocking(rt, std.c.ftruncate, .{ fd, len });
+        if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_truncate", null);
+        return Value.fromInt(0);
+    }
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try cPath(rt, path_arg, &pathbuf);
+    const r = try syscallBlocking(rt, truncate, .{ @ptrCast(&pathbuf), len });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_s_truncate", path);
+    return Value.fromInt(0);
+}
+
+fn offArg(rt: *Runtime, v: Value) Error!std.c.off_t {
+    if (!v.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(v)});
+    return std.math.cast(std.c.off_t, v.toInt()) orelse rt.raiseWith(rt.eRangeError, "integer out of range");
+}
+
+/// `Primitive.rb_io_flock(io, operation)`, `File#flock`. A lock held elsewhere parks
+/// only this thread; `LOCK_NB` answers false instead.
+pub fn builtinIoFlock(rt: *Runtime, recv: Value, op_arg: Value) Error!Value {
+    _ = try castIO(rt, recv);
+    if (!op_arg.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(op_arg)});
+    const op = std.math.cast(c_int, op_arg.toInt()) orelse return rt.raiseWith(rt.eRangeError, "integer out of range");
+    const r = try syscallBlocking(rt, std.c.flock, .{ try openFd(rt, recv), op });
+    switch (r.err) {
+        .SUCCESS => return Value.fromInt(0),
+        .AGAIN => if (op & std.c.LOCK.NB != 0) return Value.qfalse,
+        else => {},
+    }
+    return errno.raise(rt, r.err, "flock", null);
 }
 
 /// The link's target, or null with errno set.
@@ -3547,8 +3705,9 @@ pub fn builtinFileReadlink(rt: *Runtime, path_arg: Value) Error!Value {
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try cPath(rt, path_arg, &pathbuf);
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const target = readLink(@ptrCast(&pathbuf), &buf) orelse return errno.raise(rt, errno.last(), "rb_readlink", path);
-    return rt.newString(target);
+    const r = try syscallBlocking(rt, std.c.readlink, .{ @ptrCast(&pathbuf), &buf, buf.len });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_readlink", path);
+    return rt.newString(buf[0..@intCast(r.rc)]);
 }
 
 /// Not in Zig's std.
@@ -3559,19 +3718,20 @@ pub fn builtinFileMkfifo(rt: *Runtime, path_arg: Value, mode_arg: Value) Error!V
     const path = try cPath(rt, path_arg, &pathbuf);
     const mode = std.math.cast(std.c.mode_t, mode_arg.toInt()) orelse
         return rt.raiseWith(rt.eRangeError, "integer out of range");
-    const rc = mkfifo(@ptrCast(&pathbuf), mode);
-    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "rb_file_s_mkfifo", path);
+    const r = try syscallBlocking(rt, mkfifo, .{ @ptrCast(&pathbuf), mode });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "rb_file_s_mkfifo", path);
     return Value.fromInt(0);
 }
 
-/// `Primitive.rb_file_utime(path, atime_ns, mtime_ns)`, each time nanoseconds since
-/// the epoch, or nil for now.
-pub fn builtinFileUtime(rt: *Runtime, path_arg: Value, atime: Value, mtime: Value) Error!Value {
+/// `Primitive.rb_file_utime(path, atime_ns, mtime_ns, follow)`, each time nanoseconds
+/// since the epoch, or nil for now. `follow` false sets a symlink's own times.
+pub fn builtinFileUtime(rt: *Runtime, path_arg: Value, atime: Value, mtime: Value, follow: Value) Error!Value {
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try cPath(rt, path_arg, &pathbuf);
     const times = [2]std.c.timespec{ try utimeSpec(rt, atime), try utimeSpec(rt, mtime) };
-    const rc = std.c.utimensat(std.c.AT.FDCWD, @ptrCast(&pathbuf), &times, 0);
-    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "apply2files", path);
+    const flags: u32 = if (follow.isTruthy()) 0 else std.c.AT.SYMLINK_NOFOLLOW;
+    const r = try syscallBlocking(rt, std.c.utimensat, .{ std.c.AT.FDCWD, @ptrCast(&pathbuf), &times, flags });
+    if (r.err != .SUCCESS) return errno.raise(rt, r.err, "apply2files", path);
     return Value.qnil;
 }
 
@@ -4494,7 +4654,7 @@ test "realpathWalk steps out of a file with .. and follows symlinks" {
         const root_len = std.mem.span(std.c.realpath(root_z, &out).?).len;
         var len = root_len;
         var links: u8 = 0;
-        try testing.expectEqual(c.err, realpathWalk(&out, &len, c.rest, &links));
+        try testing.expectEqual(c.err, realpathWalk(&out, &len, c.rest, &links, true));
         if (c.want) |w| try testing.expectEqualStrings(w, out[root_len..len]);
     }
 }
