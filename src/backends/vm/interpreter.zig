@@ -2937,7 +2937,7 @@ pub const VM = struct {
                     else
                         null;
                     break :sup found orelse mm: {
-                        if (id != self.rt.id_method_missing) {
+                        if (id != .method_missing) {
                             if (self.rt.findMethodMissing(regs[0])) |m| {
                                 missing = id;
                                 break :mm m;
@@ -3375,8 +3375,8 @@ pub const VM = struct {
                         self.ec.sp = sp;
                         self.ec.fp = fp;
                         const iseq = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
-                        const self_call = info.name == self.rt.id_binding and info.flags.self_call and iseq.locals_escape;
-                        const kernel_call = info.name == self.rt.id_binding and regs[lir.arg(0)] == self.rt.mKernel and iseq.locals_escape;
+                        const self_call = info.name == .binding and info.flags.self_call and iseq.locals_escape;
+                        const kernel_call = info.name == .binding and regs[lir.arg(0)] == self.rt.mKernel and iseq.locals_escape;
                         const self_v = if (kernel_call) self.ec.stack[fp + frame_self] else regs[lir.arg(0)];
                         const made = if (self_call or kernel_call) eval_mod.frameBinding(self.rt, self_v, fp) else self.rt.raiseLocalsEscape("binding");
                         const result = made catch |err| {
@@ -9044,7 +9044,7 @@ test "leaf methods return constants, self, or params without entering a frame an
     ));
 
     const rt = vm.runtime();
-    const init_m = rt.findInstanceMethod(rt.cBasicObject, rt.id_initialize).?;
+    const init_m = rt.findInstanceMethod(rt.cBasicObject, .initialize).?;
     try testing.expectEqual(RMethodDef.LeafKind.constant, init_m.cast(RMethod).body().leaf.kind);
     const leaf_c = rt.lookupConstant("Leaf").?;
     try testing.expectEqual(RMethodDef.LeafKind.constant, rt.findInstanceMethod(leaf_c, try rt.intern("f0")).?.cast(RMethod).body().leaf.kind);

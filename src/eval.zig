@@ -135,11 +135,11 @@ const Under = enum {
     module,
 
     /// Whether a call site of `site` reaches the eval this is.
-    fn calledAs(under: Under, site: []const u8) bool {
+    fn calledAs(under: Under, site: SymbolId) bool {
         return switch (under) {
-            .none => std.mem.eql(u8, site, "eval"),
-            .instance => std.mem.eql(u8, site, "instance_eval"),
-            .module => std.mem.eql(u8, site, "module_eval") or std.mem.eql(u8, site, "class_eval"),
+            .none => site == .eval,
+            .instance => site == .instance_eval,
+            .module => site == .module_eval or site == .class_eval,
         };
     }
 
@@ -185,7 +185,7 @@ fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Valu
     // the eval. Anything else (an alias, `send`, a Method) can't have them.
     if (binding.isNil()) if (caller) |cf| {
         const direct = method_mod.codeIseq(cf.code).cast(RISeq).locals_escape and
-            if (cf.site) |s| under.calledAs(rt.id2name(s.name)) else false;
+            if (cf.site) |s| under.calledAs(s.name) else false;
         if (!direct) return rt.raiseLocalsEscape(under.name());
     };
     const outer_code = scope.holdRef(if (!binding.isNil())
@@ -341,7 +341,7 @@ fn implicitParamName(rt: *Runtime, name: Value) Error!SymbolId {
     else
         return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
     const text = rt.id2name(id);
-    if (!Compiler.isNumberedParam(text) and !std.mem.eql(u8, text, "it"))
+    if (id != .it and !Compiler.isNumberedParam(text))
         return rt.raisef(rt.eNameError, "'{s}' is not an implicit parameter", .{text});
     return id;
 }
@@ -351,9 +351,9 @@ fn findImplicitLocal(rt: *Runtime, b: Value, name: SymbolId) Error!?Slot {
     const env = try field(rt, b, .env);
     if (code.isNil()) return null;
     const iseq = method_mod.codeIseq(code).cast(RISeq);
-    const it = std.mem.eql(u8, rt.id2name(name), "it");
+    const wanted: SymbolId = if (name == .it) .@"%it" else name;
     for (iseq.localIds(), 0..) |id, i| {
-        if (if (it) std.mem.eql(u8, rt.id2name(id), Compiler.implicit_it) else id == name) return .{ .env = env, .offset = i };
+        if (id == wanted) return .{ .env = env, .offset = i };
     }
     return null;
 }
@@ -369,10 +369,9 @@ pub fn primitiveImplicitParameters(rt: *Runtime, b_in: Value) Error!Value {
     var i: usize = 0;
     while (i < local_len) : (i += 1) {
         const id = method_mod.codeIseq(code.get()).cast(RISeq).localIds()[i];
-        const text = rt.id2name(id);
-        const shown = if (std.mem.eql(u8, text, Compiler.implicit_it))
-            try rt.intern("it")
-        else if (Compiler.isNumberedParam(text)) id else continue;
+        const shown: SymbolId = if (id == .@"%it")
+            .it
+        else if (Compiler.isNumberedParam(rt.id2name(id))) id else continue;
         _ = try RArray.arrayPush(rt, ary.get(), Value.fromSymbolId(shown));
     }
     return ary.get();

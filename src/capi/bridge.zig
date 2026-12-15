@@ -243,10 +243,9 @@ pub fn initGlobals(rt: *Runtime) !void {
     defer scope.release();
     const def_rs = scope.holdRef(try rt.newFrozenString("\n"));
     rb_default_rs = try makeGlobal(rt, def_rs.get());
-    const id_rs = try rt.intern("$/");
-    const cur_rs = rt.globalGet(id_rs);
+    const cur_rs = rt.globalGet(.@"$/");
     if (cur_rs.isNil()) {
-        try rt.globalSet(id_rs, def_rs.get());
+        try rt.globalSet(.@"$/", def_rs.get());
         rb_rs = rb_default_rs;
     } else {
         rb_rs = try makeGlobal(rt, cur_rs);
@@ -256,26 +255,17 @@ pub fn initGlobals(rt: *Runtime) !void {
 }
 
 pub fn onGlobalSet(rt: *Runtime, id: SymbolId, val: Value) void {
-    const name = rt.shared.symbols.nameOf(id);
-    if (std.mem.eql(u8, name, "$/")) {
-        if (!val.isHeapObject()) {
-            rb_rs = val.raw();
-        } else if (rt.shared.c_handles.acquireGlobalIndex(rt, val)) |idx| {
-            rb_rs = HandlePool.encodeHandle(idx);
-        } else |_| {}
-    } else if (std.mem.eql(u8, name, "$\\")) {
-        if (!val.isHeapObject()) {
-            rb_output_rs = val.raw();
-        } else if (rt.shared.c_handles.acquireGlobalIndex(rt, val)) |idx| {
-            rb_output_rs = HandlePool.encodeHandle(idx);
-        } else |_| {}
-    } else if (std.mem.eql(u8, name, "$,")) {
-        if (!val.isHeapObject()) {
-            rb_output_fs = val.raw();
-        } else if (rt.shared.c_handles.acquireGlobalIndex(rt, val)) |idx| {
-            rb_output_fs = HandlePool.encodeHandle(idx);
-        } else |_| {}
-    }
+    const slot: *usize = switch (id) {
+        .@"$/" => &rb_rs,
+        .@"$\\" => &rb_output_rs,
+        .@"$," => &rb_output_fs,
+        else => return,
+    };
+    if (!val.isHeapObject()) {
+        slot.* = val.raw();
+    } else if (rt.shared.c_handles.acquireGlobalIndex(rt, val)) |idx| {
+        slot.* = HandlePool.encodeHandle(idx);
+    } else |_| {}
 }
 
 pub fn callCExt(vm: *VM, def: *RMethodDef, recv: Value, args: []const Value) Error!Value {
@@ -1202,7 +1192,7 @@ pub export fn rb_class_new_instance(argc: c_int, argv: ?[*]const usize, c_klass:
         for (0..uargc) |i| args_buf[i] = toVal(rt, a[i]);
     }
     const blk = rt.vm.cextBlock();
-    _ = unwrap(rt, rt.dispatchWithBlock(rt.id_initialize, obj.get(), args_buf[0..uargc], blk));
+    _ = unwrap(rt, rt.dispatchWithBlock(.initialize, obj.get(), args_buf[0..uargc], blk));
     return toC(rt, obj.get());
 }
 
@@ -1898,8 +1888,7 @@ pub export fn rb_gv_set(name: [*:0]const u8, c_val: usize) callconv(.c) usize {
 
 pub export fn rb_lastline_get() callconv(.c) usize {
     const rt = getActiveRuntime();
-    const id = rt.intern("$_") catch |err| raiseErr(rt, err);
-    return toC(rt, rt.globalGet(id));
+    return toC(rt, rt.globalGet(.@"$_"));
 }
 
 pub export fn rb_lastline_set(c_val: usize) callconv(.c) void {
@@ -1908,8 +1897,7 @@ pub export fn rb_lastline_set(c_val: usize) callconv(.c) void {
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(val);
-    const id = rt.intern("$_") catch |err| raiseErr(rt, err);
-    unwrapVoid(rt, rt.globalSet(id, held.get()));
+    unwrapVoid(rt, rt.globalSet(.@"$_", held.get()));
 }
 
 pub export fn rb_backref_get() callconv(.c) usize {
@@ -3179,25 +3167,25 @@ pub export fn rb_io_print(argc: c_int, argv: ?[*]const usize, c_out: usize) call
     const scope = rt.newScope();
     defer scope.release();
     const held_out = scope.holdRef(out);
-    const fs = rt.globalGet(rt.intern("$,") catch |err| raiseErr(rt, err));
-    const rs = rt.globalGet(rt.intern("$\\") catch |err| raiseErr(rt, err));
+    const fs = rt.globalGet(.@"$,");
+    const rs = rt.globalGet(.@"$\\");
     const held_fs = scope.holdRef(fs);
     const held_rs = scope.holdRef(rs);
 
     if (argc <= 0) {
-        const last = rt.globalGet(rt.intern("$_") catch |err| raiseErr(rt, err));
-        _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{last}));
+        const last = rt.globalGet(.@"$_");
+        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{last}));
     } else {
         const uargc: usize = @intCast(argc);
         for (0..uargc) |i| {
             if (i > 0 and !held_fs.get().isNil()) {
-                _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{held_fs.get()}));
+                _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_fs.get()}));
             }
-            _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{toVal(rt, argv.?[i])}));
+            _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{toVal(rt, argv.?[i])}));
         }
     }
     if (!held_rs.get().isNil()) {
-        _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{held_rs.get()}));
+        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_rs.get()}));
     }
     return Value.qnil.raw();
 }
@@ -3214,7 +3202,7 @@ pub export fn rb_io_printf(argc: c_int, argv: ?[*]const usize, c_out: usize) cal
     var args_buf: [16]Value = undefined;
     for (0..uargc) |i| args_buf[i] = toVal(rt, argv.?[i]);
     const formatted = unwrap(rt, rt.callRuby(rt.mKernel, "sprintf", args_buf[0..uargc]));
-    _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{formatted}));
+    _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{formatted}));
     return Value.qnil.raw();
 }
 
@@ -3222,7 +3210,7 @@ fn ioPutsAry(rt: *Runtime, out: Value, ary: Value, seen: *std.ArrayList(Value)) 
     for (seen.items) |s| {
         if (s.raw() == ary.raw()) {
             const rec = try rt.newString("[...]\n");
-            _ = try rt.callRuby(out, "write", &.{rec});
+            _ = try rt.dispatch(.write, out, &.{rec});
             return;
         }
     }
@@ -3265,11 +3253,11 @@ fn ioPutsOne(rt: *Runtime, out: Value, item: Value, seen: *std.ArrayList(Value))
         const s = try rt.callRuby(held_item.get(), "to_s", &.{});
         break :blk if (s.isString()) s else try rt.newString("#<Object>");
     });
-    _ = try rt.callRuby(held_out.get(), "write", &.{line.get()});
+    _ = try rt.dispatch(.write, held_out.get(), &.{line.get()});
     const bytes = line.get().cast(RString).slice();
     if (bytes.len == 0 or bytes[bytes.len - 1] != '\n') {
         const nl = try rt.newString("\n");
-        _ = try rt.callRuby(held_out.get(), "write", &.{nl});
+        _ = try rt.dispatch(.write, held_out.get(), &.{nl});
     }
 }
 
@@ -3282,7 +3270,7 @@ pub export fn rb_io_puts(argc: c_int, argv: ?[*]const usize, c_out: usize) callc
 
     if (argc <= 0) {
         const nl = unwrap(rt, rt.newString("\n"));
-        _ = unwrap(rt, rt.callRuby(held_out.get(), "write", &.{nl}));
+        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{nl}));
         return Value.qnil.raw();
     }
     var seen: std.ArrayList(Value) = .empty;
@@ -3432,7 +3420,7 @@ pub export fn rb_obj_call_init(c_obj: usize, argc: c_int, argv: ?[*]const usize)
     if (argv) |av| {
         for (0..n) |i| args[i] = toVal(rt, av[i]);
     }
-    _ = unwrap(rt, rt.callRuby(obj.get(), "initialize", args));
+    _ = unwrap(rt, rt.dispatch(.initialize, obj.get(), args));
 }
 
 pub export fn rb_singleton_class(c_obj: usize) callconv(.c) usize {

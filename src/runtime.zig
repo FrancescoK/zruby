@@ -154,30 +154,49 @@ const builtin_global_aliases = [_]struct { []const u8, []const u8 }{
 /// stored.
 pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, program_name, inplace, verbose };
 
-pub const global_setters = std.StaticStringMap(GlobalSetter).initComptime(.{
-    .{ "$$", .read_only },              .{ "$?", .read_only },
-    .{ "$!", .read_only },              .{ "$LOAD_PATH", .read_only },
-    .{ "$LOADED_FEATURES", .read_only }, .{ "$-a", .read_only },
-    .{ "$-l", .read_only },             .{ "$-p", .read_only },
-    .{ "$-W", .read_only },             .{ "$FILENAME", .read_only },
-    .{ "$*", .read_only },              .{ "$<", .read_only },
-    .{ "$/", .string },                 .{ "$,", .string },
-    .{ "$\\", .string },                .{ "$;", .string_or_regexp },
-    .{ "$stdout", .writer },            .{ "$stderr", .writer },
-    .{ "$0", .program_name },           .{ "$-i", .inplace },
-    .{ "$VERBOSE", .verbose },
-});
-
-/// Map `$&`, `` $` ``, `$'`, `$+` to the backref slice they read, or null.
-pub fn backrefForGlobalName(name: []const u8) ?regexp.Backref {
-    if (name.len != 2 or name[0] != '$') return null;
-    return switch (name[1]) {
-        '&' => .{ .kind = .group, .n = 0 },
-        '`' => .{ .kind = .pre },
-        '\'' => .{ .kind = .post },
-        '+' => .{ .kind = .last },
+pub fn globalSetter(id: SymbolId) ?GlobalSetter {
+    return switch (id) {
+        .@"$$", .@"$?", .@"$!", .@"$LOAD_PATH", .@"$LOADED_FEATURES",
+        .@"$-a", .@"$-l", .@"$-p", .@"$-W", .@"$FILENAME", .@"$*", .@"$<",
+        => .read_only,
+        .@"$/", .@"$,", .@"$\\" => .string,
+        .@"$;" => .string_or_regexp,
+        .@"$stdout", .@"$stderr" => .writer,
+        .@"$0" => .program_name,
+        .@"$-i" => .inplace,
+        .@"$VERBOSE" => .verbose,
         else => null,
     };
+}
+
+pub fn globalSetterNamed(name: []const u8) ?GlobalSetter {
+    const id = symbol.builtin_preset.ids.get(name) orelse return null;
+    return globalSetter(id);
+}
+
+/// True for globals whose value lives in VM/frame/thread state rather than
+/// `shared.global_variables` (CRuby's `rb_define_virtual_variable`).
+pub fn isVirtualGlobal(id: SymbolId) bool {
+    return switch (id) {
+        .@"$!", .@"$@", .@"$~", .@"$&", .@"$`", .@"$'", .@"$+", .@"$?" => true,
+        else => false,
+    };
+}
+
+/// Map `$&`, `` $` ``, `$'`, `$+` to the backref slice they read, or null.
+pub fn globalBackref(id: SymbolId) ?regexp.Backref {
+    return switch (id) {
+        .@"$&" => .{ .kind = .group, .n = 0 },
+        .@"$`" => .{ .kind = .pre },
+        .@"$'" => .{ .kind = .post },
+        .@"$+" => .{ .kind = .last },
+        else => null,
+    };
+}
+
+pub fn globalBackrefNamed(name: []const u8) ?regexp.Backref {
+    const id = symbol.builtin_preset.ids.get(name) orelse return null;
+    return globalBackref(id);
 }
 
 /// The strings `rt.string_lut` holds: `0.to_s` through `(len - 1).to_s`, interned. A
@@ -377,20 +396,9 @@ pub const Runtime = struct {
     /// A `Value` field, so the walk in `forEachRoot` roots it.
     top_self: Value = Value.absent,
 
-    id_initialize: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_binding: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_method_missing: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_hash: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_eql: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_eq: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_object_id: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_last_status: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-    id_freeze: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
-
     /// Active profiler targeting this Ractor's OS thread, if any. Only this Ractor
     /// reads or mutates it (until `Shared.deinit` after `joinRactors`).
     profiler: ?*Profiler = null,
-
     vm: *VM,
 
     /// The main Ractor's runtime, with its VM and main thread. Nothing is defined yet;
@@ -666,16 +674,6 @@ pub const Runtime = struct {
         // The outermost lexical scope, now that there is an `Object` for it to name.
         self.top_cref = try RCRef.init(self, self.cObject, Value.qnil, .private);
 
-        self.id_initialize = try self.intern("initialize");
-        self.id_binding = try self.intern("binding");
-        self.id_method_missing = try self.intern("method_missing");
-        self.id_hash = try self.intern("hash");
-        self.id_eql = try self.intern("eql?");
-        self.id_eq = try self.intern("==");
-        self.id_object_id = try self.intern("object_id");
-        self.id_last_status = try self.intern("$?");
-        self.id_freeze = try self.intern("freeze");
-
         // Before `RObject.initialize`, which defines methods on it. `Object` includes
         // it, so everything inherits from `Object` finds them.
         self.mKernel = try self.defineModule("Kernel");
@@ -734,14 +732,14 @@ pub const Runtime = struct {
         try self.defineAllocFunc(self.cIO, IO.RIO.ioAlloc);
         try self.initFileConstants();
 
-        inline for (.{ .{ "STDIN", "$stdin", 0 }, .{ "STDOUT", "$stdout", 1 }, .{ "STDERR", "$stderr", 2 } }) |std_io| {
+        inline for (.{ .{ "STDIN", SymbolId.@"$stdin", 0 }, .{ "STDOUT", SymbolId.@"$stdout", 1 }, .{ "STDERR", SymbolId.@"$stderr", 2 } }) |std_io| {
             const io_obj = try self.defineConst(std_io[0], try IO.RIO.init(self, self.cIO, std_io[2], false));
             const rio = io_obj.cast(IO.RIO);
             rio.readable = std_io[2] == 0;
             rio.writable = std_io[2] != 0;
-            try self.globalSet(try self.intern(std_io[1]), io_obj);
+            try self.globalSet(std_io[1], io_obj);
         }
-        try self.globalSet(try self.intern("$VERBOSE"), Value.qfalse);
+        try self.globalSet(.@"$VERBOSE", Value.qfalse);
         try thread.RProcess.setPidGlobal(self);
         try self.undefAllocFunc(self.cNilClass);
         try self.undefAllocFunc(self.cTrueClass);
@@ -757,7 +755,7 @@ pub const Runtime = struct {
             const scope = self.newScope();
             defer scope.release();
             const argv = scope.holdRef(try self.defineConst("ARGV", try RArray.init(self, 0, self.cArray)));
-            try self.globalSet(try self.intern("$*"), argv.get());
+            try self.globalSet(.@"$*", argv.get());
             try self.globalSet(try self.intern("$."), Value.fromInt(0));
             inline for (builtin_global_aliases) |pair| {
                 try self.setGlobalAlias(try self.intern(pair[0]), try self.intern(pair[1]));
@@ -1386,13 +1384,13 @@ pub const Runtime = struct {
         return self.vm.backref();
     }
 
-    fn isRactorLocalGlobal(self: *const Runtime, id: SymbolId) bool {
-        return @import("ractor.zig").isLocalGlobal(self.shared.symbols.nameOf(id));
+    fn isRactorLocalGlobal(id: SymbolId) bool {
+        return @import("ractor.zig").isLocalGlobal(id);
     }
 
     /// For Ruby code and C extensions. Zig callers read globals without it.
     pub fn checkGlobalAccess(self: *Runtime, id: SymbolId) Error!void {
-        if (self.ractor_id == 0 or self.isRactorLocalGlobal(id)) return;
+        if (self.ractor_id == 0 or isRactorLocalGlobal(id)) return;
         return self.raiseGlobalAccess(id);
     }
 
@@ -1449,12 +1447,13 @@ pub const Runtime = struct {
     /// May allocate (backref substrings) or dispatch Ruby (`$@` -> `backtrace`).
     pub fn rubyGlobalGetAliased(self: *Runtime, target: SymbolId) Error!Value {
         try self.checkGlobalAccess(target);
-        const name = self.shared.symbols.nameOf(target);
-        if (std.mem.eql(u8, name, "$!")) return self.errinfoVisible();
-        if (std.mem.eql(u8, name, "$@")) return self.primitiveErratGet(self.errinfoVisible());
-        if (std.mem.eql(u8, name, "$~")) return self.backref();
-        if (backrefForGlobalName(name)) |which| return regexp.readBackref(self, which);
-        return self.globalGetRaw(target);
+        if (globalBackref(target)) |which| return regexp.readBackref(self, which);
+        return switch (target) {
+            .@"$!" => self.errinfoVisible(),
+            .@"$@" => self.primitiveErratGet(self.errinfoVisible()),
+            .@"$~" => self.backref(),
+            else => self.globalGetRaw(target),
+        };
     }
 
     pub fn rubyGlobalSet(self: *Runtime, id: SymbolId, val: Value) Error!void {
@@ -1465,24 +1464,25 @@ pub const Runtime = struct {
         const target = self.resolveGlobalAlias(id);
         if (target != id) {
             try self.checkGlobalAccess(target);
-            const tname = self.shared.symbols.nameOf(target);
-            if (std.mem.eql(u8, tname, "$~")) {
-                _ = try regexp.backrefSet(self, held.get());
-                return;
+            if (globalBackref(target) != null) {
+                return self.raisef(self.eNameError, "{s} is a read-only variable", .{self.shared.symbols.nameOf(id)});
             }
-            if (std.mem.eql(u8, tname, "$@")) {
-                _ = try self.primitiveErratSet(self.errinfoVisible(), held.get());
-                return;
+            switch (target) {
+                .@"$~" => {
+                    _ = try regexp.backrefSet(self, held.get());
+                    return;
+                },
+                .@"$@" => {
+                    _ = try self.primitiveErratSet(self.errinfoVisible(), held.get());
+                    return;
+                },
+                else => {},
             }
-            const name = self.shared.symbols.nameOf(id);
-            if (backrefForGlobalName(tname) != null) {
-                return self.raisef(self.eNameError, "{s} is a read-only variable", .{name});
-            }
-            // If `id` itself is in `global_setters`, the compiler already emitted
+            // If `id` itself has a setter, the compiler already emitted
             // `Primitive.rb_gvar_check` for this store; do not run the setter twice.
-            if (!global_setters.has(name)) {
-                if (global_setters.get(tname)) |setter| {
-                    const checked = try self.applyGlobalSetter(name, setter, held.get());
+            if (globalSetter(id) == null) {
+                if (globalSetter(target)) |setter| {
+                    const checked = try self.applyGlobalSetter(self.shared.symbols.nameOf(id), setter, held.get());
                     try self.globalSet(target, checked);
                     return;
                 }
@@ -1494,12 +1494,12 @@ pub const Runtime = struct {
     /// The table `id` lives in for this Ractor. Only main writes the shared one, so
     /// any Ractor can read it without a lock.
     fn globalTable(self: *Runtime, id: SymbolId) *Value {
-        if (self.ractor_id != 0 and self.isRactorLocalGlobal(id)) return &self.ractor_globals;
+        if (self.ractor_id != 0 and isRactorLocalGlobal(id)) return &self.ractor_globals;
         return &self.shared.global_variables;
     }
 
     pub fn globalGetRaw(self: *Runtime, id: SymbolId) Value {
-        if (id == self.id_last_status) return self.scheduler.current.last_status;
+        if (id == .@"$?") return self.scheduler.current.last_status;
         const table = @atomicLoad(Value, self.globalTable(id), .acquire);
         if (!table.isHeapObject()) return Value.qnil;
         return table.cast(IdTable).get(id) orelse Value.qnil;
@@ -1511,17 +1511,14 @@ pub const Runtime = struct {
 
     pub fn globalDefined(self: *Runtime, id: SymbolId) bool {
         const target = self.resolveGlobalAlias(id);
-        if (target == self.id_last_status) return true;
-        const name = self.shared.symbols.nameOf(target);
-        if (std.mem.eql(u8, name, "$!") or std.mem.eql(u8, name, "$~") or std.mem.eql(u8, name, "$@")) return true;
-        if (backrefForGlobalName(name) != null) return true;
+        if (isVirtualGlobal(target)) return true;
         const table = @atomicLoad(Value, self.globalTable(target), .acquire);
         if (!table.isHeapObject()) return false;
         return table.cast(IdTable).get(target) != null;
     }
 
     pub fn globalSet(self: *Runtime, id: SymbolId, val: Value) !void {
-        if (id == self.id_last_status) {
+        if (id == .@"$?") {
             self.scheduler.current.last_status = val;
             return;
         }
@@ -1578,10 +1575,9 @@ pub const Runtime = struct {
         }
         if (collector.err) |e| return e;
 
-        collector.add(self.id_last_status);
-        inline for (.{ "$!", "$~" }) |name| {
-            collector.add(try self.intern(name));
-        }
+        collector.add(.@"$?");
+        collector.add(.@"$!");
+        collector.add(.@"$~");
         if (collector.err) |e| return e;
 
         const ary = try RArray.init(self, ids.items.len, self.cArray);
@@ -1604,8 +1600,7 @@ pub const Runtime = struct {
                 return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
             },
             .writer => {
-                const write = Value.fromSymbolId(try self.intern("write"));
-                if (!try RObject.respondTo(self, held.get(), write, false)) {
+                if (!try RObject.respondTo(self, held.get(), Value.fromSymbolId(.write), false)) {
                     return self.raisef(self.eTypeError, "{s} must have write method, {s} given", .{ display_name, self.nameOfClassOf(held.get()) });
                 }
             },
@@ -1627,8 +1622,7 @@ pub const Runtime = struct {
         try self.checkGlobalAccess(id);
         const target = self.resolveGlobalAlias(id);
         try self.checkGlobalAccess(target);
-        const tname = self.shared.symbols.nameOf(target);
-        const setter = global_setters.get(tname) orelse return val;
+        const setter = globalSetter(target) orelse return val;
         return self.applyGlobalSetter(self.shared.symbols.nameOf(id), setter, val);
     }
 
@@ -1695,7 +1689,7 @@ pub const Runtime = struct {
     fn pushLoadPath(self: *Runtime, dir: []const u8) !void {
         const scope = self.newScope();
         defer scope.release();
-        const load_path = scope.holdRef(self.globalGet(try self.intern("$LOAD_PATH")));
+        const load_path = scope.holdRef(self.globalGet(.@"$LOAD_PATH"));
         if (!load_path.get().isArray()) return;
         // newString allocates and can move $LOAD_PATH, so materialize the string
         // (rooted via the scope) before taking the array pointer for push.
@@ -2254,7 +2248,7 @@ pub const Runtime = struct {
         }
         try self.checkRedefinable(class, id);
         _ = class.cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
-        if (id == self.id_initialize) self.recomputeIvarEstimate(class);
+        if (id == .initialize) self.recomputeIvarEstimate(class);
     }
 
     pub fn aliasMethod(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId) !void {
@@ -2294,7 +2288,7 @@ pub const Runtime = struct {
 
         if (target.isFrozen()) return self.raiseFrozen(target);
 
-        const visibility = if (id == self.id_initialize)
+        const visibility = if (id == .initialize)
             .private
         else
             cref.cast(RCRef).visibility;
@@ -2504,10 +2498,10 @@ pub const Runtime = struct {
             },
         };
 
-        if (id == self.id_initialize) self.recomputeIvarEstimate(cls.get());
+        if (id == .initialize) self.recomputeIvarEstimate(cls.get());
     }
 
-    pub fn recomputeIvarEstimate(self: *Runtime, class: Value) void {
+    pub fn recomputeIvarEstimate(_: *Runtime, class: Value) void {
         var total: usize = 0;
         var klass = class;
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
@@ -2515,7 +2509,7 @@ pub const Runtime = struct {
             // `initialize` counts, and the iclass is a view onto the module's table.
             const mt = RClass.chainMethodTable(klass);
             if (!mt.isHeapObject()) continue;
-            const m = mt.cast(IdTable).get(self.id_initialize) orelse continue;
+            const m = mt.cast(IdTable).get(.initialize) orelse continue;
             if (m == .qundef) break;
             const def = m.cast(RMethod).body();
             if (def.kind != .iseq) continue;
@@ -2923,7 +2917,7 @@ pub const Runtime = struct {
 
     pub fn equal(self: *Runtime, a: Value, b: Value) Error!bool {
         if (a.raw() == b.raw()) return true;
-        return (try self.dispatch(self.id_eq, a, &.{b})).isTruthy();
+        return (try self.dispatch(.@"==", a, &.{b})).isTruthy();
     }
 
     pub fn funcall(self: *Runtime, recv: Value, id: SymbolId, args: []const Value) Error!Value {
@@ -2941,7 +2935,7 @@ pub const Runtime = struct {
             defer self.mem.free(full);
             full[0] = Value.fromSymbolId(id);
             @memcpy(full[1..], args);
-            return self.dispatchEntryWithBlock(mm, self.id_method_missing, recv, full, blk);
+            return self.dispatchEntryWithBlock(mm, .method_missing, recv, full, blk);
         };
         return self.dispatchEntryWithBlock(mv, id, recv, args, blk);
     }
@@ -3019,7 +3013,7 @@ pub const Runtime = struct {
                 defer self.mem.free(full);
                 full[0] = Value.fromSymbolId(id);
                 @memcpy(full[1..], args);
-                return self.dispatchEntryWithBlock(mm, self.id_method_missing, r.get(), full, b.get());
+                return self.dispatchEntryWithBlock(mm, .method_missing, r.get(), full, b.get());
             },
             .zsuper => unreachable, // `resolveZSuper` returns no such entry
         }
@@ -3337,7 +3331,7 @@ pub const Runtime = struct {
             const code = scope.holdRef(h);
             const id = try self.intern("TOPLEVEL_BINDING");
             const top = self.cObject.cast(RClass).constGet(id) orelse return;
-            _ = try self.callRuby(top, "eval", &.{code.get()});
+            _ = try self.dispatch(.eval, top, &.{code.get()});
             return;
         }
         _ = try self.callRuby(h, "call", &.{Value.fromInt(@intCast(signo))});
@@ -3501,7 +3495,7 @@ pub const Runtime = struct {
             var j: usize = 0;
             while (j < callables.get().cast(RArray).len()) : (j += 1) {
                 const existing = scope.holdRef(callables.get().cast(RArray).slice()[j]);
-                const eq = try self.dispatch(self.id_eq, existing.get(), &.{action.get()});
+                const eq = try self.dispatch(.@"==", existing.get(), &.{action.get()});
                 if (eq.isTruthy()) {
                     chosen.set(existing.get());
                     dup_found = true;
@@ -3750,8 +3744,7 @@ pub const Runtime = struct {
     }
 
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {
-        const v_id = try self.intern("$VERBOSE");
-        const verbose = self.globalGet(v_id);
+        const verbose = self.globalGet(.@"$VERBOSE");
         if (verbose == Value.qnil) return;
 
         const formatted = if (path) |p|
@@ -3775,9 +3768,9 @@ pub const Runtime = struct {
                 error.NotImplemented => {},
             };
         } else {
-            const stderr_val = self.globalGet(try self.intern("$stderr"));
+            const stderr_val = self.globalGet(.@"$stderr");
             if (stderr_val.isHeapObject()) {
-                _ = self.callRuby(stderr_val, "write", &.{str.get()}) catch |err| switch (err) {
+                _ = self.dispatch(.write, stderr_val, &.{str.get()}) catch |err| switch (err) {
                     error.RubyException => self.ec().errinfo = Value.qnil,
                     error.OutOfMemory => return error.OutOfMemory,
                     error.NotImplemented => {},
@@ -3808,7 +3801,7 @@ pub const Runtime = struct {
 
     pub fn findMethodMissing(self: *Runtime, recv: Value) ?Value {
         const class = self.classOf(recv);
-        var m = self.findInstanceMethod(class, self.id_method_missing) orelse return null;
+        var m = self.findInstanceMethod(class, .method_missing) orelse return null;
         var def = m.cast(RMethod).body();
         if (def.kind == .zsuper) {
             m = self.resolveZSuper(class, m) orelse return null;

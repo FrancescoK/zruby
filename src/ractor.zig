@@ -15,7 +15,8 @@ const RRegexp = @import("regexp.zig").RRegexp;
 const RMethod = @import("method.zig").RMethod;
 const RBlock = @import("method.zig").RBlock;
 const RISeq = @import("iseq.zig").RISeq;
-const SymbolId = @import("symbol.zig").SymbolId;
+const symbol = @import("symbol.zig");
+const SymbolId = symbol.SymbolId;
 const RString = @import("string.zig").RString;
 const RClass = @import("class.zig").RClass;
 const handle = @import("handle.zig");
@@ -474,7 +475,7 @@ pub fn primitiveProcRebind(rt: *Runtime, blk: Value, self_v: Value) Error!Value 
 /// no `yield` to the method's block, and no instance variables of its own.
 fn checkIsolated(rt: *Runtime, blk: Value) Error!void {
     const iseq = blk.cast(RBlock).iseq.cast(RISeq);
-    try raiseOuterAccess(rt, iseq.outerIds(), usesYield(rt, iseq), "isolate a Proc");
+    try raiseOuterAccess(rt, iseq.outerIds(), usesYield(iseq), "isolate a Proc");
     if (hasInstanceVars(rt, blk)) {
         return rt.raiseWith(rt.eRactorIsolationError, "can not isolate a Proc because it has instance variables");
     }
@@ -499,20 +500,16 @@ fn hasInstanceVars(rt: *const Runtime, v: Value) bool {
     return false;
 }
 
-fn usesYield(rt: *Runtime, iseq: *RISeq) bool {
-    for (iseq.outerIds()) |id| if (isYield(rt, id)) return true;
+fn usesYield(iseq: *RISeq) bool {
+    for (iseq.outerIds()) |id| if (id == .yield) return true;
     return false;
-}
-
-fn isYield(rt: *Runtime, id: SymbolId) bool {
-    return std.mem.eql(u8, rt.id2name(id), "yield");
 }
 
 /// Raises if `ids` names any outer local, or `yields`.
 fn raiseOuterAccess(rt: *Runtime, ids: []const SymbolId, yields: bool, what: []const u8) Error!void {
     var names: std.ArrayList(SymbolId) = .empty;
     defer names.deinit(rt.mem);
-    for (ids) |id| if (!isYield(rt, id)) try names.append(rt.mem, id);
+    for (ids) |id| if (id != .yield) try names.append(rt.mem, id);
     if (names.items.len == 0) {
         if (yields) return rt.raisef(rt.eRactorIsolationError, "can not {s} because it uses 'yield'.", .{what});
         return;
@@ -549,7 +546,7 @@ pub fn primitiveProcMakeShareable(rt: *Runtime, blk_v: Value) Error!Value {
     const blk = scope.holdRef(blk_v);
     if (!isShareable(rt, blk.get().cast(RBlock).self)) return tagged(rt, "self", Value.qnil, null);
     const iseq = blk.get().cast(RBlock).iseq.cast(RISeq);
-    try raiseOuterAccess(rt, iseq.outerWriteIds(), usesYield(rt, iseq), "make a Proc shareable");
+    try raiseOuterAccess(rt, iseq.outerWriteIds(), usesYield(iseq), "make a Proc shareable");
     try rt.vm.escapeChain(blk.get());
 
     // The envs out from the proc, each with the code whose frame it was. A method
@@ -568,7 +565,7 @@ pub fn primitiveProcMakeShareable(rt: *Runtime, blk_v: Value) Error!Value {
     var reads: std.ArrayList(Read) = .empty;
     defer reads.deinit(rt.mem);
     outer: for (iseq.outerIds()) |id| {
-        if (isYield(rt, id)) continue;
+        if (id == .yield) continue;
         for (envs.items, 0..) |e, level| {
             const owner = method_mod.codeIseq(e.get().cast(ArrayBuffer).slice()[frame_method]).cast(RISeq);
             const slot = std.mem.indexOfScalar(SymbolId, owner.localIds(), id) orelse continue;
@@ -829,15 +826,20 @@ pub fn primitiveInfo(rt: *Runtime, r: Value) Error!Value {
 /// Can `v` be reached from more than one Ractor? Deep-frozen graphs are, and are
 /// marked on the way out so the next ask is one bit test.
 /// The globals a non-main Ractor may touch. Each has its own value per Ractor.
-const local_globals = std.StaticStringMap(void).initComptime(.{
-    .{"$stdin"}, .{"$stdout"}, .{"$>"},  .{"$stderr"}, .{"$VERBOSE"}, .{"$-v"}, .{"$-w"},
-    .{"$DEBUG"}, .{"$-d"},     .{"$_"},  .{"$/"},      .{"$-0"},      .{"$-i"}, .{"$-p"},
-    .{"$-l"},    .{"$-a"},     .{"$$"},  .{"$?"},      .{"$~"},       .{"$&"},  .{"$`"},
-    .{"$'"},     .{"$+"},      .{"$!"},  .{"$@"},       .{"$-W"},
-});
+pub fn isLocalGlobal(id: SymbolId) bool {
+    return switch (id) {
+        .@"$stdin", .@"$stdout", .@"$>", .@"$stderr", .@"$VERBOSE", .@"$-v", .@"$-w",
+        .@"$DEBUG", .@"$-d", .@"$_", .@"$/", .@"$-0", .@"$-i", .@"$-p",
+        .@"$-l", .@"$-a", .@"$$", .@"$?", .@"$~", .@"$&", .@"$`",
+        .@"$'", .@"$+", .@"$!", .@"$@", .@"$-W",
+        => true,
+        else => false,
+    };
+}
 
-pub fn isLocalGlobal(name: []const u8) bool {
-    return local_globals.has(name);
+pub fn isLocalGlobalNamed(name: []const u8) bool {
+    const id = symbol.builtin_preset.ids.get(name) orelse return false;
+    return isLocalGlobal(id);
 }
 
 pub fn isShareable(rt: *Runtime, v: Value) bool {
@@ -907,7 +909,7 @@ fn kind(v: Value) Kind {
 
 /// Freezing it natively is what its `freeze` would do.
 fn hasPlainFreeze(rt: *Runtime, v: Value) bool {
-    const m = rt.findMethod(v, rt.id_freeze) orelse return false;
+    const m = rt.findMethod(v, .freeze) orelse return false;
     return m.cast(RMethod).owner == rt.mKernel;
 }
 

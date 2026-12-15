@@ -896,8 +896,8 @@ pub const RObject = struct {
             word = obj.ptr().shape();
         }
         if (word.layout != .embedded and word.layout != .spilled) return null;
-        if (word.has_object_id) return obj.ptr().fieldsBase()[rt.shared.shapes.indexOf(word.id, rt.id_object_id).?];
-        const next_shape = (try rt.shared.shapes.transition(rt.mem, word.id, rt.id_object_id)) orelse return null;
+        if (word.has_object_id) return obj.ptr().fieldsBase()[rt.shared.shapes.indexOf(word.id, .object_id).?];
+        const next_shape = (try rt.shared.shapes.transition(rt.mem, word.id, .object_id)) orelse return null;
         const index = rt.shared.shapes.at(next_shape).fieldCount() - 1;
         const fields = obj.ptr().fieldsBase();
         if (index >= fields.len) return null;
@@ -947,10 +947,10 @@ pub const RObject = struct {
         }
 
         if (recv.header().shape().has_object_id) {
-            if (recv.header().shape().complex) return recv.header().complexGet(rt.id_object_id).?;
+            if (recv.header().shape().complex) return recv.header().complexGet(.object_id).?;
             const shape_id = recv.header().shape().id;
-            const idx = rt.shared.shapes.indexOf(shape_id, rt.id_object_id) orelse {
-                @panic("object has has_object_id flag but no id_object_id in shape tree");
+            const idx = rt.shared.shapes.indexOf(shape_id, .object_id) orelse {
+                @panic("object has has_object_id flag but no .object_id in shape tree");
             };
             return recv.header().fieldsBase()[idx];
         }
@@ -966,9 +966,9 @@ pub const RObject = struct {
         const id_val = scope.holdRef(try nextObjectId(rt));
 
         const cur = obj.ptr().shape();
-        const next_shape = (if (cur.complex) null else try rt.shared.shapes.transition(rt.mem, cur.id, rt.id_object_id)) orelse {
+        const next_shape = (if (cur.complex) null else try rt.shared.shapes.transition(rt.mem, cur.id, .object_id)) orelse {
             if (!cur.complex) try obj.ptr().goComplex(rt);
-            try obj.ptr().complexSet(rt, rt.id_object_id, id_val.get());
+            try obj.ptr().complexSet(rt, .object_id, id_val.get());
             var word = obj.ptr().shape();
             word.has_object_id = true;
             obj.ptr().setShape(word);
@@ -1063,13 +1063,13 @@ pub const RObject = struct {
             }
         }
 
-        const mm = rt.findMethod(obj.get(), rt.id_method_missing) orelse return fb.get();
+        const mm = rt.findMethod(obj.get(), .method_missing) orelse return fb.get();
         const m = mm.cast(RMethod);
         if (m.builtin and m.owner == rt.cBasicObject) return fb.get();
 
         const saved_err = scope.holdRef(rt.ec().errinfo);
         const mm_held = scope.holdRef(mm);
-        return rt.dispatchEntryWithBlock(mm_held.get(), rt.id_method_missing, obj.get(), &.{Value.fromSymbolId(id)}, Value.qnil) catch |err| {
+        return rt.dispatchEntryWithBlock(mm_held.get(), .method_missing, obj.get(), &.{Value.fromSymbolId(id)}, Value.qnil) catch |err| {
             if (err == error.RubyException and !respond_overridden and !rtm_overridden and rt.isKindOf(rt.ec().errinfo, rt.eNoMethodError)) {
                 rt.ec().errinfo = saved_err.get();
                 return fb.get();
@@ -1332,7 +1332,7 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.cBasicObject, "__id__", objObjectId);
         try rt.defineEntry(rt.cBasicObject, try rt.intern("__send__"), .{ .frame_special = .{ .kind = .send, .arity = -1, .lock = .frozen } }, .public);
         try rt.defineFrozenMethod(rt.cBasicObject, "method_missing", runtime.methodMissingDefault);
-        try rt.exportMethod(rt.cBasicObject, rt.id_method_missing, .private);
+        try rt.exportMethod(rt.cBasicObject, .method_missing, .private);
         try rt.defineAllocFunc(rt.cBasicObject, objectAlloc);
     }
 };
@@ -1361,7 +1361,7 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
 
         try dest.ptr().prepareFields(rt);
         const table = try orig.ptr().complexTable().clone(rt);
-        _ = table.cast(IdTable).remove(rt.heap, rt.id_object_id);
+        _ = table.cast(IdTable).remove(rt.heap, .object_id);
 
         const h = dest.ptr();
         @memset(h.fieldSlots(), Value.qundef);

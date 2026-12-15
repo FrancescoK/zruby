@@ -2,7 +2,69 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Value = @import("value.zig").Value;
 
+/// Interned symbol identifier. The named variants occupy fixed ids `0..known_names.len`
+/// in `builtin_preset`, so VM code can `switch` on or compare well-known symbols directly
+/// without string lookups or per-`Runtime` `id_*` fields.
 pub const SymbolId = enum(u32) {
+    // Core protocol / VM dispatch ids
+    initialize,
+    binding,
+    method_missing,
+    hash,
+    @"eql?",
+    @"==",
+    object_id,
+    freeze,
+    write,
+    yield,
+    eval,
+    instance_eval,
+    module_eval,
+    class_eval,
+
+    // Virtual globals (no slot in `shared.global_variables`)
+    @"$!",
+    @"$@",
+    @"$~",
+    @"$&",
+    @"$`",
+    @"$'",
+    @"$+",
+    @"$?",
+
+    // Hooked setter & Ractor-local globals
+    @"$$",
+    @"$LOAD_PATH",
+    @"$LOADED_FEATURES",
+    @"$-a",
+    @"$-l",
+    @"$-p",
+    @"$-W",
+    @"$FILENAME",
+    @"$*",
+    @"$<",
+    @"$/",
+    @"$,",
+    @"$\\",
+    @"$;",
+    @"$stdin",
+    @"$stdout",
+    @"$>",
+    @"$stderr",
+    @"$0",
+    @"$-i",
+    @"$VERBOSE",
+    @"$-v",
+    @"$-w",
+    @"$DEBUG",
+    @"$-d",
+    @"$_",
+    @"$-0",
+
+    // Implicit `it` parameter
+    it,
+    @"%it",
+
     _,
 
     pub fn toValue(self: SymbolId) Value {
@@ -10,39 +72,65 @@ pub const SymbolId = enum(u32) {
     }
 };
 
+/// Names of the named `SymbolId` variants, in exact enum-index order `0..known_names.len`.
+const known_names: [@typeInfo(SymbolId).@"enum".field_names.len][]const u8 = blk: {
+    const info = @typeInfo(SymbolId).@"enum";
+    var out: [info.field_names.len][]const u8 = undefined;
+    for (info.field_names, info.field_values, 0..) |name, v, i| {
+        if (v != i) @compileError("well-known SymbolId variants must be dense from 0");
+        if (name.len == 0) @compileError("well-known SymbolId name must not be empty");
+        for (name) |b| {
+            if (b >= 0x80 or b == '\n' or b == '\r') @compileError("well-known SymbolId name must be single-line ASCII: " ++ name);
+        }
+        out[i] = name;
+    }
+    break :blk out;
+};
+
 /// Names compiled in at ids `0..names.len`, which a table looks up instead of copying.
 pub const Preset = struct {
     names: []const []const u8 = &.{},
     ids: std.StaticStringMap(SymbolId) = .initComptime(.{}),
 
-    /// One name per line.
-    fn fromList(comptime text: []const u8) Preset {
+    /// Fixed well-known names at `0..fixed.len`, followed by any additional names
+    /// (one per line) from `text` not already in `fixed`.
+    fn fromList(comptime fixed: []const []const u8, comptime text: []const u8) Preset {
         const names, const kvs = comptime blk: {
             @setEvalBranchQuota(10_000_000);
-            var n: usize = 0;
+            var fixed_kvs: [fixed.len]struct { []const u8 } = undefined;
+            for (fixed, 0..) |f, i| fixed_kvs[i] = .{f};
+            const fixed_set = std.StaticStringMap(void).initComptime(fixed_kvs);
+
+            var n: usize = fixed.len;
             var lines = std.mem.splitScalar(u8, text, '\n');
-            while (lines.next()) |line| if (line.len > 0) {
-                n += 1;
-            };
+            while (lines.next()) |line| {
+                if (line.len > 0 and !fixed_set.has(line)) n += 1;
+            }
             var names: [n][]const u8 = undefined;
             var kvs: [n]struct { []const u8, SymbolId } = undefined;
             var i: usize = 0;
+            for (fixed) |f| {
+                names[i] = f;
+                kvs[i] = .{ f, @fromBackingInt(i) };
+                i += 1;
+            }
             lines.reset();
-            while (lines.next()) |line| if (line.len > 0) {
+            while (lines.next()) |line| {
+                if (line.len == 0 or fixed_set.has(line)) continue;
                 names[i] = line;
                 kvs[i] = .{ line, @fromBackingInt(i) };
                 i += 1;
-            };
+            }
             break :blk .{ names, kvs };
         };
         return .{ .names = &names, .ids = .initComptime(kvs) };
     }
 };
 
-/// What every boot interns, from `zruby --dump-symbols` in a Debug build. A name
-/// missing here is interned at run time like any other, so a stale list costs only
-/// speed.
-pub const builtin_preset: Preset = .fromList(@embedFile("builtin_symbols.txt"));
+/// Well-known symbols plus what every boot interns, from `zruby --dump-symbols` in a
+/// Debug build. Names missing from `builtin_symbols.txt` are interned at run time like
+/// any other; the named `SymbolId` variants always stay pinned at `0..known_names.len`.
+pub const builtin_preset: Preset = .fromList(&known_names, @embedFile("builtin_symbols.txt"));
 
 const no_preset: Preset = .{};
 
@@ -417,4 +505,32 @@ test "Symbol#name and #to_s return the symbol's frozen String, in its encoding" 
         "[true, true, #<Encoding:UTF-8>, #<Encoding:UTF-8>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:UTF-8>]",
         out.cast(RString).slice(),
     );
+}
+
+test "well-known SymbolIds occupy fixed prefix of builtin_preset with no duplicates" {
+    const info = @typeInfo(SymbolId).@"enum";
+    inline for (info.field_names, info.field_values, 0..) |expected, v, i| {
+        const id: SymbolId = @fromBackingInt(v);
+        try testing.expectEqual(@as(u32, i), @backingInt(id));
+        try testing.expectEqualStrings(expected, builtin_preset.names[i]);
+        try testing.expectEqual(id, builtin_preset.ids.get(expected).?);
+    }
+
+    // Verify no duplicate names in builtin_preset (deduplication against builtin_symbols.txt).
+    var seen = std.StringHashMap(void).init(testing.allocator);
+    defer seen.deinit();
+    for (builtin_preset.names) |name| {
+        const gop = try seen.getOrPut(name);
+        try testing.expect(!gop.found_existing);
+    }
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+    inline for (info.field_names, info.field_values) |expected, v| {
+        const id: SymbolId = @fromBackingInt(v);
+        try testing.expectEqual(id, try rt.intern(expected));
+        try testing.expectEqualStrings(expected, rt.shared.symbols.nameOf(id));
+    }
 }

@@ -1335,7 +1335,7 @@ pub const Compiler = struct {
     pub const implicit_rest = "%*";
 
     /// A block's `it`, hidden so `parameters` and `local_variables` leave it out.
-    pub const implicit_it = "%it";
+    pub const implicit_it: []const u8 = @tagName(@import("../symbol.zig").SymbolId.@"%it");
 
     pub const numbered_param_names = [9][]const u8{ "_1", "_2", "_3", "_4", "_5", "_6", "_7", "_8", "_9" };
 
@@ -3952,7 +3952,7 @@ pub const Compiler = struct {
     /// come through here.
     fn compileBackReferenceReadNode(cc: *Compiler, scope: *Scope, node: *const c.pm_back_reference_read_node_t) !*Insn {
         const name = cc.stringFromId(node.*.name);
-        const which = runtime.backrefForGlobalName(name) orelse return cc.notImplemented(@ptrCast(node), "this back reference");
+        const which = runtime.globalBackrefNamed(name) orelse return cc.notImplemented(@ptrCast(node), "this back reference");
         return try scope.pushGetBackref(which);
     }
 
@@ -3995,7 +3995,7 @@ pub const Compiler = struct {
             return;
         }
         // Builtins write `$?` and friends directly.
-        if (!scope.trusted and runtime.global_setters.has(name)) {
+        if (!scope.trusted and runtime.globalSetterNamed(name) != null) {
             const index = comptime primitive.indexOf(&primitive.table, "rb_gvar_check").?;
             const checked = try scope.pushInvokeBuiltin(index, "rb_gvar_check", &.{ try scope.pushLoadSymbol(name), value });
             return try scope.pushSetGlobalVariable(name, checked);
