@@ -17,7 +17,14 @@ class File < IO
       mode = Primitive.coerce_to(mode, :str) unless Primitive.rb_builtin_is_fixnum(mode)
       autoclose = opts.fetch(:autoclose, true)
       Primitive.rb_builtin_io_for_fd(self, fd, mode, autoclose, -1)
-      Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
+      begin
+        Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
+        path_opt = opts[:path]
+        @path = Primitive.coerce_to(path_opt, :str).dup.freeze unless path_opt.nil?
+      rescue Exception
+        Primitive.rb_builtin_io_set_autoclose(self, false)
+        raise
+      end
     else
       path = File.path(path)
       mode = "r" if mode.nil?
@@ -27,7 +34,7 @@ class File < IO
       perm = Primitive.coerce_to(perm, :long)
       Primitive.rb_builtin_file_open(path, mode, perm, self)
       Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
-      @path = path
+      @path = path.dup.freeze
     end
     self
   end
@@ -380,10 +387,16 @@ class File < IO
   # @frozen
   #: () -> String?
   def path
-    @path
+    @path&.dup
   end
 
   alias to_path path
+
+  # @frozen
+  #: () -> Integer
+  def size
+    Primitive.rb_file_size(self)
+  end
 
   # @frozen
   #: () -> Time

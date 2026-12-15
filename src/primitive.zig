@@ -184,6 +184,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_socket_getpeereid", socket.builtinSocketGetpeereid, .initOne(.array)),
     Builtin.of("rb_socket_sendmsg", socket.builtinSocketSendmsg, .top),
     Builtin.of("rb_socket_recvmsg", socket.builtinSocketRecvmsg, .top),
+    Builtin.of("rb_file_size", io.builtinFileSize, .initMany(&.{ .fixnum, .bignum })),
     Builtin.of("rb_file_stat", io.builtinFileStat, .top),
     Builtin.of("rb_file_stat_mode", io.builtinFileStatMode, .top),
     Builtin.of("rb_file_realpath", io.builtinFileRealpath, .initOne(.string)),

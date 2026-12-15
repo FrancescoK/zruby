@@ -366,7 +366,8 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
     if ((io_h.ptr().buf_flags & RIO.EXPLICIT_NOSYNC) != 0 and !io_h.ptr().regular) {
         const len = str_h.ptr().slice().len;
         if (!io_h.ptr().wbuf.isString()) {
-            const s = try rt.newStringIn(str_h.ptr().slice(), .ascii_8bit);
+            const s = try rt.dupString(str_h.get());
+            s.setEncodingIndex(.ascii_8bit);
             rt.heap.writeRef(io_h.get(), &io_h.ptr().wbuf, s);
         } else {
             const wb = scope.holdRef(io_h.ptr().wbuf);
@@ -2620,6 +2621,25 @@ fn writeBlockingImpl(rt: *Runtime, fd: i32, buf: []const u8, offset: i64, append
         if (job.err != .SUCCESS) return rt.raiseWith(rt.eIOError, "IO write failed");
         return job.n;
     }
+}
+
+/// `Primitive.rb_file_size(file)`: flush pending writes on writable files, then
+/// `fstat` the fd directly without building a `File::Stat`.
+pub fn builtinFileSize(rt: *Runtime, recv: Value) Error!Value {
+    const rio0 = try castIO(rt, recv);
+    if (rio0.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const io_h = scope.hold(RIO, recv);
+    if (io_h.ptr().writable) _ = try builtinIoFlush(rt, io_h.get());
+    const fd = io_h.ptr().fd;
+    if (fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+
+    var st: Stat = undefined;
+    const e = try statBlocking(rt, .{ .fd = fd }, &st);
+    if (e != .SUCCESS) return errno.raise(rt, e, "rb_file_size", null);
+    return statNum(rt, st.size);
 }
 
 /// `Primitive.rb_file_stat(path, follow)`: the raw fields, of a symlink itself when
