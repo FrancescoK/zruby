@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("prism_c");
+const rbs = @import("../frontend/rbs.zig");
 const tree = @import("tree.zig");
 const style = @import("style.zig");
 const Rules = @import("rules.zig").Rules;
@@ -126,19 +127,8 @@ fn hasLockComment(node: *const Node) bool {
             continue;
         }
         const cm = x.ownLineComment() orelse return false;
-        if (isLockComment(cm.text)) return true;
+        if (rbs.tagOf(cm.text) != null) return true;
         p = cm.previous();
-    }
-    return false;
-}
-
-fn isLockComment(text: []const u8) bool {
-    if (text.len == 0 or text[0] != '#') return false;
-    const line = std.mem.trimStart(u8, text[1..], " \t");
-    for ([_][]const u8{ "@final", "@frozen" }) |tag| {
-        if (!std.mem.startsWith(u8, line, tag)) continue;
-        const rest = line[tag.len..];
-        if (rest.len == 0 or rest[0] == ' ' or rest[0] == '\t' or rest[0] == '\r' or rest[0] == '\n') return true;
     }
     return false;
 }
