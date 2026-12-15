@@ -147,12 +147,6 @@ load_error	spec/ruby/library/csv/writer/create_spec.rb
 load_error	spec/ruby/library/csv/writer/generate_spec.rb
 load_error	spec/ruby/library/csv/writer/initialize_spec.rb
 load_error	spec/ruby/library/csv/writer/terminate_spec.rb
-load_error	spec/ruby/library/date/add_month_spec.rb
-load_error	spec/ruby/library/date/add_spec.rb
-load_error	spec/ruby/library/date/iso8601_spec.rb
-load_error	spec/ruby/library/date/minus_month_spec.rb
-load_error	spec/ruby/library/date/parse_spec.rb
-load_error	spec/ruby/library/date/plus_spec.rb
 load_error	spec/ruby/library/datetime/_strptime_spec.rb
 load_error	spec/ruby/library/datetime/add_spec.rb
 load_error	spec/ruby/library/datetime/civil_spec.rb
