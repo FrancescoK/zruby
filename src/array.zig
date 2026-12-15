@@ -183,6 +183,17 @@ pub const RArray = struct {
         self.buffer().truncate(0);
     }
 
+    const max_capa: usize = 1 << 30;
+
+    /// `Primitive.rb_ary_new_capa(cap)`: an empty `Array` whose buffer already
+    /// has room for `cap` elements.
+    pub fn builtinAryNewCapa(rt: *Runtime, cap_v: Value) Error!Value {
+        const cap = try RNumeric.toLong(rt, cap_v);
+        if (cap < 0) return rt.raiseWith(rt.eArgumentError, "negative array size");
+        if (cap > max_capa) return rt.raiseWith(rt.eArgumentError, "array size too big");
+        return RArray.init(rt, @intCast(cap), rt.cArray);
+    }
+
     pub fn builtinArySetLen(rt: *Runtime, recv: Value, len_arg: Value) Error!Value {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
         const keep: usize = @intCast(len_arg.toInt());
@@ -1922,4 +1933,38 @@ test "an array keeps its first ivar in its fields word and spills the second" {
         "[:embedded, 1, :spilled, 21, \"one\", :two, nil, 3]",
         out.cast(RString).slice(),
     );
+}
+
+test "builtinAryNewCapa returns an empty array with exact capacity and validates bounds" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const rt = vm.runtime();
+    const scope = rt.newScope();
+    defer scope.release();
+
+    const presized = scope.hold(RArray, try RArray.builtinAryNewCapa(rt, Value.fromInt(64)));
+    const buf_before = presized.ptr().buf;
+    try testing.expectEqual(@as(usize, 0), presized.ptr().len());
+    try testing.expectEqual(@as(usize, 64), presized.ptr().buffer().cap);
+    for (0..64) |i| {
+        try presized.ptr().push(rt, Value.fromInt(@intCast(i)));
+    }
+    try testing.expectEqual(@as(usize, 64), presized.ptr().len());
+    try testing.expectEqual(buf_before.raw(), presized.ptr().buf.raw());
+
+    const empty = scope.hold(RArray, try RArray.builtinAryNewCapa(rt, Value.fromInt(0)));
+    try testing.expectEqual(@as(usize, 0), empty.ptr().len());
+    try testing.expectEqual(@as(usize, 0), empty.ptr().buffer().cap);
+    try empty.ptr().push(rt, Value.fromInt(7));
+    try testing.expectEqual(@as(usize, 1), empty.ptr().len());
+    try testing.expectEqual(Value.fromInt(7), try empty.ptr().get(0));
+
+    try testing.expectError(error.RubyException, RArray.builtinAryNewCapa(rt, Value.fromInt(-1)));
+    try testing.expectError(error.RubyException, RArray.builtinAryNewCapa(rt, Value.fromInt((1 << 30) + 1)));
+
+    const mapped = try vm.evalString(mem, "(0...100).to_a.map { |x| x * 2 }");
+    try testing.expectEqual(@as(usize, 100), mapped.cast(RArray).len());
+    try testing.expectEqual(@as(usize, 100), mapped.cast(RArray).buffer().cap);
 }
