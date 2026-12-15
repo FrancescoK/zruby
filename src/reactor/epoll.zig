@@ -98,14 +98,12 @@ pub fn arm(self: *Epoll, fd: i32, wants: Wants, ts: *ThreadState, mem: std.mem.A
     return true;
 }
 
-pub fn disarm(self: *Epoll, ts: *ThreadState) void {
-    self.disarmFd(ts.waiting_fd, ts.waiting_wants, ts);
-}
-
-pub fn disarmFd(self: *Epoll, fd: i32, wants: Wants, ts: *ThreadState) void {
+pub fn disarmFd(self: *Epoll, fd: i32, wants: Wants) void {
     const w = self.slotPtr(fd) orelse return;
     const slot = w.slot(wants);
-    if (slot.* == ts) slot.* = null;
+    if (slot.* == null) return;
+    slot.* = null;
+    if (self.ep < 0) return;
     if (w.empty()) {
         // `ENOENT`/`EBADF` if the fd was closed under it, which dropped the entry too.
         _ = linux.epoll_ctl(self.ep, linux.EPOLL.CTL_DEL, fd, null);

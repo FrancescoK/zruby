@@ -28,47 +28,61 @@ pub fn open(self: *Kqueue, _: std.mem.Allocator) !void {
     self.kq = kq;
 }
 
-fn flushChanges(self: *Kqueue) !void {
+fn flushChanges(self: *Kqueue) void {
     if (self.nchanges == 0) return;
     const zero = std.c.timespec{ .sec = 0, .nsec = 0 };
     var none: [0]std.c.Kevent = undefined;
-    const rc = std.c.kevent(self.kq, &self.changes, @intCast(self.nchanges), &none, 0, &zero);
+    const n = self.nchanges;
     self.nchanges = 0;
-    if (rc < 0) return error.ReactorRegisterFailed;
+    if (std.c.kevent(self.kq, &self.changes, @intCast(n), &none, 0, &zero) >= 0) return;
+    // With `nevents == 0`, `kevent` stops at the first failing change, leaving
+    // the tail unapplied (which could leave a stale knote in the kernel). Replay
+    // individually so every valid change still takes effect.
+    for (0..n) |i| {
+        _ = std.c.kevent(self.kq, self.changes[i..].ptr, 1, &none, 0, &zero);
+    }
 }
 
 /// `EV_ONESHOT` means the registration deletes itself on delivery, so a thread that
 /// parks, wakes and parks again re-arms each time and nothing has to be unregistered
 /// on the wake path — including when the thread dies before the fd is ever ready.
-/// The exception is a thread woken *without* its event, for a trap: `disarm`.
+/// The exception is a thread woken *without* its event (e.g. for a trap, timeout,
+/// close, or rollback): `disarmFd`.
 pub fn arm(self: *Kqueue, fd: i32, wants: Wants, ts: *ThreadState, _: std.mem.Allocator) !bool {
-    if (self.nchanges == self.changes.len) try self.flushChanges();
+    const flt = filter(wants);
+    const ident: usize = @intCast(fd);
+    const udata = @intFromPtr(ts);
+    for (self.changes[0..self.nchanges]) |*ev| {
+        if (ev.ident == ident and ev.filter == flt) {
+            ev.udata = udata;
+            return true;
+        }
+    }
+    if (self.nchanges == self.changes.len) self.flushChanges();
     self.changes[self.nchanges] = .{
-        .ident = @intCast(fd),
-        .filter = filter(wants),
+        .ident = ident,
+        .filter = flt,
         .flags = std.c.EV.ADD | std.c.EV.ONESHOT,
         .fflags = 0,
         .data = 0,
-        .udata = @intFromPtr(ts),
+        .udata = udata,
     };
     self.nchanges += 1;
     return true;
 }
 
-pub fn disarm(self: *Kqueue, ts: *ThreadState) void {
-    self.disarmFd(ts.waiting_fd, ts.waiting_wants, ts);
-}
-
-pub fn disarmFd(self: *Kqueue, fd: i32, wants: Wants, _: *ThreadState) void {
+pub fn disarmFd(self: *Kqueue, fd: i32, wants: Wants) void {
+    if (fd < 0) return;
     const flt = filter(wants);
     const ident: usize = @intCast(fd);
     for (self.changes[0..self.nchanges], 0..) |ev, i| {
         if (ev.ident == ident and ev.filter == flt) {
             self.nchanges -= 1;
             self.changes[i] = self.changes[self.nchanges];
-            return;
+            break;
         }
     }
+    if (self.kq < 0) return;
     var ev = std.c.Kevent{
         .ident = ident,
         .filter = flt,
@@ -79,7 +93,9 @@ pub fn disarmFd(self: *Kqueue, fd: i32, wants: Wants, _: *ThreadState) void {
     };
     const zero = std.c.timespec{ .sec = 0, .nsec = 0 };
     var none: [0]std.c.Kevent = undefined;
-    // `ENOENT` if the fd was closed under it, which dropped the registration too.
+    // Always delete from the kernel too: a pending re-arm in `changes` may have
+    // shadowed an already-flushed knote whose `udata` points to an earlier thread.
+    // `ENOENT` if nothing was in the kernel or the fd was closed under it.
     _ = std.c.kevent(self.kq, (&ev)[0..1].ptr, 1, &none, 0, &zero);
 }
 

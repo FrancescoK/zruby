@@ -913,6 +913,7 @@ test {
     _ = @import("frontend/rbs.zig");
     _ = @import("sprintf.zig");
     _ = @import("io.zig");
+    _ = @import("reactor.zig");
     _ = @import("io_console.zig");
     _ = @import("etc.zig");
     _ = @import("socket.zig");
