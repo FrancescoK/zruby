@@ -2868,7 +2868,15 @@ pub const VM = struct {
                 // Unlinked slots still hold a Symbol while builtins load.
                 var frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
                 const has_refs = frame_cref.isCref() and frame_cref.cast(RCRef).has_refinements;
-                const static_target: ?Value = if (!has_refs and (x.op == .callstatic or x.op == .callfinal) and !v.iseq.constSlice()[x.k + 1].isSymbol()) v.iseq.constSlice()[x.k + 1] else null;
+                const static_target: ?Value = if (!has_refs and (x.op == .callstatic or x.op == .callfinal)) blk: {
+                    // `.callstatic` pairs are linked once before publication and never shared
+                    // with `.callfinal`, so only `.callfinal` needs an acquire load.
+                    const cached = if (x.op == .callfinal)
+                        @atomicLoad(Value, &v.iseq.constSlice()[x.k + 1], .acquire)
+                    else
+                        v.iseq.constSlice()[x.k + 1];
+                    break :blk if (!cached.isSymbol()) cached else null;
+                } else null;
                 self.ec.sp = sp;
                 // `cget` and `cset` arrive here with an `Index` word.
                 if (x.recv_self and x.op != .cget and x.op != .cset) regs[0] = self.ec.stack[fp + frame_self];
@@ -5104,7 +5112,7 @@ const Pools = struct {
     symbols: std.ArrayList([]const u8) = .empty,
     call_infos: std.ArrayList(CallInfoEntry) = .empty,
 
-    const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, k: u16 };
+    const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, final: bool, k: u16 };
 
     fn init(mem: std.mem.Allocator) Pools {
         return .{ .mem = mem };
@@ -5132,15 +5140,15 @@ const Pools = struct {
 
     /// A bound site's class and method, as two adjacent entries so the method's slot can
     /// be filled in on its own once it is defined.
-    fn staticIndex(self: *Pools, class: []const u8, name: []const u8, simple: ?u8) !u16 {
+    fn staticIndex(self: *Pools, class: []const u8, name: []const u8, simple: ?u8, final: bool) !u16 {
         for (self.pairs.items) |pair| {
-            if (pair.simple == simple and std.mem.eql(u8, pair.class, class) and std.mem.eql(u8, pair.name, name)) return pair.k;
+            if (pair.final == final and pair.simple == simple and std.mem.eql(u8, pair.class, class) and std.mem.eql(u8, pair.name, name)) return pair.k;
         }
         if (self.consts.items.len + 2 > std.math.maxInt(u16)) return error.TooManyConstants;
         const k: u16 = @intCast(self.consts.items.len);
         try self.consts.append(self.mem, .{ .class = class });
         try self.consts.append(self.mem, .{ .method = name });
-        try self.pairs.append(self.mem, .{ .class = class, .name = name, .simple = simple, .k = k });
+        try self.pairs.append(self.mem, .{ .class = class, .name = name, .simple = simple, .final = final, .k = k });
         return k;
     }
 
@@ -5482,7 +5490,7 @@ const Pools = struct {
             .call => |x| @bitCast(Call{
                 .op = if (x.static != null) .callstatic else if (x.final != null) .callfinal else .call,
                 .ci = try p.callInfoIndex(x),
-                .k = if (x.static orelse x.final) |class| try p.staticIndex(class, x.name, if (Pools.isSimpleCall(x)) x.argc else null) else 0,
+                .k = if (x.static orelse x.final) |class| try p.staticIndex(class, x.name, if (Pools.isSimpleCall(x)) x.argc else null, x.static == null) else 0,
                 .simple = Pools.isSimpleCall(x),
                 .recv_self = x.recv_self,
                 .saved = x.saved,
@@ -5671,7 +5679,9 @@ fn bindFinal(rt: *Runtime, v: *Views, x: Call, given: usize, target: Value) void
     // Every receiver here is a kind of `class`, so a final method `class` already
     // inherits is the one every one of them finds.
     if (!Runtime.chainHas(class, entry.owner)) return;
-    rt.heap.writeRef(v.iseq.consts, &v.iseq.constSlice()[k + 1], target);
+    // `consts` is shared across Ractors running this ISeq; publish with release
+    // ordering to pair with the acquire load on `.callfinal` dispatch.
+    rt.heap.publishRef(v.iseq.consts, &v.iseq.constSlice()[k + 1], target);
 }
 
 inline fn isSimpleBlockCall(ar: Arity, lambda: bool, given: usize) bool {
@@ -14177,4 +14187,102 @@ test "break and next inside a class body" {
     try testing.expectEqualStrings("[42, 42]", (try vm.evalString(mem, "[1, 2].map { class A; next 42; end }.inspect")).cast(RString).slice());
     try testing.expectEqual(Value.fromInt(42), try vm.evalString(mem, "while true; class A; module M; break 42; end; end; end"));
     try testing.expectEqualStrings("[:ens, 42]", (try vm.evalString(mem, "$log = []; res = while true; class A; begin; break 42; ensure; $log << :ens; end; end; end; $log << res; $log.inspect")).cast(RString).slice());
+}
+
+test "callfinal publishes bound target safely across concurrent Ractors" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.newScope();
+    defer scope.release();
+    const iseq_ref = scope.holdRef((try vm.evalString(mem,
+        \\class FinalRace
+        \\  # @final
+        \\  def inc(x)
+        \\    x + 1
+        \\  end
+        \\
+        \\  def run(n)
+        \\    sum = 0
+        \\    i = 0
+        \\    while i < n
+        \\      sum += inc(i)
+        \\      i += 1
+        \\    end
+        \\    sum
+        \\  end
+        \\end
+        \\FinalRace.instance_method(:run)
+    )).cast(RMethodObj).entry.cast(RMethod).body().iseq());
+
+    // Find the `callfinal` slot and verify it starts unbound (holding the method Symbol).
+    var final_k: ?u16 = null;
+    for (iseq_ref.get().cast(RISeq).insns()) |word| {
+        switch (try decode(word)) {
+            .callfinal => |c| {
+                final_k = c.k;
+                break;
+            },
+            else => {},
+        }
+    }
+    const k = final_k orelse return error.TestUnexpectedResult;
+    try testing.expect(iseq_ref.get().cast(RISeq).constSlice()[k + 1].isSymbol());
+
+    const res = try vm.evalString(mem,
+        \\rs = 4.times.map do
+        \\  Ractor.new { FinalRace.new.run(100) }
+        \\end
+        \\rs.map(&:value).inspect
+    );
+    try testing.expectEqualStrings("[5050, 5050, 5050, 5050]", res.cast(RString).slice());
+
+    // After concurrent execution, the slot is bound to the target RMethod.
+    const bound = @atomicLoad(Value, &iseq_ref.get().cast(RISeq).constSlice()[k + 1], .acquire);
+    try testing.expect(bound.isLayout(.method));
+}
+
+test "callstatic and callfinal do not share a consts slot pair" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.newScope();
+    defer scope.release();
+    const iseq_ref = scope.holdRef((try vm.evalString(mem,
+        \\class String
+        \\  # @final
+        \\  def zruby_test_final_pair
+        \\    1
+        \\  end
+        \\
+        \\  def zruby_test_both_sites
+        \\    "abc".zruby_test_final_pair + zruby_test_final_pair
+        \\  end
+        \\end
+        \\String.instance_method(:zruby_test_both_sites)
+    )).cast(RMethodObj).entry.cast(RMethod).body().iseq());
+
+    var static_k: ?u16 = null;
+    var final_k: ?u16 = null;
+    for (iseq_ref.get().cast(RISeq).insns()) |word| {
+        switch (try decode(word)) {
+            .callstatic => |c| {
+                const name = vm.id2name(CallInfo.fromValue(iseq_ref.get().cast(RISeq).callInfoSlice()[c.ci]).name);
+                if (std.mem.eql(u8, name, "zruby_test_final_pair")) static_k = c.k;
+            },
+            .callfinal => |c| {
+                const name = vm.id2name(CallInfo.fromValue(iseq_ref.get().cast(RISeq).callInfoSlice()[c.ci]).name);
+                if (std.mem.eql(u8, name, "zruby_test_final_pair")) final_k = c.k;
+            },
+            else => {},
+        }
+    }
+    try testing.expect(static_k != null);
+    try testing.expect(final_k != null);
+    // On main, Pools.staticIndex ignored `final` and aliased both sites to the same `k`.
+    try testing.expect(static_k.? != final_k.?);
+
+    try testing.expectEqual(Value.fromInt(2), try vm.evalString(mem, "\"x\".zruby_test_both_sites"));
 }
