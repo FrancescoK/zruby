@@ -1,2 +1,0 @@
-fails:OptionParser#order accepts `into` keyword argument and stores result in it
-fails:OptionParser#order! accepts `into` keyword argument and stores result in it
