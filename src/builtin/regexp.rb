@@ -89,7 +89,11 @@ class Regexp
   def self.last_match n = (no_arg = true; nil)
     m = Primitive.rb_backref_get
     return m if no_arg || m.nil?
-    m[n]
+    if Primitive.rb_builtin_is_fixnum(n) || Primitive.rb_builtin_is_string(n) || ::Symbol === n
+      Primitive.rb_match_aref(m, n)
+    else
+      Primitive.rb_match_aref(m, Primitive.coerce_to(n, :long))
+    end
   end
 
   # @frozen
@@ -157,6 +161,37 @@ class Regexp
         raise TypeError, "can't convert #{obj.class} into String (#{obj.class}#to_str gives #{res.class})"
       end
       res
+    end
+  end
+end
+
+class MatchData
+  # @frozen
+  #: (untyped, ?untyped) -> (String | Array[String?])?
+  def [] index, length = nil
+    if nil.equal?(length)
+      if Primitive.rb_builtin_is_fixnum(index) || Primitive.rb_builtin_is_string(index) || ::Symbol === index
+        return Primitive.rb_match_aref(self, index)
+      end
+      if ::Range === index
+        b = index.begin
+        e = index.end
+        first = nil.equal?(b) ? 0 : Primitive.coerce_to(b, :long)
+        last = nil.equal?(e) ? -1 : Primitive.coerce_to(e, :long)
+        n = size
+        first += n if first < 0
+        return nil if first < 0 || first > n
+        last += n if last < 0
+        last += 1 if nil.equal?(e) || !index.exclude_end?
+        count = last - first
+        max = n - first
+        count = max if count > max
+        return [] if count <= 0
+        return Primitive.rb_match_slice(self, first, count)
+      end
+      Primitive.rb_match_aref(self, Primitive.coerce_to(index, :long))
+    else
+      Primitive.rb_match_slice(self, Primitive.coerce_to(index, :long), Primitive.coerce_to(length, :long))
     end
   end
 end
