@@ -201,7 +201,7 @@ pub const ObjectKeyOps = struct {
         defer scope.release();
         const k = scope.holdRef(key);
 
-        const answer = try ctx.rt.dispatch(ctx.rt.id_hash, k.get(), &.{});
+        const answer = try ctx.rt.dispatch(.hash, k.get(), &.{});
         if (!answer.isFixnum()) {
             return ctx.rt.raisef(ctx.rt.eTypeError, "hash must return an Integer, got {s}", .{
                 ctx.rt.nameOfClassOf(answer),
@@ -228,7 +228,7 @@ pub const ObjectKeyOps = struct {
         const hb = scope.holdRef(b);
         // Re-read both at the call: `dispatch` allocates, and a `&.{...}` on the Zig
         // stack is not a slot the collector updates.
-        return (try ctx.rt.dispatch(ctx.rt.id_eql, ha.get(), &.{hb.get()})).isTruthy();
+        return (try ctx.rt.dispatch(.@"eql?", ha.get(), &.{hb.get()})).isTruthy();
     }
 
     /// A `String` and not a subclass of one — `rb_any_cmp`'s `klass == rb_cString`.
@@ -1155,8 +1155,7 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
                                     defer scope.release();
                                     const dup_id = try rt.intern("dup");
                                     const duped = scope.holdRef(try rt.dispatch(dup_id, keyOf(key), &.{}));
-                                    const freeze_id = try rt.intern("freeze");
-                                    _ = try rt.dispatch(freeze_id, duped.get(), &.{});
+                                    _ = try rt.dispatch(.freeze, duped.get(), &.{});
                                     k_to_store = duped.get();
                                     if (p.reload()) continue :restart;
                                     // `dup` or `freeze` may have mutated the hash without rebuilding it.

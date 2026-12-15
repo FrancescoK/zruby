@@ -1103,7 +1103,7 @@ const LirAssembler = struct {
                 .dst = site.write(insn),
                 .cref = try site.read(x.cref),
             } }),
-            .get_global => |x| if (@import("../../ractor.zig").isLocalGlobal(x.name))
+            .get_global => |x| if (@import("../../ractor.zig").isLocalGlobalNamed(x.name))
                 try self.append(mem, insn, .{ .ldrrglobal = .{ .dst = site.write(insn), .name = x.name } })
             else
                 try self.append(mem, insn, .{ .ldrglobal = .{ .dst = site.write(insn), .name = x.name } }),

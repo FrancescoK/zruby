@@ -765,7 +765,7 @@ pub const RNumeric = struct {
 
     fn reverseEq(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (a.isNil() or a.isTrue() or a.isFalse() or a.isSymbol()) return Value.qfalse;
-        return Value.fromBool((try rt.funcall(a, rt.id_eq, &.{recv})).isTruthy());
+        return Value.fromBool((try rt.funcall(a, .@"==", &.{recv})).isTruthy());
     }
 
     pub fn builtinRationalRaw(rt: *Runtime, num: Value, den: Value) Error!Value {

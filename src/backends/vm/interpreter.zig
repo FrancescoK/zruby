@@ -2937,7 +2937,7 @@ pub const VM = struct {
                     else
                         null;
                     break :sup found orelse mm: {
-                        if (id != self.rt.id_method_missing) {
+                        if (id != .method_missing) {
                             if (self.rt.findMethodMissing(regs[0])) |m| {
                                 missing = id;
                                 break :mm m;
@@ -3375,8 +3375,8 @@ pub const VM = struct {
                         self.ec.sp = sp;
                         self.ec.fp = fp;
                         const iseq = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
-                        const self_call = info.name == self.rt.id_binding and info.flags.self_call and iseq.locals_escape;
-                        const kernel_call = info.name == self.rt.id_binding and regs[lir.arg(0)] == self.rt.mKernel and iseq.locals_escape;
+                        const self_call = info.name == .binding and info.flags.self_call and iseq.locals_escape;
+                        const kernel_call = info.name == .binding and regs[lir.arg(0)] == self.rt.mKernel and iseq.locals_escape;
                         const self_v = if (kernel_call) self.ec.stack[fp + frame_self] else regs[lir.arg(0)];
                         const made = if (self_call or kernel_call) eval_mod.frameBinding(self.rt, self_v, fp) else self.rt.raiseLocalsEscape("binding");
                         const result = made catch |err| {
@@ -4004,27 +4004,38 @@ pub const VM = struct {
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
-            .ldrglobal => {
+            .ldrglobal, .ldrrglobal => |op| {
                 const x: GetGlobal = @bitCast(v.words[pc]);
-                if (self.rt.ractor_id != 0) {
+                const sym = v.iseq.symbolIds()[x.sym];
+                if (op == .ldrglobal and self.rt.ractor_id != 0) {
                     self.ec.sp = sp;
-                    try self.intoHandler(self.rt.raiseGlobalAccess(v.iseq.symbolIds()[x.sym]), cursor, entry_sp);
+                    try self.intoHandler(self.rt.raiseGlobalAccess(sym), cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 }
-                regs[x.dst] = self.rt.globalGet(v.iseq.symbolIds()[x.sym]);
-                pc += 1;
-                continue :vm v.step(publish, pc);
-            },
-            .ldrrglobal => {
-                const x: GetGlobal = @bitCast(v.words[pc]);
-                regs[x.dst] = self.rt.globalGet(v.iseq.symbolIds()[x.sym]);
+                if (self.rt.globalAliasTarget(sym)) |target| if (target != sym) {
+                    self.ec.sp = sp;
+                    if (!publish) self.ec.pc = pc;
+                    const val = self.rt.rubyGlobalGetAliased(target);
+                    if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                    regs[x.dst] = val catch |err| {
+                        try self.intoHandler(err, cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    };
+                    v.reload();
+                    pc += 1;
+                    continue :vm v.step(publish, pc);
+                };
+                regs[x.dst] = self.rt.globalGetRaw(sym);
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
             .strglobal => {
                 const x: SetGlobal = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const wrote = self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                wrote catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4624,6 +4635,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
         .ivar => on.ivarDefined(rt, id),
         .gvar => blk: {
             try rt.checkGlobalAccess(id);
+            try rt.checkGlobalAccess(rt.resolveGlobalAlias(id));
             break :blk rt.globalDefined(id);
         },
         .cvar => on.cvarDefined(rt, id),
@@ -9032,7 +9044,7 @@ test "leaf methods return constants, self, or params without entering a frame an
     ));
 
     const rt = vm.runtime();
-    const init_m = rt.findInstanceMethod(rt.cBasicObject, rt.id_initialize).?;
+    const init_m = rt.findInstanceMethod(rt.cBasicObject, .initialize).?;
     try testing.expectEqual(RMethodDef.LeafKind.constant, init_m.cast(RMethod).body().leaf.kind);
     const leaf_c = rt.lookupConstant("Leaf").?;
     try testing.expectEqual(RMethodDef.LeafKind.constant, rt.findInstanceMethod(leaf_c, try rt.intern("f0")).?.cast(RMethod).body().leaf.kind);

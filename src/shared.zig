@@ -61,6 +61,8 @@ pub const Shared = struct {
     trap_lock: std.Io.Mutex = .init,
 
     global_variables: Value = Value.absent,
+    /// Built-in and `alias $new $old` global aliases: `IdTable` mapping `new_id -> Value.fromSymbolId(target_id)`.
+    global_aliases: Value = Value.absent,
 
     next_object_id: std.atomic.Value(u64) = .init(1),
     next_type_id: std.atomic.Value(u32) = .init(1),
