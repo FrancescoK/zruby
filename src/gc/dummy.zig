@@ -264,7 +264,7 @@ pub const Gc = struct {
     /// minus the C ABI bridge.
     root_ctx: ?*anyopaque = null,
     root_walk: ?RootWalk = null,
-    after_collect_hook: ?*const fn (*anyopaque) void = null,
+    after_collect_hook: ?*const fn (*anyopaque, bool) void = null,
 
     pub const VisitSlot = *const fn (visit_ctx: *anyopaque, slot: *Value) void;
     const RootWalk = *const fn (roots: *anyopaque, visit_ctx: *anyopaque, visit: VisitSlot) void;
@@ -294,9 +294,9 @@ pub const Gc = struct {
         self.root_walk = Walker(@TypeOf(roots)).walk;
         if (@typeInfo(@TypeOf(roots)) == .pointer and @hasDecl(std.meta.Child(@TypeOf(roots)), "afterCollect")) {
             self.after_collect_hook = struct {
-                fn f(ctx: *anyopaque) void {
+                fn f(ctx: *anyopaque, major: bool) void {
                     const r: @TypeOf(roots) = @ptrCast(@alignCast(ctx));
-                    r.afterCollect();
+                    r.afterCollect(major);
                 }
             }.f;
         } else {
@@ -391,6 +391,12 @@ pub const Gc = struct {
                 }
             };
             walk(roots, ctx, Bridge.f);
+        }
+
+        pub fn afterCollect(self: *const RegisteredRoots, major: bool) void {
+            if (self.gc.after_collect_hook) |hook| {
+                if (self.gc.root_ctx) |ctx| hook(ctx, major);
+            }
         }
     };
 
@@ -510,9 +516,6 @@ pub const Gc = struct {
     /// Clear the trigger after a collection. `collect` sizes the next to-space itself.
     pub fn afterCollect(self: *Gc, _: usize) void {
         self.gc_requested = false;
-        if (self.after_collect_hook) |hook| {
-            if (self.root_ctx) |ctx| hook(ctx);
-        }
     }
 
     pub fn deinit(self: *Gc, mem: std.mem.Allocator) void {
@@ -736,6 +739,10 @@ pub const Gc = struct {
         }
         self.runFinalizers();
         self.releaseCondemned();
+
+        if (@typeInfo(@TypeOf(roots)) == .pointer and @hasDecl(std.meta.Child(@TypeOf(roots)), "afterCollect")) {
+            roots.afterCollect(true);
+        }
 
         self.space_words = @max(initial_space_words, self.to.hp * heap_growth);
         if (self.gc_verify_barriers) self.reseedSanctioned();

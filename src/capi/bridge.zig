@@ -46,8 +46,20 @@ pub inline fn readSp() usize {
 threadlocal var active_rt: ?*Runtime = null;
 
 /// What `rb_gc_mark` uses when marking runs on a thread that never called
-/// into C, such as an MMTk worker.
-var mark_rt: ?*Runtime = null;
+/// into C, such as an MMTk GC worker. Refreshed whenever a `Shared` begins
+/// root scanning and cleared before `Shared.deinit` frees its `HandlePool`.
+var mark_pool: std.atomic.Value(?*HandlePool) = .init(null);
+
+pub fn setMarkPool(pool: ?*HandlePool) void {
+    mark_pool.store(pool, .release);
+}
+
+pub fn detachShared(shared: *@import("../shared.zig").Shared) void {
+    if (active_rt) |rt| {
+        if (rt.shared == shared) active_rt = null;
+    }
+    _ = mark_pool.cmpxchgStrong(&shared.c_handles, null, .acq_rel, .monotonic);
+}
 
 pub fn getActiveRuntime() *Runtime {
     return active_rt orelse @panic("C-API function called outside of active ZRuby runtime");
@@ -161,7 +173,7 @@ pub export var rb_output_fs: usize = Value.qnil.raw();
 
 pub fn initGlobals(rt: *Runtime) !void {
     setActiveRuntime(rt);
-    mark_rt = rt;
+    setMarkPool(&rt.shared.c_handles);
 
     const makeGlobal = struct {
         fn call(r: *Runtime, v: Value) !usize {
@@ -591,14 +603,12 @@ pub fn runCExtMark(
 }
 
 pub export fn rb_gc_mark(c_val: usize) callconv(.c) void {
-    const rt = active_rt orelse mark_rt orelse return;
-    const idx = HandlePool.decodeHandle(c_val) orelse return;
-    const slot = rt.shared.c_handles.getSlot(c_val) orelse return;
+    const pool = if (active_rt) |rt| &rt.shared.c_handles else mark_pool.load(.acquire) orelse return;
+    const slot = pool.getSlot(c_val) orelse return;
     slot.slot_flags |= hp.FLAG_MARKED;
     if (current_mark_visit) |visit| {
         if (slot.value.isHeapObject()) {
             visit(current_mark_ctx.?, &slot.value);
-            rt.shared.c_handles.by_value.put(rt.shared.c_handles.allocator, slot.value.raw(), idx) catch @panic("GC OOM");
         }
     }
 }

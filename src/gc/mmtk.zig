@@ -229,7 +229,16 @@ const mmtk_roots = struct {
     const gc_roots = @import("gc_roots.zig");
 
     fn register(roots: anytype) usize {
-        return gc_roots.addRootSource(.{ .ctx = roots, .walk = Walker(@TypeOf(roots)).walk });
+        const T = @TypeOf(roots);
+        const after_collect: ?gc_roots.AfterCollect = if (@typeInfo(T) == .pointer and @hasDecl(std.meta.Child(T), "afterCollect"))
+            Walker(T).afterCollect
+        else
+            null;
+        return gc_roots.addRootSource(.{
+            .ctx = roots,
+            .walk = Walker(T).walk,
+            .after_collect = after_collect,
+        });
     }
 
     fn unregister(slot: usize) void {
@@ -238,7 +247,7 @@ const mmtk_roots = struct {
 
     fn Walker(comptime T: type) type {
         return struct {
-            fn walk(ctx: *anyopaque, visit_ctx: *anyopaque, visit: gc_roots.CVisit) void {
+            fn walk(ctx: *anyopaque, major: bool, visit_ctx: *anyopaque, visit: gc_roots.CVisit) void {
                 const roots: T = @ptrCast(@alignCast(ctx));
                 // Bridge the source's comptime-visit contract to the C callback:
                 // hand MMTk the address of each root slot (heap objects only;
@@ -251,7 +260,16 @@ const mmtk_roots = struct {
                     }
                 };
                 var bridge = Bridge{ .visit = visit, .visit_ctx = visit_ctx };
-                roots.forEachRoot(&bridge, Bridge.f);
+                if (comptime @typeInfo(T) == .pointer and @hasDecl(std.meta.Child(T), "forEachRootWithKind")) {
+                    roots.forEachRootWithKind(major, &bridge, Bridge.f);
+                } else {
+                    roots.forEachRoot(&bridge, Bridge.f);
+                }
+            }
+
+            fn afterCollect(ctx: *anyopaque, major: bool) void {
+                const roots: T = @ptrCast(@alignCast(ctx));
+                roots.afterCollect(major);
             }
         };
     }

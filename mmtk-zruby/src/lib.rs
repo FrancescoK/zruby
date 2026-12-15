@@ -189,8 +189,11 @@ pub(crate) type ZRubyVisitSlot = extern "C" fn(visit_ctx: *mut c_void, slot_addr
 extern "C" {
     /// Enumerate every root of every Ractor and the shared ones, calling `visit`
     /// with the address of each reference-holding slot. Immediates are filtered out
-    /// in Zig.
-    pub(crate) fn zruby_scan_roots(visit_ctx: *mut c_void, visit: ZRubyVisitSlot);
+    /// in Zig. `major` is true when the collection covers the whole heap.
+    pub(crate) fn zruby_scan_roots(major: bool, visit_ctx: *mut c_void, visit: ZRubyVisitSlot);
+    /// Post-collection hook run from `process_weak_refs` once all tracing and
+    /// relocation are complete, while all mutators remain parked.
+    pub(crate) fn zruby_after_collect(major: bool);
     /// MMTk's `block_for_gc`, for the mutator whose TLS is `tls` (its `Heap`): stop
     /// every Ractor, or join a stop already under way, and return once the
     /// collection is over.

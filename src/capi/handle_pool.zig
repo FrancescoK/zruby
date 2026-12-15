@@ -295,15 +295,19 @@ pub const HandlePool = struct {
         return self.slotAt(idx);
     }
 
-    pub fn releaseIndex(self: *HandlePool, idx: u32) void {
-        const slot = self.slotAt(idx);
-        _ = self.by_value.remove(slot.value.raw());
+    fn releaseSlotWithoutMap(self: *HandlePool, slot: *HandleSlot, idx: u32) void {
         self.freeOwnedBuf(slot);
         slot.value = Value.absent;
         slot.cstr_len = self.freelist_head;
         slot.slot_flags = 0;
         self.freelist_head = idx;
         if (self.active_count > 0) self.active_count -= 1;
+    }
+
+    pub fn releaseIndex(self: *HandlePool, idx: u32) void {
+        const slot = self.slotAt(idx);
+        _ = self.by_value.remove(slot.value.raw());
+        self.releaseSlotWithoutMap(slot, idx);
     }
 
     pub inline fn isImmediate(c_val: usize) bool {
@@ -395,32 +399,43 @@ pub const HandlePool = struct {
 
     pub fn forEachRoot(self: *HandlePool, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         if (self.active_count == 0) return;
-        self.by_value.clearRetainingCapacity();
-        for (self.slabs.items, 0..) |slab, slab_i| {
-            const base_idx: u32 = @intCast(slab_i << SLAB_SHIFT);
-            for (slab, 0..) |*slot, slot_i| {
+        for (self.slabs.items) |slab| {
+            for (slab) |*slot| {
                 if ((slot.slot_flags & FLAG_IN_USE) != 0 and (slot.slot_flags & FLAG_MARKED) != 0) {
                     if (slot.value.isHeapObject()) {
                         visit(ctx, &slot.value);
-                        self.by_value.put(self.allocator, slot.value.raw(), base_idx + @as(u32, @intCast(slot_i))) catch @panic("GC OOM");
                     }
                 }
             }
         }
     }
 
-    pub fn sweep(self: *HandlePool) void {
+    /// Post-collection maintenance, run once all tracing and relocation have
+    /// finished while the world is still stopped. On major/full-heap GCs,
+    /// `sweep_unmarked` reclaims unmarked handles; on every GC, `by_value` is
+    /// rebuilt in one allocation-free pass from the final post-relocation
+    /// `slot.value` addresses.
+    pub fn afterCollect(self: *HandlePool, sweep_unmarked: bool) void {
         if (self.active_count == 0) return;
+        self.by_value.clearRetainingCapacity();
         for (self.slabs.items, 0..) |slab, slab_i| {
             const base_idx: u32 = @intCast(slab_i << SLAB_SHIFT);
             for (slab, 0..) |*slot, slot_i| {
-                if (slot.slot_flags & FLAG_IN_USE != 0) {
-                    if (slot.slot_flags & FLAG_MARKED == 0) {
-                        self.releaseIndex(base_idx + @as(u32, @intCast(slot_i)));
-                    }
+                if (slot.slot_flags & FLAG_IN_USE == 0) continue;
+                const idx = base_idx + @as(u32, @intCast(slot_i));
+                if (sweep_unmarked and (slot.slot_flags & FLAG_MARKED) == 0) {
+                    self.releaseSlotWithoutMap(slot, idx);
+                } else if (slot.value.isHeapObject()) {
+                    // Every surviving active slot was already present in `by_value`
+                    // before `clearRetainingCapacity`, so capacity is guaranteed.
+                    self.by_value.putAssumeCapacity(slot.value.raw(), idx);
                 }
             }
         }
+    }
+
+    pub fn sweep(self: *HandlePool) void {
+        self.afterCollect(true);
     }
 };
 
@@ -530,4 +545,129 @@ test "handle pool allows concurrent handle acquisition across OS threads" {
         try testing.expectEqual(expected, a);
         try testing.expectEqual(expected, b);
     }
+}
+
+test "handle pool sweeps unreachable handles and preserves deduplication across GC.start" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+    const rt = proc.runtime();
+    const pool = &rt.shared.c_handles;
+
+    const baseline = pool.active_count;
+
+    // Acquire the rooted handle first so allocating `tmp_str` below cannot sweep
+    // an unrooted `tmp_handle` before `GC.start` under `-Dgc-stress`.
+    var rooted_handle: usize = 0;
+    try pool.registerAddress(&rooted_handle);
+    defer pool.unregisterAddress(&rooted_handle);
+    const live_str = try rt.newString("survivor");
+    rooted_handle = try pool.toCValue(rt, live_str);
+    try testing.expectEqual(baseline + 1, pool.active_count);
+
+    // Acquire an unrooted temporary handle with an owned C string buffer.
+    const tmp_str = try rt.newString("ephemeral");
+    const tmp_handle = try pool.toCValue(rt, tmp_str);
+    _ = try pool.setSlotCStr(tmp_handle, "ephemeral");
+    try testing.expect(pool.isHandleSlot(tmp_handle));
+    try testing.expectEqual(baseline + 2, pool.active_count);
+
+    // Full-heap collection sweeps `tmp_handle` (and frees its owned cstr_buf)
+    // while keeping `rooted_handle` alive and updating `by_value` after relocation.
+    _ = try proc.evalString(mem, "GC.start");
+
+    try testing.expect(!pool.isHandleSlot(tmp_handle));
+    try testing.expect(pool.isHandleSlot(rooted_handle));
+    try testing.expectEqual(baseline + 1, pool.active_count);
+
+    // Deduplication must return the exact same handle for the post-GC object address.
+    const moved_val = pool.toValue(rooted_handle);
+    try testing.expectEqualStrings("survivor", moved_val.cast(RString).slice());
+    try testing.expectEqual(rooted_handle, try pool.toCValue(rt, moved_val));
+}
+
+test "handle pool rebuilds by_value after deferred relocation and preserves handles on minor GC" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+    const rt = proc.runtime();
+
+    var pool = HandlePool.init(mem);
+    defer pool.deinit();
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const s1 = scope.holdRef(try rt.newString("first"));
+    const s2 = scope.holdRef(try rt.newString("second"));
+    const h1 = try pool.toCValue(rt, s1.get());
+
+    // Simulate MMTk's deferred relocation: `forEachRoot` records the slot address,
+    // then the collector moves the object and updates `slot.*` before `afterCollect`.
+    var recorded_slot: ?*Value = null;
+    const Recorder = struct {
+        slot: *?*Value,
+        fn visit(self: *@This(), s: *Value) void {
+            self.slot.* = s;
+        }
+    };
+    var rec = Recorder{ .slot = &recorded_slot };
+    pool.forEachRoot(&rec, Recorder.visit);
+    try testing.expect(recorded_slot != null);
+    recorded_slot.?.* = s2.get();
+
+    // Minor GC (`sweep_unmarked = false`): even if unmarked, handle stays alive
+    // (protects handles held only by untraced mature RData), and `by_value` re-keys.
+    pool.clearMarks();
+    pool.afterCollect(false);
+    try testing.expect(pool.isHandleSlot(h1));
+    try testing.expectEqual(h1, try pool.toCValue(rt, s2.get()));
+    try testing.expect(pool.by_value.get(s1.get().raw()) == null);
+}
+
+test "handle pool keeps RData dmark handles alive across GC.start and sweeps them when dead" {
+    const data_mod = @import("../data.zig");
+    const bridge = @import("bridge.zig");
+
+    const Holder = struct {
+        handle: usize = 0,
+        fn dmark(ptr: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ptr orelse return));
+            bridge.rb_gc_mark(self.handle);
+        }
+    };
+
+    const dtype = data_mod.CRbDataType{
+        .wrap_struct_name = "handle_pool_test_rdata",
+        .function = .{ .dmark = Holder.dmark, .dfree = null, .dsize = null },
+    };
+
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+    const rt = proc.runtime();
+    const pool = &rt.shared.c_handles;
+
+    var holder = Holder{};
+    const sym = try rt.intern("$handle_pool_rdata_test");
+    {
+        const scope = rt.newScope();
+        defer scope.release();
+        const rdata = scope.holdRef(try data_mod.RData.initCExt(rt, rt.cObject, &dtype, &holder));
+        const str = try rt.newString("marked_by_rdata");
+        holder.handle = try pool.toCValue(rt, str);
+        try rt.globalSet(sym, rdata.get());
+    }
+
+    // While the RData is reachable, dmark -> rb_gc_mark keeps the handle alive
+    // (even on MMTk's GC worker thread) and preserves post-GC deduplication.
+    _ = try proc.evalString(mem, "GC.start");
+    try testing.expect(pool.isHandleSlot(holder.handle));
+    const moved = pool.toValue(holder.handle);
+    try testing.expectEqualStrings("marked_by_rdata", moved.cast(RString).slice());
+    try testing.expectEqual(holder.handle, try pool.toCValue(rt, moved));
+
+    // Once the RData becomes unreachable, the next major GC sweeps the handle.
+    try rt.globalSet(sym, Value.qnil);
+    _ = try proc.evalString(mem, "GC.start");
+    try testing.expect(!pool.isHandleSlot(holder.handle));
 }
