@@ -1,0 +1,2 @@
+incompatible(utf8-only):StringIO#external_encoding gets the encoding of the underlying String
+incompatible(utf8-only):StringIO#external_encoding changes to match string if string's encoding is changed

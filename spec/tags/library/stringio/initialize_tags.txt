@@ -1,0 +1,5 @@
+incompatible(utf8-only):StringIO#initialize when passed [Object, mode] truncates all the content if passed w mode
+incompatible(utf8-only):StringIO#initialize when passed [Object, mode] truncates all the content if passed IO::TRUNC mode
+incompatible(utf8-only):StringIO#initialize sets the encoding to Encoding.default_external when passed no arguments
+incompatible(utf8-only):StringIO#initialize sets the encoding to the encoding of the String when passed a String
+incompatible(utf8-only):StringIO#initialize sets the #external_encoding to the encoding of the String when passed a String

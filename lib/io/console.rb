@@ -58,6 +58,26 @@ class IO
 
   module Console
     VERSION = "0.8.2"
+
+    @stringio_methods = Module.new do
+      def getch
+        getc
+      end
+
+      def getpass(prompt = nil)
+        unless prompt.nil?
+          p_str = String.try_convert(prompt)
+          raise TypeError, "no implicit conversion of #{prompt.class} into String" if p_str.nil?
+          write(p_str)
+          flush
+        end
+        begin
+          gets("\n", chomp: true)
+        ensure
+          write("\n")
+        end
+      end
+    end
   end
 
   def raw min: nil, time: nil, intr: false
@@ -295,3 +315,5 @@ class IO
     @console
   end
 end
+
+::StringIO.include(IO::Console.instance_variable_get(:@stringio_methods)) if defined?(::StringIO)
