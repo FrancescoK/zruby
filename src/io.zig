@@ -134,14 +134,26 @@ fn writeOnceErrno(fd: i32, bytes: []const u8) union(enum) { ok: usize, again, er
     };
 }
 
-pub fn readOnce(fd: i32, buf: []u8) !?usize {
+fn readOnceErrno(fd: i32, buf: []u8) union(enum) { ok: usize, again, intr, err: std.c.E } {
     const n = std.c.read(fd, buf.ptr, buf.len);
-    if (n >= 0) return @intCast(n);
-    return switch (std.c.errno(n)) {
-        .AGAIN => null,
-        .INTR => @as(usize, 0),
-        else => error.ReadFailed,
+    if (n >= 0) return .{ .ok = @intCast(n) };
+    const e = std.c.errno(n);
+    return switch (e) {
+        .AGAIN => .again,
+        .INTR => .intr,
+        else => .{ .err = e },
     };
+}
+
+pub fn readOnce(fd: i32, buf: []u8) !?usize {
+    while (true) {
+        switch (readOnceErrno(fd, buf)) {
+            .ok => |n| return n,
+            .again => return null,
+            .intr => continue,
+            .err => return error.ReadFailed,
+        }
+    }
 }
 
 /// Put `fd` in non-blocking mode, so the chokepoints above can park on it instead of
@@ -718,16 +730,22 @@ pub fn builtinIoRead(rt: *Runtime, recv: Value, len_arg: Value, outbuf_arg: Valu
             continue;
         }
 
-        const got = readOnce(rio.fd, buf[len..cap]) catch
-            return rt.raiseWith(rt.eIOError, "IO read failed");
-        if (got) |n| {
-            if (n == 0) break; // EOF
-            len += n;
-        } else {
-            try rt.checkThreadInterrupt(true);
-            waited = true;
-            try parkIo(rt, rio, .read, "IO read failed");
-            try rt.checkInterruptsBlocking();
+        switch (readOnceErrno(rio.fd, buf[len..cap])) {
+            .ok => |n| {
+                if (n == 0) break; // EOF
+                len += n;
+            },
+            .again => {
+                try rt.checkThreadInterrupt(true);
+                waited = true;
+                try parkIo(rt, rio, .read, "IO read failed");
+                try rt.checkInterruptsBlocking();
+            },
+            .intr => {
+                try rt.checkInterruptsBlocking();
+                continue;
+            },
+            .err => |e| return errno.raise(rt, e, "read(2)", null),
         }
     }
     if (want == null) {

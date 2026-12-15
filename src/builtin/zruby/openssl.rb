@@ -91,17 +91,17 @@ module ZRuby
 
         #: (untyped, untyped) -> String
         def digest name, data
-          new(name, data).digest
+          new(name).digest(data)
         end
 
         #: (untyped, untyped) -> String
         def hexdigest name, data
-          new(name, data).hexdigest
+          new(name).hexdigest(data)
         end
 
         #: (untyped, untyped) -> String
         def base64digest name, data
-          new(name, data).base64digest
+          OpenSSL.__base64_encode(digest(name, data))
         end
       end
 
@@ -114,7 +114,33 @@ module ZRuby
 
       #: (Digest) -> self
       def initialize_copy orig
+        super
         Primitive.rb_openssl_digest_copy(self, orig)
+      end
+
+      #: () -> self
+      def dup
+        d = Primitive.rb_openssl_digest_alloc(self.class)
+        Primitive.rb_obj_init_copy d, self
+        Primitive.send d, :initialize_dup, self
+        d
+      end
+
+      #: (?freeze: bool?) -> self
+      def clone freeze: nil
+        unless nil.equal?(freeze) || true.equal?(freeze) || false.equal?(freeze)
+          raise ArgumentError, "unexpected value for freeze: #{freeze.class}"
+        end
+        d = Primitive.rb_openssl_digest_alloc(self.class)
+        Primitive.rb_obj_init_copy d, self
+        Primitive.rb_obj_clone_singleton_class d, self
+        if nil.equal?(freeze)
+          Primitive.send d, :initialize_clone, self
+        else
+          Primitive.send d, :initialize_clone, self, freeze: freeze
+        end
+        d.freeze if true.equal?(freeze) || (nil.equal?(freeze) && frozen?)
+        d
       end
 
       #: () -> self
@@ -130,8 +156,8 @@ module ZRuby
       alias << update
 
       #: (?untyped) -> String
-      def digest data = nil
-        if data.nil?
+      def digest data = (no_data = true; nil)
+        if no_data
           Primitive.rb_openssl_digest_finish(self)
         else
           s = OpenSSL.__coerce_str(data)
@@ -151,8 +177,8 @@ module ZRuby
       end
 
       #: (?untyped) -> String
-      def hexdigest data = nil
-        OpenSSL.__hex_encode(digest(data))
+      def hexdigest data = (no_data = true; nil)
+        OpenSSL.__hex_encode(no_data ? digest : digest(data))
       end
       alias to_s hexdigest
 
@@ -163,7 +189,7 @@ module ZRuby
 
       #: (?untyped) -> String
       def base64digest data = nil
-        OpenSSL.__base64_encode(digest(data))
+        OpenSSL.__base64_encode(data ? digest(data) : digest)
       end
 
       #: () -> String
@@ -190,7 +216,7 @@ module ZRuby
 
       #: (untyped) -> bool
       def == other
-        if other.is_a?(Digest)
+        if other.is_a?(Digest) || (defined?(::Digest::Instance) && other.is_a?(::Digest::Instance))
           digest == other.digest
         else
           s = String.try_convert(other)
@@ -204,6 +230,13 @@ module ZRuby
         "#<#{self.class.name}: #{hexdigest}>"
       end
 
+      private
+
+      #: () -> String
+      def finish
+        Primitive.rb_openssl_digest_finish(self)
+      end
+
       class MD5 < Digest
         #: (?untyped) -> void
         def initialize data = nil
@@ -212,17 +245,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
 
@@ -234,17 +267,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
 
@@ -256,17 +289,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
 
@@ -278,17 +311,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
 
@@ -300,17 +333,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
 
@@ -322,17 +355,17 @@ module ZRuby
 
         #: (untyped) -> String
         def self.digest data
-          new(data).digest
+          new.digest(data)
         end
 
         #: (untyped) -> String
         def self.hexdigest data
-          new(data).hexdigest
+          new.hexdigest(data)
         end
 
         #: (untyped) -> String
         def self.base64digest data
-          new(data).base64digest
+          OpenSSL.__base64_encode(digest(data))
         end
       end
     end
