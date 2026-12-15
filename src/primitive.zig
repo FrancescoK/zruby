@@ -376,6 +376,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_ractor_monitor", @import("ractor.zig").primitiveMonitor, .top).leaf(),
     Builtin.of("rb_ractor_unmonitor", @import("ractor.zig").primitiveUnmonitor, .top).leaf(),
     Builtin.of("rb_exc_rescuable_p", excRescuable, .initMany(&.{ .true_, .false_ })).leaf(),
+    Builtin.of("rb_gvar_alias", @import("runtime.zig").Runtime.primitiveGvarAlias, .initOne(.nil)).leaf(),
     Builtin.of("rb_gvar_check", @import("runtime.zig").Runtime.primitiveGvarCheck, .top),
     Builtin.of("rb_errat_get", @import("runtime.zig").Runtime.primitiveErratGet, .top),
     Builtin.of("rb_errat_set", @import("runtime.zig").Runtime.primitiveErratSet, .top),
@@ -1037,8 +1038,7 @@ fn rescueClass(rt: *Runtime, class: Value) Error!Value {
 /// `$!`: the exception being handled, as Ruby sees it. A `throw` or `break` on its
 /// way out is no exception at all, and a fatal error shows the one it carries.
 fn errinfoVisible(rt: *Runtime, exc: Value) Error!Value {
-    if (exc.isHeapObject() and (exc.classOf() == rt.cThrowData or exc.classOf() == rt.cThreadKill or exc.classOf() == rt.cClassBreak or exc.classOf() == rt.cClassNext)) return .qnil;
-    return rt.unwrapFatal(exc);
+    return rt.visibleErrinfo(exc);
 }
 
 fn addressOf(_: *Runtime, obj: Value) Error!Value {

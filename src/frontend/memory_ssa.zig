@@ -328,7 +328,6 @@ const IvarBase = union(enum) {
 pub const Address = union(enum) {
     local: struct { ep: *Insn, offset: u16 },
     ivar: struct { base: IvarBase, name: []const u8 },
-    global: struct { name: []const u8 },
     self,
 
     /// Whether these two might name the same storage. Note what is *not* provable:
@@ -339,7 +338,6 @@ pub const Address = union(enum) {
             // Slot i and slot j are different slots whether or not the frames are.
             .local => |a| other == .local and a.offset == other.local.offset,
             .ivar => |a| other == .ivar and std.mem.eql(u8, a.name, other.ivar.name),
-            .global => |a| other == .global and std.mem.eql(u8, a.name, other.global.name),
             .self => other == .self,
         };
     }
@@ -354,7 +352,6 @@ pub const Address = union(enum) {
             .ivar => |a| other == .ivar and
                 std.meta.eql(a.base.canonical(), other.ivar.base.canonical()) and
                 std.mem.eql(u8, a.name, other.ivar.name),
-            .global => |a| other == .global and std.mem.eql(u8, a.name, other.global.name),
             .self => other == .self,
         };
     }
@@ -374,7 +371,6 @@ pub const Address = union(enum) {
                 }
                 h.update(a.name);
             },
-            .global => |a| h.update(a.name),
             .self => {},
         }
     }
@@ -387,7 +383,6 @@ fn loadAddress(insn: *Insn) ?Address {
         .getlocal => |x| .{ .local = .{ .ep = x.ep, .offset = x.offset } },
         .getiv => |x| .{ .ivar = .{ .base = .{ .object = x.recv }, .name = x.name } },
         .getselfiv => |x| .{ .ivar = .{ .base = .self, .name = x.name } },
-        .get_global => |x| .{ .global = .{ .name = x.name } },
         .loadself => .self,
         else => null,
     };
@@ -408,9 +403,11 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .setiv => |x| .{ .slot = .{ .ivar = .{ .base = .{ .object = x.recv }, .name = x.name } } },
         .setselfiv => |x| .{ .slot = .{ .ivar = .{ .base = .self, .name = x.name } } },
         .setclassiv => |x| .{ .slot = .{ .ivar = .{ .base = .{ .object = x.recv }, .name = x.name } } },
-        .set_global => |x| .{ .slot = .{ .global = .{ .name = x.name } } },
         .aset, .hset => .element,
 
+        // Global writes may target an aliased setter (e.g. `$@`, `$stdout`, `$VERBOSE`)
+        // that runs Ruby or transforms the stored value, so treat them as opaque.
+        .set_global,
         .alen,
         .aget,
         .hget,
@@ -512,7 +509,6 @@ fn storedValue(insn: *Insn) ?*Insn {
         .setlocal => |x| x.value,
         .setiv => |x| x.value,
         .setselfiv => |x| x.value,
-        .set_global => |x| x.value,
         else => null,
     };
 }
@@ -739,7 +735,7 @@ pub fn hasLoad(blocks: []const *BasicBlock) bool {
     return false;
 }
 
-/// Forwarding pass over loads: `getlocal`, `getiv`, and `get_global`.
+/// Forwarding pass over loads: `getlocal` and `getiv`.
 pub fn eliminateRedundantLoads(
     mem: std.mem.Allocator,
     blocks: []const *BasicBlock,
@@ -907,7 +903,7 @@ test "Scope: loop header phi captures pre-loop and back-edge memory versions" {
 
     // header
     scope.setCurrentBlock(b_header);
-    const cond_val = try scope.pushGetGlobalVariable("$c");
+    const cond_val = try scope.pushGetParam(0);
     try scope.pushCond(cond_val, b_body, b_exit);
 
     // body

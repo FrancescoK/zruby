@@ -136,9 +136,8 @@ pub fn methodMissingDefault(rt: *Runtime, recv: Value, args: []const Value) Erro
 pub const AllocFn = *const fn (*Runtime, Value) Error!Value;
 pub const CextAllocFn = *const fn (usize) callconv(.c) usize;
 
-/// Global names that are another name for one global. The compiler stores the
-/// global under the name on the right.
-pub const global_aliases = std.StaticStringMap([]const u8).initComptime(.{
+/// Built-in global aliases populated into `shared.global_aliases` at boot.
+const builtin_global_aliases = [_]struct { []const u8, []const u8 }{
     .{ "$:", "$LOAD_PATH" },
     .{ "$-I", "$LOAD_PATH" },
     .{ "$\"", "$LOADED_FEATURES" },
@@ -149,7 +148,7 @@ pub const global_aliases = std.StaticStringMap([]const u8).initComptime(.{
     .{ "$-d", "$DEBUG" },
     .{ "$-v", "$VERBOSE" },
     .{ "$-w", "$VERBOSE" },
-});
+};
 
 /// What `Primitive.rb_gvar_check` does before a global, by its canonical name, is
 /// stored.
@@ -161,12 +160,25 @@ pub const global_setters = std.StaticStringMap(GlobalSetter).initComptime(.{
     .{ "$LOADED_FEATURES", .read_only }, .{ "$-a", .read_only },
     .{ "$-l", .read_only },             .{ "$-p", .read_only },
     .{ "$-W", .read_only },             .{ "$FILENAME", .read_only },
-    .{ "$*", .read_only },              .{ "$/", .string },
-    .{ "$,", .string },                 .{ "$\\", .string },
-    .{ "$;", .string_or_regexp },       .{ "$stdout", .writer },
-    .{ "$stderr", .writer },            .{ "$0", .program_name },
-    .{ "$-i", .inplace },               .{ "$VERBOSE", .verbose },
+    .{ "$*", .read_only },              .{ "$<", .read_only },
+    .{ "$/", .string },                 .{ "$,", .string },
+    .{ "$\\", .string },                .{ "$;", .string_or_regexp },
+    .{ "$stdout", .writer },            .{ "$stderr", .writer },
+    .{ "$0", .program_name },           .{ "$-i", .inplace },
+    .{ "$VERBOSE", .verbose },
 });
+
+/// Map `$&`, `` $` ``, `$'`, `$+` to the backref slice they read, or null.
+pub fn backrefForGlobalName(name: []const u8) ?regexp.Backref {
+    if (name.len != 2 or name[0] != '$') return null;
+    return switch (name[1]) {
+        '&' => .{ .kind = .group, .n = 0 },
+        '`' => .{ .kind = .pre },
+        '\'' => .{ .kind = .post },
+        '+' => .{ .kind = .last },
+        else => null,
+    };
+}
 
 /// The strings `rt.string_lut` holds: `0.to_s` through `(len - 1).to_s`, interned. A
 /// literal like `nil.to_s`'s is already one interned string in its method's bytecode,
@@ -459,7 +471,7 @@ pub const Runtime = struct {
         }
         inline for (.{ "$VERBOSE", "$DEBUG", "$/", "$$" }) |name| {
             const id = try self.intern(name);
-            try self.globalSet(id, parent.globalGet(id));
+            try self.globalSet(id, parent.globalGetRaw(id));
         }
     }
 
@@ -741,7 +753,16 @@ pub const Runtime = struct {
         // `ARGV`: empty here, because the command line is the caller's to know. An
         // embedder that has one fills it in with `pushArgv`, the way `ruby -e ''`
         // still leaves the program an empty Array to read.
-        _ = try self.defineConst("ARGV", try RArray.init(self, 0, self.cArray));
+        {
+            const scope = self.newScope();
+            defer scope.release();
+            const argv = scope.holdRef(try self.defineConst("ARGV", try RArray.init(self, 0, self.cArray)));
+            try self.globalSet(try self.intern("$*"), argv.get());
+            try self.globalSet(try self.intern("$."), Value.fromInt(0));
+            inline for (builtin_global_aliases) |pair| {
+                try self.setGlobalAlias(try self.intern(pair[0]), try self.intern(pair[1]));
+            }
+        }
 
         try self.defineVersionConsts();
 
@@ -1379,9 +1400,95 @@ pub const Runtime = struct {
         return self.raisef(self.eRactorIsolationError, "can not access global variable {s} from non-main Ractor", .{self.shared.symbols.nameOf(id)});
     }
 
-    pub fn rubyGlobalSet(self: *Runtime, id: SymbolId, val: Value) !void {
+    /// Filter an exception value the way Ruby's `$!` sees it (internal control-flow
+    /// markers hidden, fatal errors unwrapped).
+    pub fn visibleErrinfo(self: *Runtime, exc: Value) Value {
+        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext)) return .qnil;
+        return self.unwrapFatal(exc);
+    }
+
+    pub fn errinfoVisible(self: *Runtime) Value {
+        return self.visibleErrinfo(self.ec().errinfo);
+    }
+
+    /// Runtime alias target for `id`, or null if `id` is not in `shared.global_aliases`.
+    pub fn globalAliasTarget(self: *const Runtime, id: SymbolId) ?SymbolId {
+        const table = @atomicLoad(Value, &self.shared.global_aliases, .acquire);
+        if (!table.isHeapObject()) return null;
+        const target = table.cast(IdTable).get(id) orelse return null;
+        return target.toSymbolId();
+    }
+
+    pub fn resolveGlobalAlias(self: *const Runtime, id: SymbolId) SymbolId {
+        return self.globalAliasTarget(id) orelse id;
+    }
+
+    fn setGlobalAlias(self: *Runtime, new_id: SymbolId, target_id: SymbolId) !void {
+        const slot = &self.shared.global_aliases;
+        if (!slot.*.isHeapObject()) @atomicStore(Value, slot, try IdTable.initDefault(self), .release);
+        const target_val = Value.fromSymbolId(target_id);
+        slot.*.cast(IdTable).put(self.heap, new_id, target_val) catch |err| switch (err) {
+            error.FullTable => {
+                @atomicStore(Value, slot, try slot.*.cast(IdTable).grow(self), .release);
+                slot.*.cast(IdTable).put(self.heap, new_id, target_val) catch unreachable;
+            },
+        };
+    }
+
+    /// `Primitive.rb_gvar_alias(new_name, old_name)`: `alias $new $old`.
+    pub fn primitiveGvarAlias(self: *Runtime, new_sym: Value, old_sym: Value) Error!Value {
+        if (self.ractor_id != 0) {
+            return self.raiseWith(self.eRactorIsolationError, "can not access global variables from non-main Ractors");
+        }
+        const target = self.resolveGlobalAlias(old_sym.toSymbolId());
+        try self.setGlobalAlias(new_sym.toSymbolId(), target);
+        return Value.qnil;
+    }
+
+    /// Read a global whose name resolved through `shared.global_aliases` to `target`.
+    /// May allocate (backref substrings) or dispatch Ruby (`$@` -> `backtrace`).
+    pub fn rubyGlobalGetAliased(self: *Runtime, target: SymbolId) Error!Value {
+        try self.checkGlobalAccess(target);
+        const name = self.shared.symbols.nameOf(target);
+        if (std.mem.eql(u8, name, "$!")) return self.errinfoVisible();
+        if (std.mem.eql(u8, name, "$@")) return self.primitiveErratGet(self.errinfoVisible());
+        if (std.mem.eql(u8, name, "$~")) return self.backref();
+        if (backrefForGlobalName(name)) |which| return regexp.readBackref(self, which);
+        return self.globalGetRaw(target);
+    }
+
+    pub fn rubyGlobalSet(self: *Runtime, id: SymbolId, val: Value) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(val);
         try self.checkGlobalAccess(id);
-        try self.globalSet(id, val);
+        const target = self.resolveGlobalAlias(id);
+        if (target != id) {
+            try self.checkGlobalAccess(target);
+            const tname = self.shared.symbols.nameOf(target);
+            if (std.mem.eql(u8, tname, "$~")) {
+                _ = try regexp.backrefSet(self, held.get());
+                return;
+            }
+            if (std.mem.eql(u8, tname, "$@")) {
+                _ = try self.primitiveErratSet(self.errinfoVisible(), held.get());
+                return;
+            }
+            const name = self.shared.symbols.nameOf(id);
+            if (backrefForGlobalName(tname) != null) {
+                return self.raisef(self.eNameError, "{s} is a read-only variable", .{name});
+            }
+            // If `id` itself is in `global_setters`, the compiler already emitted
+            // `Primitive.rb_gvar_check` for this store; do not run the setter twice.
+            if (!global_setters.has(name)) {
+                if (global_setters.get(tname)) |setter| {
+                    const checked = try self.applyGlobalSetter(name, setter, held.get());
+                    try self.globalSet(target, checked);
+                    return;
+                }
+            }
+        }
+        try self.globalSet(target, held.get());
     }
 
     /// The table `id` lives in for this Ractor. Only main writes the shared one, so
@@ -1391,20 +1498,26 @@ pub const Runtime = struct {
         return &self.shared.global_variables;
     }
 
-    pub fn globalGet(self: *Runtime, id: SymbolId) Value {
+    pub fn globalGetRaw(self: *Runtime, id: SymbolId) Value {
         if (id == self.id_last_status) return self.scheduler.current.last_status;
         const table = @atomicLoad(Value, self.globalTable(id), .acquire);
         if (!table.isHeapObject()) return Value.qnil;
         return table.cast(IdTable).get(id) orelse Value.qnil;
     }
 
+    pub fn globalGet(self: *Runtime, id: SymbolId) Value {
+        return self.globalGetRaw(self.resolveGlobalAlias(id));
+    }
+
     pub fn globalDefined(self: *Runtime, id: SymbolId) bool {
-        if (id == self.id_last_status) return true;
-        const name = self.shared.symbols.nameOf(id);
-        if (std.mem.eql(u8, name, "$!") or std.mem.eql(u8, name, "$~")) return true;
-        const table = @atomicLoad(Value, self.globalTable(id), .acquire);
+        const target = self.resolveGlobalAlias(id);
+        if (target == self.id_last_status) return true;
+        const name = self.shared.symbols.nameOf(target);
+        if (std.mem.eql(u8, name, "$!") or std.mem.eql(u8, name, "$~") or std.mem.eql(u8, name, "$@")) return true;
+        if (backrefForGlobalName(name) != null) return true;
+        const table = @atomicLoad(Value, self.globalTable(target), .acquire);
         if (!table.isHeapObject()) return false;
-        return table.cast(IdTable).get(id) != null;
+        return table.cast(IdTable).get(target) != null;
     }
 
     pub fn globalSet(self: *Runtime, id: SymbolId, val: Value) !void {
@@ -1447,11 +1560,19 @@ pub const Runtime = struct {
                     ctx.err = e;
                 };
             }
+
+            fn addAlias(ctx: *@This(), id: SymbolId, entry: IdTable.Entry) error{OutOfMemory}!void {
+                ctx.add(id);
+                ctx.add(entry.value.toSymbolId());
+                if (ctx.err) |e| return e;
+            }
         };
 
         var collector: Collector = .{ .mem = self.mem, .list = &ids };
         const shared_tbl = @atomicLoad(Value, &self.shared.global_variables, .acquire);
         if (shared_tbl.isHeapObject()) shared_tbl.cast(IdTable).forEachKey(&collector, Collector.add);
+        const alias_tbl = @atomicLoad(Value, &self.shared.global_aliases, .acquire);
+        if (alias_tbl.isHeapObject()) try alias_tbl.cast(IdTable).forEachEntry(&collector, Collector.addAlias);
         if (self.ractor_id != 0 and self.ractor_globals.isHeapObject()) {
             self.ractor_globals.cast(IdTable).forEachKey(&collector, Collector.add);
         }
@@ -1459,9 +1580,6 @@ pub const Runtime = struct {
 
         collector.add(self.id_last_status);
         inline for (.{ "$!", "$~" }) |name| {
-            collector.add(try self.intern(name));
-        }
-        for (global_aliases.keys()) |name| {
             collector.add(try self.intern(name));
         }
         if (collector.err) |e| return e;
@@ -1472,28 +1590,23 @@ pub const Runtime = struct {
         return ary;
     }
 
-    /// `Primitive.rb_gvar_check(name, val)`: what assigning `val` to the special
-    /// global `name` stores. Raises the way Ruby's setter for it does.
-    pub fn primitiveGvarCheck(self: *Runtime, name: Value, val: Value) Error!Value {
+    fn applyGlobalSetter(self: *Runtime, display_name: []const u8, setter: GlobalSetter, val: Value) Error!Value {
         const scope = self.newScope();
         defer scope.release();
         const held = scope.holdRef(val);
-        const str = self.shared.symbols.nameOf(name.toSymbolId());
-        const canonical = global_aliases.get(str) orelse str;
-        try self.checkGlobalAccess(try self.intern(canonical));
         const v = held.get();
-        switch (global_setters.get(canonical).?) {
-            .read_only => return self.raisef(self.eNameError, "{s} is a read-only variable", .{str}),
+        switch (setter) {
+            .read_only => return self.raisef(self.eNameError, "{s} is a read-only variable", .{display_name}),
             .string => if (!v.isNil() and !v.isString()) {
-                return self.raisef(self.eTypeError, "value of {s} must be String", .{str});
+                return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
             },
             .string_or_regexp => if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
-                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{str});
+                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
             },
             .writer => {
                 const write = Value.fromSymbolId(try self.intern("write"));
                 if (!try RObject.respondTo(self, held.get(), write, false)) {
-                    return self.raisef(self.eTypeError, "{s} must have write method, {s} given", .{ str, self.nameOfClassOf(held.get()) });
+                    return self.raisef(self.eTypeError, "{s} must have write method, {s} given", .{ display_name, self.nameOfClassOf(held.get()) });
                 }
             },
             .program_name => {
@@ -1505,6 +1618,18 @@ pub const Runtime = struct {
             .verbose => if (!v.isNil()) return Value.fromBool(v.isTruthy()),
         }
         return held.get();
+    }
+
+    /// `Primitive.rb_gvar_check(name, val)`: what assigning `val` to the special
+    /// global `name` stores. Raises the way Ruby's setter for it does.
+    pub fn primitiveGvarCheck(self: *Runtime, name: Value, val: Value) Error!Value {
+        const id = name.toSymbolId();
+        try self.checkGlobalAccess(id);
+        const target = self.resolveGlobalAlias(id);
+        try self.checkGlobalAccess(target);
+        const tname = self.shared.symbols.nameOf(target);
+        const setter = global_setters.get(tname) orelse return val;
+        return self.applyGlobalSetter(self.shared.symbols.nameOf(id), setter, val);
     }
 
     /// `Primitive.rb_errat_get(exc)`: `$@`, the backtrace of `$!`.

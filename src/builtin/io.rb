@@ -1288,6 +1288,7 @@ class IO
 end
 
 ARGF = Object.new
+$< = ARGF
 
 class << ARGF
   include Enumerable
