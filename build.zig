@@ -879,6 +879,10 @@ pub fn build(b: *std.Build) void {
         .source_dir = b.path("test/cruby/lib"),
         .install_dir = .{ .custom = ruby_lib_dir },
         .install_subdir = "",
+        // Our lib/cgi/escape.rb replaces CRuby's pure-Ruby fallback, which
+        // expects the cgi/escape.so C extension for StringValue coercion,
+        // mutable-copy returns, and binary-safe unescaping.
+        .exclude_extensions = &.{"cgi/escape.rb"},
     });
     b.installDirectory(.{
         .source_dir = b.path("lib"),
