@@ -151,4 +151,56 @@ class TestStableSort < ZRuby::TestCase
     assert_raise(ArgumentError) { [1.0, Float::NAN, 2.0].sort }
     assert_raise(ArgumentError) { [Float::NAN, 1.0].sort }
   end
+
+  class CustomEachArray < Array
+    def each
+      super { |x| yield x * 10 }
+    end
+  end
+
+  class PlainSubArray < Array
+  end
+
+  class HeapCmpResult
+    def initialize val
+      @val = val
+    end
+
+    def > other
+      _garbage = "a" * 128
+      @val > other
+    end
+
+    def < other
+      _garbage = "b" * 128
+      @val < other
+    end
+  end
+
+  def test_sort_by_respects_custom_each_on_array_subclass_and_singleton
+    sub = CustomEachArray.new([3, 1, 2])
+    assert_equal [10, 20, 30], sub.sort_by { |x| x }
+    assert_equal [10, 20, 30], sub.sort_by! { |x| x }
+
+    plain_sub = PlainSubArray.new([3, 1, 2])
+    assert_equal [1, 2, 3], plain_sub.sort_by { |x| x }
+    assert_equal [1, 2, 3], plain_sub.sort_by! { |x| x }
+
+    sing = [3, 1, 2]
+    def sing.each
+      super { |x| yield x * 10 }
+    end
+    assert_equal [10, 20, 30], sing.sort_by { |x| x }
+    assert_equal [10, 20, 30], sing.sort_by! { |x| x }
+  end
+
+  def test_sort_with_heap_comparator_result_that_allocates
+    items = Array.new(40) { |seq| Item.new((seq * 17) % 7, seq) }
+    sorted = items.sort { |a, b| HeapCmpResult.new(a.key - b.key) }
+    assert_stable sorted, ->(x) { x.key }
+
+    big = 1 << 80
+    big_sorted = items.sort { |a, b| (a.key - b.key) * big }
+    assert_stable big_sorted, ->(x) { x.key }
+  end
 end

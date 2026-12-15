@@ -466,22 +466,24 @@ module Enumerable
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def sort_by
     return to_enum(:sort_by) { enum_size } unless block_given?
-    keys = []
-    vals = []
-    if Primitive.rb_builtin_is_array(self)
+    if Primitive.rb_builtin_is_array(self) && Primitive.rb_builtin_method_p(self, ::Array, :each)
+      a_keys = []
+      a_vals = []
       i = 0
       while i < length
         item = self[i]
-        keys << yield(item)
-        vals << item
+        a_keys << yield(item)
+        a_vals << item
         i = i.saturating_succ
       end
-    else
-      each do |item, argc|
-        Primitive.pack_args
-        keys << yield(item)
-        vals << item
-      end
+      return Primitive.rb_ary_sort_by(a_keys, a_vals)
+    end
+    keys = []
+    vals = []
+    each do |item, argc|
+      Primitive.pack_args
+      keys << yield(item)
+      vals << item
     end
     Primitive.rb_ary_sort_by(keys, vals)
   end

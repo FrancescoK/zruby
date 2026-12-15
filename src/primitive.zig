@@ -308,6 +308,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_range_init", @import("range.zig").RRange.primRangeInit, .top).leaf(),
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
+    Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
@@ -801,6 +802,12 @@ fn methodKlass(_: *Runtime, m: Value) Error!Value {
 
 fn methodBodyOwner(_: *Runtime, m: Value) Error!Value {
     return m.cast(method.RMethodObj).entry.cast(method.RMethod).owner;
+}
+
+fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Value {
+    const found = rt.findMethod(recv, mid.toSymbolId()) orelse return Value.qfalse;
+    const m = found.cast(method.RMethod);
+    return Value.fromBool(m.builtin and m.owner == owner);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the

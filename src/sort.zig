@@ -3,8 +3,6 @@ const Value = @import("value.zig").Value;
 const RArray = @import("array.zig").RArray;
 const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RString = @import("string.zig").RString;
-const RMethod = @import("method.zig").RMethod;
-const RISeq = @import("iseq.zig").RISeq;
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
@@ -38,51 +36,23 @@ fn computeMinRun(n_in: usize) usize {
     return n + r;
 }
 
-fn isBuiltinCmp(rt: *Runtime, cls: Value, cmp_id: SymbolId) bool {
-    const m = rt.findInstanceMethod(cls, cmp_id) orelse return false;
-    const entry = m.cast(RMethod);
-    if (entry.owner != cls) return false;
-    const def = entry.body();
-    if (cls == rt.cString) return def.kind == .native;
-    if (def.kind != .iseq) return false;
-    const path = def.code.iseq.cast(RISeq).origin_path;
-    if (@backingInt(path) == 0) return false;
-    return std.mem.startsWith(u8, rt.id2name(path), "<internal:");
+fn matchesFastKind(comptime kind: FastKind, rt: *Runtime, v: Value) bool {
+    return switch (kind) {
+        .fixnum => v.isFixnum(),
+        .symbol => v.isSymbol(),
+        .string => v.isString() and v.header().class == rt.cString,
+        .float => v.isFloat() and (!v.isHeapObject() or v.header().class == rt.cFloat) and !std.math.isNan(v.floatValue()),
+        .none => unreachable,
+    };
 }
 
-fn detectFastKind(rt: *Runtime, slice: []const Value, cmp_id: SymbolId) FastKind {
-    const first = slice[0];
-    if (first.isFixnum()) {
-        if (!isBuiltinCmp(rt, rt.cInteger, cmp_id)) return .none;
-        for (slice[1..]) |v| {
-            if (!v.isFixnum()) return .none;
+fn detectFastKind(rt: *Runtime, slice: []const Value) FastKind {
+    if (rt.relaxed) return .none;
+    inline for (.{ FastKind.fixnum, FastKind.string, FastKind.symbol, FastKind.float }) |kind| {
+        if (matchesFastKind(kind, rt, slice[0])) {
+            for (slice[1..]) |v| if (!matchesFastKind(kind, rt, v)) return .none;
+            return kind;
         }
-        return .fixnum;
-    }
-    if (first.isString() and first.header().class == rt.cString) {
-        if (!isBuiltinCmp(rt, rt.cString, cmp_id)) return .none;
-        for (slice[1..]) |v| {
-            if (!v.isString() or v.header().class != rt.cString) return .none;
-        }
-        return .string;
-    }
-    if (first.isSymbol()) {
-        if (!isBuiltinCmp(rt, rt.cSymbol, cmp_id)) return .none;
-        for (slice[1..]) |v| {
-            if (!v.isSymbol()) return .none;
-        }
-        return .symbol;
-    }
-    if (first.isFloat()) {
-        if (first.isHeapObject() and first.header().class != rt.cFloat) return .none;
-        if (std.math.isNan(first.floatValue())) return .none;
-        if (!isBuiltinCmp(rt, rt.cFloat, cmp_id)) return .none;
-        for (slice[1..]) |v| {
-            if (!v.isFloat()) return .none;
-            if (v.isHeapObject() and v.header().class != rt.cFloat) return .none;
-            if (std.math.isNan(v.floatValue())) return .none;
-        }
-        return .float;
     }
     return .none;
 }
@@ -108,37 +78,25 @@ pub fn primitiveArySort(rt: *Runtime, ary_in: Value, blk_in: Value) Error!Value 
     const n = out.ptr().len();
     if (n <= 1) return out.get();
 
-    const cmp_id = try rt.intern("<=>");
     if (blk.get().isNil()) {
         const items = out.ptr().slice();
-        switch (detectFastKind(rt, items, cmp_id)) {
-            .fixnum => {
-                try NativeTimsort(.fixnum, false).sort(rt, items, &.{});
-                return out.get();
-            },
-            .float => {
-                try NativeTimsort(.float, false).sort(rt, items, &.{});
-                return out.get();
-            },
-            .string => {
-                try NativeTimsort(.string, false).sort(rt, items, &.{});
-                return out.get();
-            },
-            .symbol => {
-                try NativeTimsort(.symbol, false).sort(rt, items, &.{});
-                return out.get();
-            },
+        switch (detectFastKind(rt, items)) {
             .none => {},
+            inline else => |kind| {
+                try NativeTimsort(kind, false).sort(rt, items, &.{});
+                return out.get();
+            },
         }
     }
 
+    const cmp_id = try rt.intern("<=>");
     var sorter = RubyTimsort(false){
         .rt = rt,
         .keys_h = out,
         .vals_h = out,
         .blk_h = blk,
         .cmp_id = cmp_id,
-        .default_int_cmp = blk.get().isNil() and isBuiltinCmp(rt, rt.cInteger, cmp_id),
+        .default_int_cmp = !rt.relaxed and blk.get().isNil(),
     };
     try sorter.sort(n);
     return out.get();
@@ -158,29 +116,17 @@ pub fn primitiveArySortBy(rt: *Runtime, keys_in: Value, vals_in: Value) Error!Va
     if (n <= 1) return out.get();
 
     const keys = scope.hold(RArray, try copyToNewArray(rt, keys_arg.get()));
-    const cmp_id = try rt.intern("<=>");
     const key_slice = keys.ptr().slice();
     const val_slice = out.ptr().slice();
-    switch (detectFastKind(rt, key_slice, cmp_id)) {
-        .fixnum => {
-            try NativeTimsort(.fixnum, true).sort(rt, key_slice, val_slice);
-            return out.get();
-        },
-        .float => {
-            try NativeTimsort(.float, true).sort(rt, key_slice, val_slice);
-            return out.get();
-        },
-        .string => {
-            try NativeTimsort(.string, true).sort(rt, key_slice, val_slice);
-            return out.get();
-        },
-        .symbol => {
-            try NativeTimsort(.symbol, true).sort(rt, key_slice, val_slice);
-            return out.get();
-        },
+    switch (detectFastKind(rt, key_slice)) {
         .none => {},
+        inline else => |kind| {
+            try NativeTimsort(kind, true).sort(rt, key_slice, val_slice);
+            return out.get();
+        },
     }
 
+    const cmp_id = try rt.intern("<=>");
     const nil_blk = scope.holdRef(Value.qnil);
     var sorter = RubyTimsort(true){
         .rt = rt,
@@ -188,7 +134,7 @@ pub fn primitiveArySortBy(rt: *Runtime, keys_in: Value, vals_in: Value) Error!Va
         .vals_h = out,
         .blk_h = nil_blk,
         .cmp_id = cmp_id,
-        .default_int_cmp = isBuiltinCmp(rt, rt.cInteger, cmp_id),
+        .default_int_cmp = !rt.relaxed,
     };
     try sorter.sort(n);
     return out.get();

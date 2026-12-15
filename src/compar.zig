@@ -9,8 +9,13 @@ const RNumeric = @import("numeric.zig").RNumeric;
 pub fn builtinCmpint(rt: *Runtime, cmp: Value, a: Value, b: Value) Error!Value {
     if (cmp.isNil()) return cmperr(rt, a, b);
     if (cmp.isFixnum()) return Value.fromInt(std.math.sign(cmp.toInt()));
-    if ((try rt.callRuby(cmp, ">", &.{Value.fromInt(0)})).isTruthy()) return Value.fromInt(1);
-    if ((try rt.callRuby(cmp, "<", &.{Value.fromInt(0)})).isTruthy()) return Value.fromInt(-1);
+    const scope = rt.newScope();
+    defer scope.release();
+    const cmp_h = scope.holdRef(cmp);
+    const gt = try rt.intern(">");
+    if ((try rt.dispatch(gt, cmp_h.get(), &.{Value.fromInt(0)})).isTruthy()) return Value.fromInt(1);
+    const lt = try rt.intern("<");
+    if ((try rt.dispatch(lt, cmp_h.get(), &.{Value.fromInt(0)})).isTruthy()) return Value.fromInt(-1);
     return Value.fromInt(0);
 }
 

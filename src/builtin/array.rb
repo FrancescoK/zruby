@@ -1300,6 +1300,9 @@ class Array
   def sort_by!
     return to_enum(:sort_by!) { size } unless block_given?
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    unless Primitive.rb_builtin_method_p(self, ::Array, :each)
+      return replace(sort_by { |item| yield item })
+    end
     keys = []
     vals = []
     i = 0
