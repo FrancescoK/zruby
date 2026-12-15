@@ -893,14 +893,15 @@ pub const RClass = extern struct {
 
         if (s.get() == rt.cBasicObject) return rt.raiseWith(rt.eTypeError, "can't copy the root class");
         if (s.get().isClass()) {
+            if (s.get().cast(RClass).attached != Value.absent) return rt.raiseWith(rt.eTypeError, "can't copy singleton class");
             // The real superclass now, so the metaclass made below has the right super.
             const sup = realSuper(s.get().cast(RClass).getSuper());
-            const cls = scope.hold(RClass, try RClass.init(rt, Value.qnil, sup, rt.classOf(s.get())));
+            const cls = scope.hold(RClass, try RClass.init(rt, Value.qnil, sup, rt.realClassOf(s.get())));
             try rt.ensureMetaclass(cls.get());
             return cls.get();
         }
         if (s.get().isModule()) {
-            return try RClass.initModule(rt, Value.qnil, rt.classOf(s.get()));
+            return try RClass.initModule(rt, Value.qnil, rt.realClassOf(s.get()));
         }
         return rt.raiseWith(rt.eTypeError, "receiver must be class or module");
     }
@@ -936,12 +937,10 @@ pub const RClass = extern struct {
             d.ptr().own_alloc_func = o.ptr().own_alloc_func;
             d.ptr().setAllocFuncs(o.ptr().allocFunc(), o.ptr().cextAllocFunc());
             d.ptr().setSizeEstimate(o.ptr().sizeEstimate());
+            rt.lockHierarchy();
+            defer rt.unlockHierarchy();
             const sup = realSuper(d.ptr().getSuper());
-            if (sup.isClass()) {
-                rt.lockHierarchy();
-                defer rt.unlockHierarchy();
-                try rt.appendWeak(sup, "subclasses", d.get());
-            }
+            if (sup.isClass()) try rt.appendWeak(sup, "subclasses", d.get());
         }
 
         if (o.ptr().constTable().isHeapObject()) {
@@ -954,34 +953,7 @@ pub const RClass = extern struct {
             rt.heap.publishRef(d.get(), &d.ptr().method_table, mt);
         }
 
-        const orig_meta = rt.classOf(o.get());
-        if (orig_meta.isHeapObject() and orig_meta.cast(RClass).attached == o.get()) {
-            const om = scope.hold(RClass, orig_meta);
-            const dest_meta = scope.hold(RClass, try rt.singletonClassOf(d.get()));
-            if (om.ptr().methodTable().isHeapObject()) {
-                const meta_mt = try om.ptr().methodTable().cast(IdTable).clone(rt);
-                rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().method_table, meta_mt);
-            }
-            // Modules extended into the original, oldest first so the newest stays on top.
-            const meta_origin = om.ptr().getOrigin();
-            const below = if (meta_origin.isHeapObject()) meta_origin else om.get();
-            var n: usize = 0;
-            var p = below.cast(RClass).getSuper();
-            while (p.isIClass()) : (p = p.cast(RClass).getSuper()) n += 1;
-            if (n > 0) {
-                const mods = scope.holdRef(try RArray.init(rt, n, rt.cArray));
-                p = om.ptr().getOrigin();
-                p = (if (p.isHeapObject()) p else om.get()).cast(RClass).getSuper();
-                while (p.isIClass()) : (p = p.cast(RClass).getSuper()) mods.get().cast(RArray).pushPresized(rt.heap, p.resolveIClass());
-                var i = n;
-                while (i > 0) {
-                    i -= 1;
-                    try rt.includeModule(dest_meta.get(), mods.get().cast(RArray).slice()[i]);
-                }
-            }
-            try copyPrepends(rt, dest_meta.get(), om.get());
-        }
-
+        _ = try object.objCloneSingletonClass(rt, d.get(), o.get());
         try copyPrepends(rt, d.get(), o.get());
         return d.get();
     }

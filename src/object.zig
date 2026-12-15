@@ -1413,6 +1413,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
     const dest = scope.holdRef(dest_val);
     const om = scope.hold(class.RClass, orig_meta);
     const dest_meta = scope.hold(class.RClass, try rt.singletonClassOf(dest.get()));
+    _ = try objInitCopy(rt, dest_meta.get(), om.get());
 
     if (om.ptr().methodTable().isHeapObject()) {
         const mt = try om.ptr().methodTable().cast(IdTable).clone(rt);
@@ -1427,6 +1428,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
     // origin iclass.
     const prepends = scope.holdRef(try rt.newArray(0));
     const includes = scope.holdRef(try rt.newArray(0));
+    const node = scope.holdRef(Value.qnil);
     var past_origin = !om.ptr().getOrigin().isHeapObject();
     var p = om.ptr().getSuper();
     while (p.isIClass()) : (p = p.cast(class.RClass).getSuper()) {
@@ -1437,14 +1439,14 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
         }
         const list = if (past_origin) includes else prepends;
         // Holds `p` across the push, which can move it.
-        const node = scope.holdRef(p);
+        node.set(p);
         try list.get().cast(RArray).push(rt, mod);
         p = node.get();
     }
-    var i = prepends.get().cast(RArray).len();
-    while (i > 0) : (i -= 1) try rt.prependModule(dest_meta.get(), prepends.get().cast(RArray).slice()[i - 1]);
-    i = includes.get().cast(RArray).len();
+    var i = includes.get().cast(RArray).len();
     while (i > 0) : (i -= 1) try rt.includeModule(dest_meta.get(), includes.get().cast(RArray).slice()[i - 1]);
+    i = prepends.get().cast(RArray).len();
+    while (i > 0) : (i -= 1) try rt.prependModule(dest_meta.get(), prepends.get().cast(RArray).slice()[i - 1]);
     return dest.get();
 }
 

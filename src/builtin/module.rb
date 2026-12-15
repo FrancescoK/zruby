@@ -114,20 +114,28 @@ class Module
   end
 
   # @frozen
-  #: (untyped) -> self
-  def initialize_copy orig
-    return self if equal? orig
-    super
-    Primitive.rb_mod_init_copy self, orig
-    self
-  end
-
-  # @frozen
   #: () -> self
   def dup
     d = Primitive.rb_mod_dup self
     Primitive.rb_obj_init_copy d, self
+    Primitive.rb_mod_init_copy d, self
     Primitive.send d, :initialize_dup, self
+    d
+  end
+
+  # @frozen
+  #: (?freeze: bool?) -> self
+  def clone freeze: nil
+    raise ArgumentError, "unexpected value for freeze: #{freeze.class}" unless freeze.nil? || true.equal?(freeze) || false.equal?(freeze)
+    d = Primitive.rb_mod_dup self
+    Primitive.rb_obj_init_copy d, self
+    Primitive.rb_mod_init_copy d, self
+    if freeze.nil?
+      Primitive.send d, :initialize_clone, self
+    else
+      Primitive.send d, :initialize_clone, self, freeze: freeze
+    end
+    d.freeze if true.equal?(freeze) || (freeze.nil? && frozen?)
     d
   end
 
