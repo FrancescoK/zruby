@@ -93,59 +93,60 @@ fn refImportMethods(rt: *Runtime, self: Value, args: []const Value) Error!Value 
         try ensureModule(rt, arg);
     }
 
-    const caller_cref = scope.holdRef(rt.currentCref());
+    const caller_cref = scope.hold(RCRef, rt.currentCref());
 
     for (args) |arg| {
-        const mod = scope.holdRef(arg);
-        if (mod.get().cast(RClass).getSuper() != .qnil) {
-            const name_val = try rt.funcall(mod.get(), try rt.intern("inspect"), &.{});
-            const name_slice = name_val.cast(RString).slice();
+        const arg_scope = rt.newScope();
+        defer arg_scope.release();
+        const mod = arg_scope.hold(RClass, arg);
+        if (mod.ptr().getSuper() != .qnil) {
+            var buf: [128]u8 = undefined;
+            const mod_name = mod.ptr().class2name(&buf);
             const msg = try std.fmt.allocPrint(
                 rt.mem,
                 "{s} has ancestors, but Refinement#import_methods doesn't import their methods",
-                .{name_slice},
+                .{mod_name},
             );
             defer rt.mem.free(msg);
             try rt.warn(null, null, msg);
         }
-        const mt = mod.get().cast(RClass).methodTable();
+        const mt = mod.ptr().methodTable();
         if (!mt.isHeapObject()) continue;
 
-        const tbl = mt.cast(IdTable);
-        var entries: std.ArrayList(struct { id: SymbolId, entry: Value }) = .empty;
-        defer entries.deinit(rt.mem);
+        const mt_tbl = mt.cast(IdTable);
+        var ids: std.ArrayList(SymbolId) = .empty;
+        defer ids.deinit(rt.mem);
+        try ids.ensureTotalCapacity(rt.mem, mt_tbl.len);
+        var mt_it = mt_tbl.iterator();
+        while (mt_it.next()) |slot| {
+            if (slot.value.* != .qundef) ids.appendAssumeCapacity(slot.key);
+        }
 
-        const Collect = struct {
-            list: *@TypeOf(entries),
-            mem: std.mem.Allocator,
-            table: *IdTable,
-            fn visit(ctx: *@This(), id: SymbolId) void {
-                const mv = ctx.table.get(id) orelse return;
-                if (mv == .qundef) return;
-                ctx.list.append(ctx.mem, .{ .id = id, .entry = mv }) catch {};
-            }
-        };
-        var collect = Collect{ .list = &entries, .mem = rt.mem, .table = tbl };
-        tbl.forEachKey(&collect, Collect.visit);
+        for (ids.items) |id| {
+            const item_scope = rt.newScope();
+            defer item_scope.release();
+            const mt_now = mod.ptr().methodTable();
+            if (!mt_now.isHeapObject()) break;
+            const mv = mt_now.cast(IdTable).get(id) orelse continue;
+            if (mv == .qundef) continue;
 
-        for (entries.items) |item| {
-            const m = item.entry.cast(RMethod);
-            const def = m.body();
-            if (def.kind != .iseq) {
+            const m_held = item_scope.hold(RMethod, mv);
+            if (m_held.ptr().body().kind != .iseq) {
                 var buf: [128]u8 = undefined;
-                const mod_name = mod.get().cast(RClass).class2name(&buf);
+                const mod_name = mod.ptr().class2name(&buf);
                 return rt.raisef(
                     rt.eArgumentError,
                     "Can't import method which is not defined with Ruby code: {s}#{s}",
-                    .{ mod_name, rt.id2name(item.id) },
+                    .{ mod_name, rt.id2name(id) },
                 );
             }
-            const new_cref = scope.holdRef(try RCRef.duplicate(rt, def.cref));
-            const cc = caller_cref.get().cast(RCRef);
-            rt.heap.writeRef(new_cref.get(), &new_cref.get().cast(RCRef).refinements, cc.refinements);
-            new_cref.get().cast(RCRef).has_refinements = cc.has_refinements;
-            try rt.defineEntry(ref.get(), item.id, .{ .iseq = .{
-                .iseq = def.iseq(),
+            const new_cref = item_scope.hold(RCRef, try RCRef.duplicate(rt, m_held.ptr().body().cref));
+            const cc = caller_cref.ptr();
+            rt.heap.writeRef(new_cref.get(), &new_cref.ptr().refinements, cc.refinements);
+            new_cref.ptr().has_refinements = cc.has_refinements;
+            const m = m_held.ptr();
+            try rt.defineEntry(ref.get(), id, .{ .iseq = .{
+                .iseq = m.body().iseq(),
                 .cref = new_cref.get(),
             } }, m.visibility);
         }
@@ -462,22 +463,154 @@ fn inheritRefinementIClassChain(rt: *Runtime, dst_cref: Value, target_v: Value, 
 }
 
 pub fn primitiveRespondToWithCref(rt: *Runtime, recv: Value, name: Value, cref: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const r = scope.holdRef(recv);
+    const c = scope.holdRef(cref);
     const id = try rt.nameArgToId(name);
-    const found = rt.findMethodWithCref(recv, id, cref) orelse return Value.qfalse;
+    const found = rt.findMethodWithCref(r.get(), id, c.get()) orelse return Value.qfalse;
     var zsuper_visi: ?RMethod.Visibility = null;
-    const resolved = rt.resolveZSuperVisi(rt.classOf(recv), found, &zsuper_visi) orelse return Value.qfalse;
+    const resolved = rt.resolveZSuperVisi(rt.classOf(r.get()), found, &zsuper_visi) orelse return Value.qfalse;
     const visi = zsuper_visi orelse resolved.cast(RMethod).visibility;
     return Value.fromBool(visi == .public);
 }
 
 pub fn primitiveCallWithCref(rt: *Runtime, recv: Value, name: Value, cref: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const r = scope.holdRef(recv);
+    const c = scope.holdRef(cref);
     const id = try rt.nameArgToId(name);
-    const mv = rt.findMethodWithCref(recv, id, cref) orelse return rt.raiseNoMethod(recv, id);
-    return rt.dispatchEntryWithBlock(mv, id, recv, &.{}, .qnil);
+    const mv = rt.findMethodWithCref(r.get(), id, c.get()) orelse return rt.raiseNoMethod(r.get(), id);
+    return rt.dispatchEntryWithBlock(mv, id, r.get(), &.{}, .qnil);
 }
 
 pub fn primitiveIsSymbolProc(rt: *Runtime, proc_v: Value) Error!Value {
     if (!proc_v.isLayout(.block)) return Value.qfalse;
     const sym_id = try rt.intern("__symbol__");
     return Value.fromBool(!proc_v.readIvarInternal(rt, sym_id).isNil());
+}
+
+const testing = std.testing;
+const Process = @import("process.zig").Process;
+
+test "Refinement#import_methods survives moving GC under gc_stress" {
+    if (@import("build_options").gc_backend != .zig) return error.SkipZigTest;
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const setup =
+        \\def Warning.warn(*); end
+        \\$anc = Module.new { def skipped = 999 }
+        \\$src_mod1 = Module.new do
+        \\  include $anc
+        \\  def self.inspect = 42
+        \\  def a = 1
+        \\  def b = 2
+        \\  private def secret = 16
+        \\end
+        \\$src_mod2 = Module.new do
+        \\  def c = 4
+        \\  def d = 8
+        \\  def reveal = secret
+        \\end
+        \\$non_iseq = Module.new { attr_reader :x }
+        \\$target = Class.new
+    ;
+    _ = try vm.evalString(mem, setup);
+
+    const gc = vm.runtime().gc();
+    {
+        gc.gc_stress = true;
+        defer gc.gc_stress = false;
+        _ = try vm.evalString(mem, "$m = Module.new { refine($target) { import_methods $src_mod1, $src_mod2 } }");
+        const raised = try vm.evalString(
+            mem,
+            "begin; Module.new { refine($target) { import_methods $non_iseq } }; false; rescue ArgumentError; true; end",
+        );
+        try testing.expectEqual(Value.qtrue, raised);
+    }
+
+    const verify =
+        \\res = nil
+        \\Module.new do
+        \\  using $m
+        \\  obj = $target.new
+        \\  priv_ok = begin; obj.secret; false; rescue NoMethodError; true; end
+        \\  res = (priv_ok ? 100 : 0) + obj.a + obj.b + obj.c + obj.d + obj.reveal
+        \\end
+        \\res
+    ;
+    try testing.expectEqual(Value.fromInt(131), try vm.evalString(mem, verify));
+}
+
+test "Refinement#import_methods uses O(1) handles for many methods and module args" {
+    const ExecutionContext = @import("backends/vm/interpreter.zig").ExecutionContext;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    if (@import("build_options").gc_backend == .zig) vm.runtime().gc().gc_stress = false;
+
+    const count = ExecutionContext.handle_cap;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(mem);
+    try buf.appendSlice(mem, "src_mod = Module.new do\n");
+    for (0..count) |i| {
+        try buf.print(mem, "  def m{d} = {d}\n", .{ i, i });
+    }
+    try buf.print(mem,
+        \\end
+        \\many_mods = Array.new({d}) {{ Module.new }}
+        \\target = Class.new
+        \\m = Module.new do
+        \\  refine(target) do
+        \\    import_methods src_mod
+        \\    import_methods(*many_mods)
+        \\  end
+        \\end
+        \\res = nil
+        \\Module.new do
+        \\  using m
+        \\  obj = target.new
+        \\  res = obj.m0 + obj.m{d}
+        \\end
+        \\res
+    , .{ count, count - 1 });
+
+    try testing.expectEqual(Value.fromInt(@intCast(count - 1)), try vm.evalString(mem, buf.items));
+}
+
+test "cref-aware primitives root recv and cref across nameArgToId under gc_stress" {
+    if (@import("build_options").gc_backend != .zig) return error.SkipZigTest;
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const target_cls = scope.holdRef(try vm.evalString(mem, "Class.new"));
+    const new_id = try rt.intern("new");
+    const recv = scope.holdRef(try rt.funcall(target_cls.get(), new_id, &.{}));
+    const ref_mod = scope.holdRef(try vm.evalString(mem, "Module.new"));
+    const ref = scope.holdRef(try RClass.initRefinement(rt, target_cls.get(), target_cls.get(), ref_mod.get()));
+    const def_proc = scope.holdRef(try vm.evalString(mem, "->(r) { r.define_method(:ping) { 77 } }"));
+    const call_id = try rt.intern("call");
+    _ = try rt.funcall(def_proc.get(), call_id, &.{ref.get()});
+    const cref = scope.holdRef(try RCRef.init(rt, rt.cObject, Value.qnil, .public));
+    try usingRefinement(rt, cref.get(), target_cls.get(), ref.get());
+    const name = scope.holdRef(try vm.evalString(mem, "n = Object.new; def n.to_str; [1, 2, 3].map(&:to_s); 'ping'; end; n"));
+    const missing = scope.holdRef(try vm.evalString(mem, "n = Object.new; def n.to_str; [1, 2, 3].map(&:to_s); 'missing'; end; n"));
+
+    rt.gc().gc_stress = true;
+    defer rt.gc().gc_stress = false;
+    try testing.expectEqual(Value.qtrue, try primitiveRespondToWithCref(rt, recv.get(), name.get(), cref.get()));
+    try testing.expectEqual(Value.fromInt(77), try primitiveCallWithCref(rt, recv.get(), name.get(), cref.get()));
+    try testing.expectEqual(Value.qfalse, try primitiveRespondToWithCref(rt, recv.get(), missing.get(), cref.get()));
+    try testing.expectError(error.RubyException, primitiveCallWithCref(rt, recv.get(), missing.get(), cref.get()));
+    try testing.expect(rt.ec().errinfo.isHeapObject());
+    rt.ec().errinfo = Value.qnil;
 }
