@@ -2700,3 +2700,19 @@ test "reaching the shape variation cap warns once under Warning[:performance]" {
         v.cast(RString).slice(),
     );
 }
+
+test "writeIvarUnchecked uses rooted object after prepareFields moves it" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    if (@hasField(Gc, "gc_stress")) vm.runtime().shared.gc.gc_stress = true;
+
+    const v = try vm.evalString(mem,
+        \\a = -> {}
+        \\a.instance_variable_set(:@x, 1)
+        \\b = proc {}
+        \\b.instance_variable_set(:@y, 2)
+        \\[a.instance_variable_get(:@x), b.instance_variable_get(:@y)].inspect
+    );
+    try testing.expectEqualStrings("[1, 2]", v.cast(RString).slice());
+}

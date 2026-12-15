@@ -573,8 +573,9 @@ pub const Value = enum(u64) {
         var reached_cap = false;
         const index = found.slot orelse blk: {
             // A class's variations aren't counted against its own class.
-            const is_class = self.isClass() or self.isModule() or self.isIClass();
-            const cls = rt.realClassOf(obj.get());
+            const cur = obj.get();
+            const is_class = cur.isClass() or cur.isModule() or cur.isIClass();
+            const cls = rt.realClassOf(cur);
             const count = if (!is_class and cls.isHeapObject()) &cls.cast(RClass).variation_count else null;
             const allow = if (count) |c| @atomicLoad(u8, c, .monotonic) < shape.max_variations else true;
             const next = try rt.shared.shapes.transitionCapped(rt.mem, obj.ptr().shape().id, name, found.decl, allow) orelse {
