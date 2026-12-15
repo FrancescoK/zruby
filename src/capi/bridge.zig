@@ -61,6 +61,16 @@ pub fn setCurrentRuntime(rt: ?*Runtime) void {
     active_rt = rt;
 }
 
+pub fn detachRuntime(rt: *Runtime) void {
+    if (active_rt == rt) active_rt = null;
+    if (mark_rt == rt) mark_rt = null;
+}
+
+pub export fn zruby_current_jmp_slot() callconv(.c) ?*?*anyopaque {
+    const rt = active_rt orelse return null;
+    return &rt.ec().c_jmp_buf;
+}
+
 extern fn zruby_call_c_func(
     func_ptr: *const anyopaque,
     arity: c_int,
@@ -3801,4 +3811,72 @@ pub export fn rb_str_export_to_enc(c_str: usize, enc: ?*const anyopaque) callcon
 
 pub export fn rb_enc_get_index(c_obj: usize) callconv(.c) c_int {
     return rb_enc_to_index(rb_enc_get(c_obj));
+}
+
+test "C-API exceptions unwind the active fiber when interleaved fibers yield inside C" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        extern fn rb_exc_raise(c_exc: usize) callconv(.c) noreturn;
+
+        fn yieldThenRaise(recv: usize) callconv(.c) usize {
+            _ = rb_yield(recv);
+            rb_exc_raise(rb_exc_new_cstr(rb_eRuntimeError, "from C"));
+        }
+
+        fn yieldThenReturn(recv: usize) callconv(.c) usize {
+            return rb_yield(recv);
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_yield_then_raise", @ptrCast(&Helper.yieldThenRaise), 0);
+    rb_define_method(rb_cObject, "c_yield_then_return", @ptrCast(&Helper.yieldThenReturn), 0);
+
+    const script =
+        \\module CapiInterleaveTest
+        \\  def self.run
+        \\    f1 = Fiber.new do
+        \\      begin
+        \\        c_yield_then_raise { Fiber.yield(:f1_in_c) }
+        \\        :f1_no_raise
+        \\      rescue RuntimeError => e
+        \\        [:f1_rescued, e.message]
+        \\      end
+        \\    end
+        \\    f2 = Fiber.new do
+        \\      begin
+        \\        c_yield_then_raise { Fiber.yield(:f2_in_c) }
+        \\        :f2_no_raise
+        \\      rescue RuntimeError => e
+        \\        [:f2_rescued, e.message]
+        \\      end
+        \\    end
+        \\    f3 = Fiber.new do
+        \\      c_yield_then_return { Fiber.yield(:f3_in_c); :f3_ok }
+        \\    end
+        \\    a = f1.resume
+        \\    b = f2.resume
+        \\    c = f3.resume
+        \\    # Exit f3 normally while f1 and f2 are still suspended inside C,
+        \\    # then resume f1 and f2 to raise on their own stacks.
+        \\    d = f3.resume
+        \\    e = f1.resume
+        \\    f = f2.resume
+        \\    [a, b, c, d, e, f]
+        \\  end
+        \\end
+        \\main_res = CapiInterleaveTest.run
+        \\ractor_res = Ractor.new { CapiInterleaveTest.run }.value
+        \\[main_res == ractor_res, main_res].inspect
+    ;
+    const res = try vm.evalString(mem, script);
+    try testing.expectEqualStrings(
+        "[true, [:f1_in_c, :f2_in_c, :f3_in_c, :f3_ok, [:f1_rescued, \"from C\"], [:f2_rescued, \"from C\"]]]",
+        res.cast(RString).slice(),
+    );
 }
