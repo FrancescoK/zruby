@@ -375,6 +375,10 @@ pub const Runtime = struct {
     id_last_status: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
     id_freeze: SymbolId = @fromBackingInt(@intCast(std.math.maxInt(u32))),
 
+    /// Active profiler targeting this Ractor's OS thread, if any. Only this Ractor
+    /// reads or mutates it (until `Shared.deinit` after `joinRactors`).
+    profiler: ?*Profiler = null,
+
     vm: *VM,
 
     /// The main Ractor's runtime, with its VM and main thread. Nothing is defined yet;
@@ -443,6 +447,7 @@ pub const Runtime = struct {
         self.thread_group = .absent;
         self.ractor_locals = .absent;
         self.top_self = .absent;
+        self.profiler = null;
     }
 
     /// Its own standard IO on the same fds, and the parent's settings. `parent` is

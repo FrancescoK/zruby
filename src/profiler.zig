@@ -143,14 +143,16 @@ pub const Profiler = struct {
 
     /// Start sampling and make this `rt`'s running profiler.
     pub fn start(self: *Profiler) !void {
-        std.debug.assert(self.thread == null and self.rt.shared.profiler == null);
+        std.debug.assert(self.thread == null and self.rt.profiler == null);
+        if (self.rt.shared.profiler.cmpxchgStrong(null, self, .acq_rel, .acquire) != null) {
+            return error.ProfilerAlreadyRunning;
+        }
+        errdefer _ = self.rt.shared.profiler.cmpxchgStrong(self, null, .acq_rel, .monotonic);
         self.start_wall_ns = wallNs();
         self.start_ns = monotonicNs();
-        sampler.logGc(&self.gc_log);
-        errdefer sampler.logGc(null);
-        self.thread = try std.Thread.spawn(.{}, run, .{self});
         // Whatever pc a thread published last is stale until its loop starts again.
-        // Each thread's state at this moment opens its first interval.
+        // Clear it and open each thread's first interval before the sampler thread
+        // can send its first signal.
         var threads = self.rt.scheduler.iterator();
         while (threads.next()) |t| {
             t.ec().pc = ExecutionContext.no_pc;
@@ -161,7 +163,10 @@ pub const Profiler = struct {
                 .finished => {},
             }
         }
-        self.rt.shared.profiler = self;
+        sampler.logGc(&self.gc_log);
+        errdefer sampler.logGc(null);
+        self.thread = try std.Thread.spawn(.{}, run, .{self});
+        self.rt.profiler = self;
     }
 
     /// A new thread, runnable but not yet run.
@@ -221,12 +226,16 @@ pub const Profiler = struct {
     /// Stop sampling and wait for the sampler thread. The tables are then the caller's.
     pub fn stop(self: *Profiler) void {
         const thread = self.thread orelse return;
+        if (self.rt.profiler == self) self.rt.profiler = null;
         self.stop_requested.store(true, .release);
+        const park = self.rt.parked == .running;
+        if (park) self.rt.shared.barrier.park(self.rt, .{ .fiber = @frameAddress() });
         thread.join();
+        if (park) self.rt.shared.barrier.unpark(self.rt);
         self.thread = null;
         self.stop_ns = monotonicNs();
         sampler.logGc(null);
-        if (self.rt.shared.profiler == self) self.rt.shared.profiler = null;
+        _ = self.rt.shared.profiler.cmpxchgStrong(self, null, .acq_rel, .monotonic);
     }
 
     fn run(self: *Profiler) void {
@@ -1062,7 +1071,7 @@ fn wallNs() i128 {
 
 /// `ZRuby::Profiler.start`'s Primitive (`args = { interval_us }`).
 pub fn primitiveStart(rt: *Runtime, interval: Value) RtError!Value {
-    if (rt.shared.profiler != null) return rt.raiseWith(rt.eRuntimeError, "the profiler is already running");
+    if (rt.shared.profiler.load(.acquire) != null) return rt.raiseWith(rt.eRuntimeError, "the profiler is already running");
     if (!interval.isFixnum() or interval.toInt() <= 0) {
         return rt.raiseWith(rt.eArgumentError, "interval must be a positive Integer of microseconds");
     }
@@ -1070,9 +1079,12 @@ pub fn primitiveStart(rt: *Runtime, interval: Value) RtError!Value {
     const profiler = try Profiler.init(rt.mem, rt, sampler.Target.current(), .ruby, .{
         .interval_ns = @as(u64, @intCast(interval.toInt())) * std.time.ns_per_us,
     });
-    profiler.start() catch {
+    profiler.start() catch |err| {
         profiler.deinit();
-        return rt.raiseWith(rt.eRuntimeError, "could not start the profiler thread");
+        return switch (err) {
+            error.ProfilerAlreadyRunning => rt.raiseWith(rt.eRuntimeError, "the profiler is already running"),
+            else => rt.raiseWith(rt.eRuntimeError, "could not start the profiler thread"),
+        };
     };
     return Value.qnil;
 }
@@ -1080,7 +1092,12 @@ pub fn primitiveStart(rt: *Runtime, interval: Value) RtError!Value {
 /// `ZRuby::Profiler.stop`'s Primitive: stop the profiler `start` began and return
 /// its profile as a JSON String.
 pub fn primitiveStop(rt: *Runtime) RtError!Value {
-    const profiler = rt.shared.profiler orelse return rt.raiseWith(rt.eRuntimeError, "the profiler is not running");
+    const profiler = rt.profiler orelse {
+        if (rt.shared.profiler.load(.acquire) != null) {
+            return rt.raiseWith(rt.eRuntimeError, "the profiler was started by another Ractor");
+        }
+        return rt.raiseWith(rt.eRuntimeError, "the profiler is not running");
+    };
     if (profiler.owner != .ruby) {
         return rt.raiseWith(rt.eRuntimeError, "the profiler was started by `zruby profile`, not ZRuby::Profiler");
     }
@@ -1364,4 +1381,76 @@ test "the Firefox profile marks each thread's scheduling states as they happened
             for (want.names, names.items) |w, got| try testing.expectEqualStrings(w, got);
         }
     }
+}
+
+test "profiler isolates events per Ractor, rejects cross-Ractor stop, and cleans up on Ractor exit" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    // 1. Foreign Ractors creating threads, running regexps, and triggering GC while
+    //    main is profiling must neither race on `thread_events` nor pollute main's
+    //    profile with foreign thread serials; cross-Ractor stop/start must raise.
+    const res = try proc.evalString(mem,
+        \\ZRuby::Profiler.start(interval: 500)
+        \\r1 = Ractor.new do
+        \\  stop_err = begin; ZRuby::Profiler.stop; nil; rescue RuntimeError => e; e.message; end
+        \\  start_err = begin; ZRuby::Profiler.start(interval: 500); nil; rescue RuntimeError => e; e.message; end
+        \\  8.times { Thread.new { Thread.pass; /a+/.match?("aaa") }.join }
+        \\  GC.start
+        \\  [stop_err, start_err]
+        \\end
+        \\r2 = Ractor.new do
+        \\  8.times { Thread.new { Thread.pass; /b+/.match?("bbb") }.join }
+        \\  GC.start
+        \\  :ok
+        \\end
+        \\e1 = r1.value
+        \\e2 = r2.value
+        \\json = ZRuby::Profiler.stop
+        \\[e1[0], e1[1], e2, json]
+    );
+
+    const RArray = @import("array.zig").RArray;
+    const items = res.cast(RArray).slice();
+    try testing.expectEqualStrings("the profiler was started by another Ractor", items[0].cast(RString).slice());
+    try testing.expectEqualStrings("the profiler is already running", items[1].cast(RString).slice());
+    try testing.expectEqualStrings("ok", proc.runtime().shared.symbols.nameOf(items[2].toSymbolId()));
+
+    const Profile = struct {
+        threads: []const struct { isMainThread: bool },
+    };
+    const parsed = try std.json.parseFromSlice(Profile, mem, items[3].cast(RString).slice(), .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    // Main Ractor spawned no threads of its own, so foreign Ractors' threads must not appear.
+    try testing.expectEqual(@as(usize, 1), parsed.value.threads.len);
+    try testing.expect(parsed.value.threads[0].isMainThread);
+
+    // 2. A child Ractor that starts the profiler and exits without stopping must stop
+    //    and free it before its OS thread exits, releasing ownership for subsequent runs.
+    const after_exit = try proc.evalString(mem,
+        \\Ractor.new { ZRuby::Profiler.start(interval: 500); :exited_running }.value
+        \\ZRuby::Profiler.run(interval: 500) { 100.times.sum }.length > 0
+    );
+    try testing.expectEqual(Value.qtrue, after_exit);
+
+    // 3. Concurrent Ractors racing on ZRuby::Profiler.start: at most one wins at a time,
+    //    no leaks or races.
+    const race = try proc.evalString(mem,
+        \\rs = 3.times.map do
+        \\  Ractor.new do
+        \\    begin
+        \\      ZRuby::Profiler.start(interval: 500)
+        \\      20.times { Thread.pass }
+        \\      ZRuby::Profiler.stop
+        \\      :won
+        \\    rescue RuntimeError => e
+        \\      e.message == "the profiler is already running" ? :busy : e.message
+        \\    end
+        \\  end
+        \\end
+        \\vals = rs.map(&:value)
+        \\vals.all? { |v| v == :won || v == :busy } && vals.include?(:won)
+    );
+    try testing.expectEqual(Value.qtrue, race);
 }

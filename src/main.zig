@@ -742,6 +742,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }) else {};
     defer if (profile) profiler.deinit();
     if (profile) try profiler.start();
+    defer if (profile) profiler.stop();
 
     // `at_exit` handlers below run Ruby
     const scope = vm.newScope();

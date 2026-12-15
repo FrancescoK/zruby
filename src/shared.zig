@@ -32,7 +32,10 @@ pub const Shared = struct {
     /// Held to add to `fstrings`. Readers take no lock.
     fstring_lock: std.Io.Mutex = .init,
 
-    profiler: ?*Profiler = null,
+    /// The process-wide active profiler, if any (only one profiler may run at a
+    /// time because `sampler.gc_log` and signal delivery are process-global).
+    /// Hot paths read `rt.profiler` instead so unprofiled Ractors never touch it.
+    profiler: std.atomic.Value(?*Profiler) = .init(null),
 
     /// A copy of the environment captured at boot and exposed through `ENV`.
     environ_map: std.process.Environ.Map = undefined,
@@ -233,9 +236,9 @@ pub const Shared = struct {
     /// Tears down every Ractor along with the heap.
     pub fn deinit(self: *Shared, mem: std.mem.Allocator) void {
         if (self.ractors.items.len > 0) self.joinRactors(self.ractors.items[0]);
-        if (self.profiler) |p| {
+        if (self.profiler.load(.acquire)) |p| {
             p.stop();
-            p.deinit();
+            if (p.owner == .ruby) p.deinit();
         }
         for (self.ractors.items) |rt| signal.release(rt);
         self.c_handles.deinit();

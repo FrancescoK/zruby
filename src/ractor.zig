@@ -676,6 +676,10 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
         if (e == error.RubyException) rt.heap.writeRef(self_val, &r.value, rt.ec().errinfo);
     }
     terminateThreads(rt);
+    if (rt.profiler) |p| {
+        p.stop();
+        if (p.owner == .ruby) p.deinit();
+    }
     notifyMonitors(rt) catch {};
     const ractor = rt.ractor_obj.cast(RRactor);
     ractor.body = Value.qnil;
