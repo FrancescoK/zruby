@@ -284,7 +284,8 @@ pub const RString = extern struct {
         const held = scope.hold(RString, recv);
 
         const used = held.ptr().byteLen();
-        const need = used + expand;
+        const need = std.math.add(usize, used, expand) catch
+            return rt.raiseWith(rt.eArgumentError, "string size too big");
         if (!held.ptr().isEvacuated()) {
             if (held.ptr().capa < need) {
                 const buf = scope.holdRef(try RString.initBuffer(rt, held.get(), grownCapacity(held.ptr().capa, need)));
@@ -325,6 +326,7 @@ pub const RString = extern struct {
     pub fn setLen(rt: *Runtime, recv: Value, new_len: usize) Error!void {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
         const str = recv.cast(RString);
+        if (new_len > str.capacity()) return rt.raiseWith(rt.eArgumentError, "string size too big");
         if (str.isEvacuated()) {
             str.ext().len = new_len;
         } else {
@@ -337,6 +339,10 @@ pub const RString = extern struct {
         if (self.isEvacuated()) return self.ext().mutablePtr();
         const base: [*]u8 = @ptrCast(self);
         return base + @sizeOf(RString);
+    }
+
+    pub fn capacity(self: *const RString) usize {
+        return if (self.isEvacuated()) self.ext().capa else self.capa;
     }
 
     /// Append `bytes` to `recv` as they are, keeping its encoding. `bytes` must not

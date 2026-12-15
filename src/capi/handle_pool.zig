@@ -33,6 +33,9 @@ pub const FLAG_MARKED: u32 = 1 << 1;
 pub const FLAG_GLOBAL: u32 = 1 << 2;
 pub const FLAG_OWN_BUF: u32 = 1 << 3;
 pub const FLAG_RSTRING_PTR: u32 = 1 << 4;
+pub const FLAG_FROZEN_CSTR: u32 = 1 << 5;
+const FLAG_MASK: u32 = 0xFFFF;
+const GEN_SHIFT: u5 = 16;
 
 const FREE_END: u32 = std.math.maxInt(u32);
 
@@ -62,6 +65,16 @@ pub const RUBY_T_UNDEF: usize = 0x16;
 pub const RUBY_T_MASK: usize = 0x1f;
 
 pub const HandlePool = struct {
+    pub const DirtyString = struct {
+        idx: u32,
+        gen: u16,
+    };
+
+    pub const DirtyMark = struct {
+        epoch: u64,
+        len: usize,
+    };
+
     allocator: std.mem.Allocator,
     lock: std.atomic.Mutex = .unlocked,
     slabs: std.ArrayList([]HandleSlot) = .empty,
@@ -69,7 +82,6 @@ pub const HandlePool = struct {
     registered_addrs: std.AutoHashMapUnmanaged(*usize, void) = .empty,
     freelist_head: u32 = FREE_END,
     active_count: usize = 0,
-    rstring_ptr_count: u32 = 0,
 
     fn acquireLock(self: *HandlePool) void {
         while (!self.lock.tryLock()) std.Thread.yield() catch {};
@@ -137,10 +149,7 @@ pub const HandlePool = struct {
     }
 
     pub fn freeOwnedBuf(self: *HandlePool, slot: *HandleSlot) void {
-        if (slot.slot_flags & FLAG_RSTRING_PTR != 0) {
-            slot.slot_flags &= ~FLAG_RSTRING_PTR;
-            self.rstring_ptr_count -= 1;
-        }
+        slot.slot_flags &= ~(FLAG_RSTRING_PTR | FLAG_FROZEN_CSTR);
         if (slot.slot_flags & FLAG_OWN_BUF != 0 and slot.cstr_buf != 0) {
             const len: usize = slot.cstr_len;
             self.allocator.free(@as([*]u8, @ptrFromInt(slot.cstr_buf))[0 .. len + 1]);
@@ -150,53 +159,135 @@ pub const HandlePool = struct {
         }
     }
 
-    pub fn syncStringPtrs(self: *HandlePool) void {
-        self.acquireLock();
-        defer self.releaseLock();
-        if (self.rstring_ptr_count == 0) return;
-        for (self.slabs.items) |slab| {
-            for (slab) |*slot| {
-                if (slot.slot_flags & (FLAG_IN_USE | FLAG_RSTRING_PTR) != (FLAG_IN_USE | FLAG_RSTRING_PTR)) continue;
-                if (slot.cstr_buf != 0 and slot.value.isString() and !slot.value.isFrozen()) {
-                    const rstr = slot.value.cast(RString);
-                    const copy_len = @min(rstr.byteLen(), @as(usize, slot.cstr_len));
-                    if (copy_len > 0) {
-                        @memcpy(rstr.mutablePtr()[0..copy_len], @as([*]const u8, @ptrFromInt(slot.cstr_buf))[0..copy_len]);
-                    }
+    fn flushSlotUnlocked(slot: *HandleSlot, len_override: ?usize, clear_flag: bool) void {
+        if (slot.slot_flags & (FLAG_IN_USE | FLAG_RSTRING_PTR) != (FLAG_IN_USE | FLAG_RSTRING_PTR)) return;
+        if (slot.cstr_buf != 0 and slot.value.isString() and !slot.value.isFrozen()) {
+            const rstr = slot.value.cast(RString);
+            const target_len = len_override orelse rstr.byteLen();
+            const copy_len = @min(target_len, @min(rstr.capacity(), @as(usize, slot.cstr_len)));
+            if (copy_len > 0) {
+                const dst = rstr.mutablePtr()[0..copy_len];
+                const src = @as([*]const u8, @ptrFromInt(slot.cstr_buf))[0..copy_len];
+                if (!std.mem.eql(u8, dst, src)) {
+                    @memcpy(dst, src);
+                    slot.value.setCoderange(.unknown);
                 }
-                slot.slot_flags &= ~FLAG_RSTRING_PTR;
-                self.rstring_ptr_count -= 1;
-                if (self.rstring_ptr_count == 0) return;
             }
+        }
+        if (clear_flag) {
+            slot.slot_flags &= ~FLAG_RSTRING_PTR;
         }
     }
 
-    pub fn flushStringPtr(self: *HandlePool, c_str: usize, val: Value, ulen: usize) void {
+    /// Flush and clear `FLAG_RSTRING_PTR` for handles dirtied by the current
+    /// `ExecutionContext` since `mark`. If a full flush occurred in between
+    /// (`epoch.* != mark.epoch`), flushes from index `0` so newly dirtied strings
+    /// are never skipped.
+    pub fn flushDirtySince(self: *HandlePool, dirty: *std.ArrayList(DirtyString), epoch: *const u64, mark: DirtyMark) void {
+        const from = if (epoch.* == mark.epoch) mark.len else 0;
+        self.flushDirtyRange(dirty, from);
+    }
+
+    /// Flush every dirty string in the current `ExecutionContext` and bump `epoch`
+    /// so enclosing C frames know the list was reset to `0`.
+    pub fn flushAllDirty(self: *HandlePool, dirty: *std.ArrayList(DirtyString), epoch: *u64) void {
+        if (dirty.items.len == 0) return;
+        self.flushDirtyRange(dirty, 0);
+        epoch.* +%= 1;
+    }
+
+    fn flushDirtyRange(self: *HandlePool, dirty: *std.ArrayList(DirtyString), from: usize) void {
+        if (dirty.items.len <= from) return;
+        self.acquireLock();
+        defer self.releaseLock();
+        const total = self.slabs.items.len << SLAB_SHIFT;
+        for (dirty.items[from..]) |entry| {
+            if (entry.idx >= total) continue;
+            const slot = self.slotAt(entry.idx);
+            if (@as(u16, @truncate(slot.slot_flags >> GEN_SHIFT)) != entry.gen) continue;
+            flushSlotUnlocked(slot, null, true);
+        }
+        dirty.shrinkRetainingCapacity(from);
+    }
+
+    /// Flush any in-place C writes for `c_str` back into the live `RString` and
+    /// clear `FLAG_RSTRING_PTR` (keeping `cstr_buf` allocated so pointers into it
+    /// remain valid during the caller's mutation, e.g. `rb_str_cat(s, RSTRING_PTR(s), ...)`).
+    pub fn flushStringPtr(self: *HandlePool, c_str: usize, len_override: ?usize) void {
         self.acquireLock();
         defer self.releaseLock();
         const slot = self.getSlot(c_str) orelse return;
-        if (slot.slot_flags & FLAG_RSTRING_PTR != 0 and slot.cstr_buf != 0 and val.isString() and !val.isFrozen()) {
-            const copy_len = @min(ulen, @as(usize, slot.cstr_len));
-            if (copy_len > 0) {
-                @memcpy(val.cast(RString).mutablePtr()[0..copy_len], @as([*]const u8, @ptrFromInt(slot.cstr_buf))[0..copy_len]);
-            }
-            slot.slot_flags &= ~FLAG_RSTRING_PTR;
-            self.rstring_ptr_count -= 1;
-        }
+        flushSlotUnlocked(slot, len_override, true);
     }
 
-    pub fn rstringPtr(self: *HandlePool, c_val: usize, val: Value) !?[*]u8 {
+    /// Sync in-place C writes for `c_str` into the live `RString` before a C-API
+    /// read without invalidating `FLAG_RSTRING_PTR`.
+    pub fn syncStringPtrRead(self: *HandlePool, c_str: usize) void {
         self.acquireLock();
         defer self.releaseLock();
-        const slot = self.getSlot(c_val) orelse return val.cast(RString).mutablePtr();
-        if (slot.slot_flags & FLAG_RSTRING_PTR != 0 and slot.cstr_buf != 0) {
-            return @ptrFromInt(slot.cstr_buf);
+        const slot = self.getSlot(c_str) orelse return;
+        flushSlotUnlocked(slot, null, false);
+    }
+
+    pub fn rstringPtr(self: *HandlePool, rt: *Runtime, c_val: usize, val: Value) !?[*]u8 {
+        const idx = decodeHandle(c_val) orelse return val.cast(RString).mutablePtr();
+        var record_dirty: ?DirtyString = null;
+        const ptr: [*]u8 = blk: {
+            self.acquireLock();
+            defer self.releaseLock();
+            const slot = self.getSlot(c_val) orelse return val.cast(RString).mutablePtr();
+            const rstr = val.cast(RString);
+            if (val.isFrozen()) {
+                if (slot.slot_flags & FLAG_FROZEN_CSTR != 0 and slot.cstr_buf != 0) {
+                    break :blk @ptrFromInt(slot.cstr_buf);
+                }
+                const cstr = try self.setOwnedCStr(slot, rstr.slice());
+                slot.slot_flags |= FLAG_FROZEN_CSTR;
+                break :blk @constCast(cstr);
+            }
+            if (slot.slot_flags & FLAG_RSTRING_PTR != 0 and slot.cstr_buf != 0) {
+                break :blk @ptrFromInt(slot.cstr_buf);
+            }
+            const slice = rstr.slice();
+            const alloc_len = @max(slice.len, rstr.capacity());
+            self.freeOwnedBuf(slot);
+            const buf = try self.allocator.alloc(u8, alloc_len + 1);
+            if (slice.len > 0) @memcpy(buf[0..slice.len], slice);
+            @memset(buf[slice.len .. alloc_len + 1], 0);
+            slot.cstr_buf = @intFromPtr(buf.ptr);
+            slot.cstr_len = @intCast(alloc_len);
+            slot.slot_flags |= FLAG_OWN_BUF | FLAG_RSTRING_PTR;
+            record_dirty = .{ .idx = idx, .gen = @truncate(slot.slot_flags >> GEN_SHIFT) };
+            break :blk buf.ptr;
+        };
+        if (record_dirty) |entry| {
+            try rt.ec().c_dirty_strings.append(rt.mem, entry);
         }
+        return ptr;
+    }
+
+    /// Return a NUL-terminated buffer for `StringValueCStr` without freeing an
+    /// active `FLAG_FROZEN_CSTR` or `FLAG_RSTRING_PTR` buffer out from under
+    /// existing `RSTRING_PTR` holders (including concurrent Ractors on frozen strings).
+    pub fn stringValueCStr(self: *HandlePool, c_val: usize, val: Value) !?[*:0]const u8 {
+        self.acquireLock();
+        defer self.releaseLock();
+        const slot = self.getSlot(c_val) orelse return null;
         const slice = val.cast(RString).slice();
-        const cstr = try self.setOwnedCStr(slot, slice);
-        slot.slot_flags |= FLAG_RSTRING_PTR;
-        self.rstring_ptr_count += 1;
-        return @constCast(cstr);
+        if (val.isFrozen()) {
+            if (slot.slot_flags & FLAG_FROZEN_CSTR != 0 and slot.cstr_buf != 0) {
+                return @ptrFromInt(slot.cstr_buf);
+            }
+            const cstr = try self.setOwnedCStr(slot, slice);
+            slot.slot_flags |= FLAG_FROZEN_CSTR;
+            return cstr;
+        }
+        if (slot.slot_flags & FLAG_RSTRING_PTR != 0 and slot.cstr_buf != 0 and slot.cstr_len >= slice.len) {
+            const buf: [*]u8 = @ptrFromInt(slot.cstr_buf);
+            buf[slice.len] = 0;
+            return @ptrCast(buf);
+        }
+        return try self.setOwnedCStr(slot, slice);
     }
 
     pub fn setSlotCStr(self: *HandlePool, c_val: usize, bytes: []const u8) !?[*:0]const u8 {
@@ -275,12 +366,13 @@ pub const HandlePool = struct {
         }
         const idx = self.freelist_head;
         const slot = self.slotAt(idx);
+        const gen = slot.slot_flags & ~FLAG_MASK;
         self.freelist_head = slot.cstr_len;
         slot.* = .{
             .value = val,
             .cstr_buf = 0,
             .cstr_len = 0,
-            .slot_flags = FLAG_IN_USE | FLAG_MARKED,
+            .slot_flags = gen | FLAG_IN_USE | FLAG_MARKED,
         };
         _ = rt;
         try self.by_value.put(self.allocator, val.raw(), idx);
@@ -297,9 +389,10 @@ pub const HandlePool = struct {
 
     fn releaseSlotWithoutMap(self: *HandlePool, slot: *HandleSlot, idx: u32) void {
         self.freeOwnedBuf(slot);
+        const next_gen: u32 = @as(u32, @as(u16, @truncate(slot.slot_flags >> GEN_SHIFT)) +% 1) << GEN_SHIFT;
         slot.value = Value.absent;
         slot.cstr_len = self.freelist_head;
-        slot.slot_flags = 0;
+        slot.slot_flags = next_gen;
         self.freelist_head = idx;
         if (self.active_count > 0) self.active_count -= 1;
     }

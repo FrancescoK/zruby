@@ -132,6 +132,7 @@ const SymbolTable = symbol.SymbolTable;
 const Compiler = @import("../../frontend/compiler.zig").Compiler;
 const handle = @import("../../handle.zig");
 const bridge = @import("../../capi/bridge.zig");
+const HandlePool = @import("../../capi/handle_pool.zig").HandlePool;
 const HandleSlot = @import("../../capi/handle_pool.zig").HandleSlot;
 
 pub const ExecutionContext = struct {
@@ -161,6 +162,10 @@ pub const ExecutionContext = struct {
     /// is gone.
     svars: std.ArrayList(Svar) = .empty,
     catch_tags: std.ArrayList(CatchTag) = .empty,
+    /// Handle indices with active mutable `RSTRING_PTR` shadow copies in this fiber.
+    c_dirty_strings: std.ArrayList(HandlePool.DirtyString) = .empty,
+    /// Incremented whenever `c_dirty_strings` is flushed to 0 before Ruby re-entry.
+    c_dirty_epoch: u64 = 0,
     /// The exception in flight, or nil.
     errinfo: Value = .qnil,
     skip_backtrace_frame: bool = false,
@@ -206,6 +211,7 @@ pub const ExecutionContext = struct {
         self.recursion_guard.deinit(mem);
         self.svars.deinit(mem);
         self.catch_tags.deinit(mem);
+        self.c_dirty_strings.deinit(mem);
     }
 
     /// Visit every slot holding a `Value`: registers, the live value stack, pending
@@ -4279,6 +4285,9 @@ pub const VM = struct {
 
     /// Invoke a block/`Proc` from native code
     pub fn callBlock(self: *VM, blk: Value, args: []const Value) RtError!Value {
+        if (self.ec.c_dirty_strings.items.len != 0) {
+            self.rt.shared.c_handles.flushAllDirty(&self.ec.c_dirty_strings, &self.ec.c_dirty_epoch);
+        }
         const b = blk.cast(RBlock);
         return self.callISeqMethodWithBlock(blk, b.self, args, .qnil);
     }

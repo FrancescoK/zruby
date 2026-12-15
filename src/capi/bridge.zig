@@ -124,6 +124,29 @@ inline fn toGlobalC(rt: *Runtime, val: Value) usize {
     return rt.shared.c_handles.toGlobalCValue(rt, val) catch raiseErr(rt, error.OutOfMemory);
 }
 
+inline fn markDirtyStrings(rt: *Runtime) HandlePool.DirtyMark {
+    const ec = rt.ec();
+    return .{ .epoch = ec.c_dirty_epoch, .len = ec.c_dirty_strings.items.len };
+}
+
+inline fn flushDirtyStringsSince(rt: *Runtime, mark: HandlePool.DirtyMark) void {
+    const ec = rt.ec();
+    rt.shared.c_handles.flushDirtySince(&ec.c_dirty_strings, &ec.c_dirty_epoch, mark);
+}
+
+inline fn syncStringRead(rt: *Runtime, c_val: usize) void {
+    if (rt.ec().c_dirty_strings.items.len != 0) {
+        rt.shared.c_handles.syncStringPtrRead(c_val);
+    }
+}
+
+inline fn flushAllDirtyStrings(rt: *Runtime) void {
+    const ec = rt.ec();
+    if (ec.c_dirty_strings.items.len != 0) {
+        rt.shared.c_handles.flushAllDirty(&ec.c_dirty_strings, &ec.c_dirty_epoch);
+    }
+}
+
 // Exported global variables for C extensions
 pub export var rb_cBasicObject: usize = 0;
 pub export var rb_cObject: usize = 0;
@@ -293,7 +316,8 @@ pub fn callCExt(vm: *VM, def: *RMethodDef, recv: Value, args: []const Value) Err
     };
     vm.ec.c_call_frame = &c_frame;
     defer vm.ec.c_call_frame = c_frame.prev;
-    defer rt.shared.c_handles.syncStringPtrs();
+    const dirty_mark = markDirtyStrings(rt);
+    defer flushDirtyStringsSince(rt, dirty_mark);
 
     var c_args_buf: [16]usize = undefined;
     var c_args_heap: ?[]usize = null;
@@ -549,6 +573,7 @@ pub export fn rb_obj_frozen_p(c_obj: usize) callconv(.c) c_int {
 
 pub export fn rb_obj_freeze(c_obj: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    rt.shared.c_handles.flushStringPtr(c_obj, null);
     unwrapVoid(rt, object.freeze(rt, toVal(rt, c_obj)));
     return c_obj;
 }
@@ -649,6 +674,14 @@ fn cextAllocAdapter(rt: *Runtime, klass: Value) Error!Value {
     const prev_rt = active_rt;
     setActiveRuntime(rt);
     defer setActiveRuntime(prev_rt);
+    var c_frame = CCallFrame{
+        .prev = rt.ec().c_call_frame,
+        .entry_sp = readSp(),
+    };
+    rt.ec().c_call_frame = &c_frame;
+    defer rt.ec().c_call_frame = c_frame.prev;
+    const dirty_mark = markDirtyStrings(rt);
+    defer flushDirtyStringsSince(rt, dirty_mark);
 
     const c_klass = try rt.shared.c_handles.toCValue(rt, klass);
     var out_c_val: usize = 0;
@@ -658,6 +691,20 @@ fn cextAllocAdapter(rt: *Runtime, klass: Value) Error!Value {
 }
 
 pub fn callCInit(init_fn: *const fn () callconv(.c) void) Error!void {
+    const rt = active_rt;
+    var c_frame: CCallFrame = undefined;
+    if (rt) |r| {
+        c_frame = .{
+            .prev = r.ec().c_call_frame,
+            .entry_sp = readSp(),
+        };
+        r.ec().c_call_frame = &c_frame;
+    }
+    defer if (rt) |r| {
+        r.ec().c_call_frame = c_frame.prev;
+    };
+    const dirty_mark = if (rt) |r| markDirtyStrings(r) else null;
+    defer if (rt) |r| flushDirtyStringsSince(r, dirty_mark.?);
     const trampoline = struct {
         fn run(fn_addr: usize) callconv(.c) usize {
             const f: *const fn () callconv(.c) void = @ptrFromInt(fn_addr);
@@ -1467,6 +1514,7 @@ pub export fn rb_str_buf_new_cstr(ptr: [*:0]const u8) callconv(.c) usize {
 pub export fn rb_str_cat(c_str: usize, ptr: [*]const u8, len: c_long) callconv(.c) usize {
     const rt = getActiveRuntime();
     if (len < 0) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "negative string size (or size too big)"));
+    rt.shared.c_handles.flushStringPtr(c_str, null);
     const str_val = toVal(rt, c_str);
     unwrapVoid(rt, RString.appendRaw(rt, str_val, ptr[0..@intCast(len)]));
     return c_str;
@@ -1491,6 +1539,8 @@ pub export fn rb_str_buf_cat_ascii(c_str: usize, ptr: [*:0]const u8) callconv(.c
 
 pub export fn rb_str_append(c_str: usize, c_str2: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    rt.shared.c_handles.flushStringPtr(c_str, null);
+    syncStringRead(rt, c_str2);
     const str = toVal(rt, c_str);
     const str2 = toVal(rt, c_str2);
     _ = unwrap(rt, RString.concatBang(rt, str, str2));
@@ -1518,12 +1568,14 @@ pub export fn rb_str_plus(c_str1: usize, c_str2: usize) callconv(.c) usize {
 
 pub export fn rb_str_dup(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     return toC(rt, unwrap(rt, rt.dupString(str)));
 }
 
 pub export fn rb_str_subseq(c_str: usize, beg_in: c_long, len_in: c_long) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     if (beg_in < 0 or len_in < 0) return Value.qnil.raw();
     const bytes = str.cast(RString).slice();
@@ -1550,6 +1602,7 @@ pub export fn rb_str_subseq(c_str: usize, beg_in: c_long, len_in: c_long) callco
 pub export fn rb_str_substr(c_str: usize, beg_in: c_long, len_in: c_long) callconv(.c) usize {
     const rt = getActiveRuntime();
     if (len_in < 0) return Value.qnil.raw();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     const w = encoding.chars.Walker.init(str.encodingIndex(), str.coderange());
     const bytes = str.cast(RString).slice();
@@ -1564,18 +1617,21 @@ pub export fn rb_str_substr(c_str: usize, beg_in: c_long, len_in: c_long) callco
 
 pub export fn rb_str_modify(c_str: usize) callconv(.c) void {
     const rt = getActiveRuntime();
+    rt.shared.c_handles.flushStringPtr(c_str, null);
     unwrapVoid(rt, RString.modify(rt, toVal(rt, c_str)));
 }
 
 pub export fn rb_str_modify_expand(c_str: usize, expand: c_long) callconv(.c) void {
     const rt = getActiveRuntime();
     if (expand < 0) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "negative expanding string size"));
+    rt.shared.c_handles.flushStringPtr(c_str, null);
     unwrapVoid(rt, RString.modifyExpand(rt, toVal(rt, c_str), @intCast(expand)));
 }
 
 pub export fn rb_str_resize(c_str: usize, len: c_long) callconv(.c) usize {
     const rt = getActiveRuntime();
     if (len < 0) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "negative string size (or size too big)"));
+    rt.shared.c_handles.flushStringPtr(c_str, null);
     unwrapVoid(rt, RString.resize(rt, toVal(rt, c_str), @intCast(len)));
     return c_str;
 }
@@ -1585,18 +1641,20 @@ pub export fn rb_str_set_len(c_str: usize, len: c_long) callconv(.c) void {
     if (len < 0) raiseErr(rt, rt.raiseWith(rt.eArgumentError, "negative string size (or size too big)"));
     const ulen: usize = @intCast(len);
     const val = toVal(rt, c_str);
-    rt.shared.c_handles.flushStringPtr(c_str, val, ulen);
+    if (!val.isString()) {
+        raiseErr(rt, rt.raisef(rt.eTypeError, "wrong argument type {s} (expected String)", .{rt.nameOfClassOf(val)}));
+    }
+    if (val.isFrozen()) raiseErr(rt, rt.raiseFrozen(val));
+    if (ulen > val.cast(RString).capacity()) {
+        raiseErr(rt, rt.raiseWith(rt.eArgumentError, "string size too big"));
+    }
+    rt.shared.c_handles.flushStringPtr(c_str, ulen);
     unwrapVoid(rt, RString.setLen(rt, val, ulen));
 }
 
 pub export fn rb_str_capacity(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
-    const rstr = toVal(rt, c_str).cast(RString);
-    if (rstr.isEvacuated()) {
-        const ext_v: Value = @fromBackingInt(@intCast(rstr.len));
-        return ext_v.cast(RString).capa;
-    }
-    return rstr.capa;
+    return toVal(rt, c_str).cast(RString).capacity();
 }
 
 pub export fn rb_str_equal(c_str1: usize, c_str2: usize) callconv(.c) usize {
@@ -1606,6 +1664,8 @@ pub export fn rb_str_equal(c_str1: usize, c_str2: usize) callconv(.c) usize {
 
 pub export fn rb_str_cmp(c_str1: usize, c_str2: usize) callconv(.c) c_int {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str1);
+    syncStringRead(rt, c_str2);
     const s1 = toVal(rt, c_str1).cast(RString).slice();
     const s2 = toVal(rt, c_str2).cast(RString).slice();
     return switch (std.mem.order(u8, s1, s2)) {
@@ -1628,7 +1688,7 @@ pub export fn rb_rstring_ptr(c_val: usize) callconv(.c) ?[*]u8 {
     const rt = getActiveRuntime();
     const val = toVal(rt, c_val);
     if (!val.isString()) return null;
-    return rt.shared.c_handles.rstringPtr(c_val, val) catch raiseErr(rt, error.OutOfMemory);
+    return rt.shared.c_handles.rstringPtr(rt, c_val, val) catch raiseErr(rt, error.OutOfMemory);
 }
 
 pub export fn rb_rstring_len(c_val: usize) callconv(.c) c_long {
@@ -1655,12 +1715,13 @@ pub export fn rb_string_value_ptr(ptr: *usize) callconv(.c) ?[*]u8 {
 pub export fn rb_string_value_cstr(ptr: *usize) callconv(.c) ?[*:0]u8 {
     const rt = getActiveRuntime();
     const c_val = rb_string_value(ptr);
+    syncStringRead(rt, c_val);
     const val = toVal(rt, c_val);
     const slice = val.cast(RString).slice();
     if (std.mem.indexOfScalar(u8, slice, 0) != null) {
         raiseErr(rt, rt.raiseWith(rt.eArgumentError, "string contains null byte"));
     }
-    const cstr = (rt.shared.c_handles.setSlotCStr(c_val, slice) catch raiseErr(rt, error.OutOfMemory)) orelse return null;
+    const cstr = (rt.shared.c_handles.stringValueCStr(c_val, val) catch raiseErr(rt, error.OutOfMemory)) orelse return null;
     return @constCast(cstr);
 }
 
@@ -1958,6 +2019,7 @@ pub export fn rb_intern2(name: [*]const u8, len: c_long) callconv(.c) usize {
 
 pub export fn rb_intern_str(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     const sym_id = rt.internWithEncoding(str.cast(RString).slice(), str.encodingIndex()) catch |err| raiseErr(rt, err);
     return symIdToCId(rt, sym_id);
@@ -2130,6 +2192,7 @@ pub export fn rb_num2dbl(c_val: usize) callconv(.c) f64 {
 
 pub export fn rb_num2chr(c_val: usize) callconv(.c) u8 {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_val);
     const val = toVal(rt, c_val);
     if (val.isString() and val.cast(RString).byteLen() >= 1) {
         return val.cast(RString).slice()[0];
@@ -2315,6 +2378,8 @@ pub export fn rb_hash_bulk_insert(argc: c_long, argv: ?[*]const usize, c_hash: u
     const n: usize = @intCast(argc);
     var i: usize = 0;
     while (i < n) : (i += 2) {
+        syncStringRead(rt, ptr[i]);
+        syncStringRead(rt, ptr[i + 1]);
         const k = toVal(rt, ptr[i]);
         const v = toVal(rt, ptr[i + 1]);
         _ = unwrap(rt, RHash.hashAset(rt, h.get(), k, v));
@@ -2325,6 +2390,7 @@ pub const RbHashUpdateFunc = *const fn (usize, usize, usize) callconv(.c) usize;
 
 pub export fn rb_hash_update_by(c_hash1: usize, c_hash2: usize, func: ?RbHashUpdateFunc) callconv(.c) usize {
     const rt = getActiveRuntime();
+    flushAllDirtyStrings(rt);
     const scope = rt.newScope();
     defer scope.release();
     const h1 = scope.holdRef(toVal(rt, c_hash1));
@@ -2362,6 +2428,7 @@ pub export fn rb_hash_update_by(c_hash1: usize, c_hash2: usize, func: ?RbHashUpd
 
 pub export fn rb_hash_aref(c_hash: usize, c_key: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_key);
     const h = toVal(rt, c_hash);
     const k = toVal(rt, c_key);
     return toC(rt, unwrap(rt, RHash.aref(rt, h, k)));
@@ -2369,6 +2436,8 @@ pub export fn rb_hash_aref(c_hash: usize, c_key: usize) callconv(.c) usize {
 
 pub export fn rb_hash_aset(c_hash: usize, c_key: usize, c_val: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_key);
+    syncStringRead(rt, c_val);
     const h = toVal(rt, c_hash);
     const k = toVal(rt, c_key);
     const v = toVal(rt, c_val);
@@ -2377,6 +2446,7 @@ pub export fn rb_hash_aset(c_hash: usize, c_key: usize, c_val: usize) callconv(.
 
 pub export fn rb_hash_delete(c_hash: usize, c_key: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_key);
     const h = toVal(rt, c_hash);
     const k = toVal(rt, c_key);
     const deleted = h.cast(RHash).delete(rt, k) catch |err| raiseErr(rt, err);
@@ -2385,6 +2455,7 @@ pub export fn rb_hash_delete(c_hash: usize, c_key: usize) callconv(.c) usize {
 
 pub export fn rb_hash_lookup2(c_hash: usize, c_key: usize, c_def: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_key);
     const h = toVal(rt, c_hash);
     if (!h.isHash()) return c_def;
     const k = toVal(rt, c_key);
@@ -2469,6 +2540,7 @@ pub export fn rb_syserr_fail(e: c_int, mesg: ?[*:0]const u8) callconv(.c) noretu
 
 pub export fn rb_syserr_fail_str(e: c_int, c_mesg: usize) callconv(.c) noreturn {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_mesg);
     const err_enum: std.c.E = @fromBackingInt(@intCast(e));
     const m = toVal(rt, c_mesg);
     const detail = if (m.isString()) m.cast(RString).slice() else null;
@@ -2564,6 +2636,7 @@ pub export fn rb_enc_coderange_clear(c_obj: usize) callconv(.c) void {
 
 pub export fn rb_enc_str_coderange(c_str: usize) callconv(.c) c_int {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     if (!str.isString()) return 0;
     return @backingInt(str.coderange());
@@ -2571,6 +2644,7 @@ pub export fn rb_enc_str_coderange(c_str: usize) callconv(.c) c_int {
 
 pub export fn rb_enc_str_asciionly_p(c_str: usize) callconv(.c) c_int {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const str = toVal(rt, c_str);
     if (!str.isString()) return 0;
     return if (str.asciiOnly()) 1 else 0;
@@ -2662,12 +2736,16 @@ pub export fn rb_enc_copy(c_dst: usize, c_src: usize) callconv(.c) void {
 
 pub export fn rb_enc_check(c_str1: usize, c_str2: usize) callconv(.c) *const anyopaque {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str1);
+    syncStringRead(rt, c_str2);
     const enc = encoding.check(rt, toVal(rt, c_str1), toVal(rt, c_str2)) catch |err| raiseErr(rt, err);
     return encPtrOf(enc.index());
 }
 
 pub export fn rb_enc_compatible(c_str1: usize, c_str2: usize) callconv(.c) ?*const anyopaque {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str1);
+    syncStringRead(rt, c_str2);
     const enc = encoding.compatible(toVal(rt, c_str1), toVal(rt, c_str2)) orelse return null;
     return encPtrOf(enc.index());
 }
@@ -3030,6 +3108,7 @@ pub export fn rb_io_extract_modeenc(
     var has_enc_in_mode = false;
 
     if (opthash.isHash()) {
+        flushAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
         const sym_mode = Value.fromSymbolId(rt.intern("mode") catch |err| raiseErr(rt, err));
         if (h.get(rt, sym_mode) catch |err| raiseErr(rt, err)) |opt_mode| {
@@ -3068,6 +3147,7 @@ pub export fn rb_io_extract_modeenc(
             }
         }
         if (mode_val.isString()) {
+            flushAllDirtyStrings(rt);
             const s = mode_val.cast(RString).slice();
             var cbuf: [128]u8 = undefined;
             if (s.len >= cbuf.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "invalid access mode {s}", .{s}));
@@ -3086,6 +3166,7 @@ pub export fn rb_io_extract_modeenc(
     }
 
     if (opthash.isHash()) {
+        flushAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
         const sym_binmode = Value.fromSymbolId(rt.intern("binmode") catch |err| raiseErr(rt, err));
         const sym_textmode = Value.fromSymbolId(rt.intern("textmode") catch |err| raiseErr(rt, err));
@@ -3519,6 +3600,7 @@ pub export fn rb_syserr_new(n: c_int, mesg: ?[*:0]const u8) callconv(.c) usize {
 
 pub export fn rb_str_new4(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
+    syncStringRead(rt, c_str);
     const v = toVal(rt, c_str);
     if (v.isString() and v.isFrozen()) return c_str;
     const scope = rt.newScope();
@@ -3531,6 +3613,7 @@ pub export fn rb_str_new4(c_str: usize) callconv(.c) usize {
 pub export fn rb_str_drop_bytes(c_str: usize, len: c_long) callconv(.c) usize {
     if (len <= 0) return c_str;
     const rt = getActiveRuntime();
+    rt.shared.c_handles.flushStringPtr(c_str, null);
     const v = toVal(rt, c_str);
     if (!v.isString()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "expected String"));
     if (v.isFrozen()) raiseErr(rt, rt.raiseFrozen(v));
@@ -3546,17 +3629,18 @@ pub export fn rb_str_drop_bytes(c_str: usize, len: c_long) callconv(.c) usize {
 const BlockCallFunc = *const fn (usize, usize, c_int, ?[*]const usize, usize) callconv(.c) usize;
 
 const CBlockTarget = struct {
-    var klass: Value = Value.absent;
-
     fn ensureClass(rt: *Runtime) Error!Value {
-        if (klass != Value.absent) return klass;
-        const c = try rt.defineClass("ZRubyCBlockTarget", rt.cObject);
-        try rt.defineFrozenMethod(c, "call", callTrampoline);
-        klass = c;
-        return c;
+        if (rt.lookupConstant("ZRubyCBlockTarget")) |existing| return existing;
+        const scope = rt.newScope();
+        defer scope.release();
+        const c = scope.holdRef(try rt.defineClass("ZRubyCBlockTarget", rt.cObject));
+        try rt.defineFrozenMethod(c.get(), "call", callTrampoline);
+        return c.get();
     }
 
     fn callTrampoline(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
+        const dirty_mark = markDirtyStrings(rt);
+        defer flushDirtyStringsSince(rt, dirty_mark);
         const pair = recv.cast(RArray).slice();
         const fn_bytes = pair[0].cast(RString).slice();
         const func_addr = std.mem.readInt(usize, fn_bytes[0..@sizeOf(usize)], .little);
@@ -3585,26 +3669,27 @@ pub export fn rb_block_call(
     defer scope.release();
 
     const recv = scope.holdRef(toVal(rt, c_obj));
+    const id = cIdToSymId(rt, mid);
+
+    const blk = scope.holdRef(if (proc) |p| blk: {
+        const cls = scope.holdRef(unwrap(rt, CBlockTarget.ensureClass(rt)));
+        var fn_buf: [@sizeOf(usize)]u8 = undefined;
+        std.mem.writeInt(usize, &fn_buf, @intFromPtr(p), .little);
+        const fn_str = scope.holdRef(unwrap(rt, rt.newString(&fn_buf)));
+        const d2 = scope.holdRef(toVal(rt, data2));
+        const pair = scope.holdRef(unwrap(rt, RArray.init(rt, 2, cls.get())));
+        pair.get().cast(RArray).pushPresized(rt.heap, fn_str.get());
+        pair.get().cast(RArray).pushPresized(rt.heap, d2.get());
+        const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{Value.fromSymbolId(unwrapIntern(rt, "call"))})));
+        break :blk unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
+    } else rt.vm.cextBlock());
+
     const uargc: usize = if (argc > 0) @intCast(argc) else 0;
     const zargs = rt.mem.alloc(Value, uargc) catch raiseErr(rt, error.OutOfMemory);
     defer rt.mem.free(zargs);
     for (0..uargc) |i| zargs[i] = toVal(rt, argv.?[i]);
 
-    const blk = if (proc) |p| blk: {
-        const cls = unwrap(rt, CBlockTarget.ensureClass(rt));
-        var fn_buf: [@sizeOf(usize)]u8 = undefined;
-        std.mem.writeInt(usize, &fn_buf, @intFromPtr(p), .little);
-        const fn_str = scope.holdRef(unwrap(rt, rt.newString(&fn_buf)));
-        const d2 = scope.holdRef(toVal(rt, data2));
-        const pair = scope.holdRef(unwrap(rt, RArray.init(rt, 2, cls)));
-        pair.get().cast(RArray).pushPresized(rt.heap, fn_str.get());
-        pair.get().cast(RArray).pushPresized(rt.heap, d2.get());
-        const m_obj = scope.holdRef(unwrap(rt, rt.callRuby(pair.get(), "method", &.{Value.fromSymbolId(unwrapIntern(rt, "call"))})));
-        break :blk unwrap(rt, rt.callRuby(m_obj.get(), "to_proc", &.{}));
-    } else rt.vm.cextBlock();
-
-    const id: SymbolId = @enumFromInt(@as(u32, @intCast(mid)));
-    return toC(rt, unwrap(rt, rt.dispatchWithBlock(id, recv.get(), zargs, blk)));
+    return toC(rt, unwrap(rt, rt.dispatchWithBlock(id, recv.get(), zargs, blk.get())));
 }
 
 fn unwrapIntern(rt: *Runtime, name: []const u8) SymbolId {
@@ -3927,6 +4012,193 @@ test "GC scans C stacks of suspended fibers and keeps their C handles alive" {
     );
     try testing.expectEqualStrings(
         "[:f1_suspended, :f2_suspended, \"kept_on_suspended_fiber_cstack\", \"kept_on_suspended_fiber_cstack\", \"kept_on_suspended_fiber_cstack\"]",
+        res.cast(RString).slice(),
+    );
+}
+
+test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby callbacks, and updates coderange" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        fn bufNewAndSetLen(_: usize) callconv(.c) usize {
+            const payload = "0123456789abcdefghijklmnopqrstuvwxyzABCD";
+            const s = rb_str_buf_new(64);
+            const p = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            @memcpy(p[0..payload.len], payload);
+            rb_str_set_len(s, payload.len);
+            return s;
+        }
+
+        fn modifyExpandAndWrite(_: usize) callconv(.c) usize {
+            const s = rb_str_buf_new(4);
+            const p1 = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            @memcpy(p1[0..4], "head");
+            rb_str_set_len(s, 4);
+            rb_str_modify_expand(s, 32);
+            const p2 = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            @memcpy(p2[4..12], "_tail123");
+            rb_str_set_len(s, 12);
+            return rb_str_drop_bytes(s, 5);
+        }
+
+        fn catAndReread(_: usize) callconv(.c) usize {
+            const s = rb_str_new_cstr("foo");
+            const p1 = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            // Self-cat from RSTRING_PTR(s) must not UAF p1 or leave a stale cache.
+            _ = rb_str_cat(s, p1, 3);
+            _ = rb_str_cat_cstr(s, "bar");
+            const p2 = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            const len2: usize = @intCast(rb_rstring_len(s));
+            if (len2 != 9 or !std.mem.eql(u8, p2[0..len2], "foofoobar")) return Value.qfalse.raw();
+            return s;
+        }
+
+        fn readThenRubyReplace(_: usize, c_str: usize) callconv(.c) usize {
+            const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            if (p[0] != 'h') return Value.qfalse.raw();
+            _ = rb_yield(c_str);
+            const p2 = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            const len2: usize = @intCast(rb_rstring_len(c_str));
+            if (len2 != 5 or !std.mem.eql(u8, p2[0..len2], "world")) return Value.qfalse.raw();
+            return c_str;
+        }
+
+        fn mutateThenFreezeAndYield(_: usize, c_str: usize) callconv(.c) usize {
+            const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            p[0] = 'H';
+            _ = rb_yield(c_str);
+            const p2 = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            p2[0] = 0xc3;
+            p2[1] = 0xa9; // "é" in UTF-8, invalidating seven_bit coderange
+            return rb_obj_freeze(c_str);
+        }
+
+        fn setLenOverflow(_: usize) callconv(.c) usize {
+            const s = rb_str_buf_new(4);
+            rb_str_set_len(s, 100);
+            return s;
+        }
+
+        fn directConsumers(_: usize) callconv(.c) usize {
+            // `rb_str_new(NULL, n)` + RSTRING_PTR write (no rb_str_set_len).
+            const k = rb_utf8_str_new(null, 3);
+            const kp = rb_rstring_ptr(k) orelse return Value.qnil.raw();
+            @memcpy(kp[0..3], "key");
+
+            const non_ascii = rb_utf8_str_new(null, 2);
+            const np = rb_rstring_ptr(non_ascii) orelse return Value.qnil.raw();
+            np[0] = 0xc3;
+            np[1] = 0xa9; // "é"
+            if (rb_enc_str_asciionly_p(non_ascii) != 0) return Value.qfalse.raw();
+            if (rb_enc_str_coderange(non_ascii) == 0) return Value.qfalse.raw();
+
+            const h = rb_hash_new();
+            _ = rb_hash_aset(h, k, non_ascii);
+            const got = rb_hash_aref(h, rb_str_new_cstr("key"));
+            const id = rb_intern_str(k);
+            const sym_eq = rb_intern("key") == id;
+            if (!sym_eq) return Value.qfalse.raw();
+            return got;
+        }
+
+        fn frozenPtrStability(_: usize, c_str: usize) callconv(.c) usize {
+            var s = c_str;
+            const p1 = rb_rstring_ptr(s) orelse return Value.qfalse.raw();
+            const cstr = rb_string_value_cstr(&s) orelse return Value.qfalse.raw();
+            // Must reuse the same immutable buffer without freeing p1.
+            if (@intFromPtr(p1) != @intFromPtr(cstr)) return Value.qfalse.raw();
+            return if (std.mem.eql(u8, std.mem.span(cstr), "frozen_val")) Value.qtrue.raw() else Value.qfalse.raw();
+        }
+
+        fn allocDirty(_: usize) callconv(.c) usize {
+            // Dirty a string inside a C allocator (non-callCExt entry point),
+            // also trigger a nested Ruby call so `c_dirty_epoch` bumps, then dirty another.
+            const s1 = rb_str_new_cstr("abc");
+            const p1 = rb_rstring_ptr(s1) orelse return Value.qnil.raw();
+            p1[0] = 'X';
+            _ = rb_str_equal(s1, rb_str_new_cstr("Xbc"));
+            const s2 = rb_str_new_cstr("def");
+            const p2 = rb_rstring_ptr(s2) orelse return Value.qnil.raw();
+            p2[0] = 'Y';
+            return s2;
+        }
+
+        fn nestedAllocEpochCheck(_: usize, c_cls: usize) callconv(.c) usize {
+            // Dirty 2 strings in this outer C frame (`dirty_mark.len == 2`), then
+            // enter `cextAllocAdapter` -> `allocDirty`, which triggers a Ruby call
+            // (bumping `c_dirty_epoch`, resetting len to 0) and dirties 1 string `s2`
+            // (`len == 1 < 2`). `cextAllocAdapter` exit must still flush `s2`!
+            const a1 = rb_str_new_cstr("one");
+            const a2 = rb_str_new_cstr("two");
+            const p1 = rb_rstring_ptr(a1) orelse return Value.qfalse.raw();
+            const p2 = rb_rstring_ptr(a2) orelse return Value.qfalse.raw();
+            p1[0] = '1';
+            p2[0] = '2';
+            const s2 = rb_obj_alloc(c_cls);
+            // Verify `s2` was already flushed into the live RString on `cextAllocAdapter` exit
+            // (do not call `syncStringRead` here — read live `RString.slice()` directly).
+            const rt = getActiveRuntime();
+            const live = toVal(rt, s2).cast(RString).slice();
+            return if (std.mem.eql(u8, live, "Yef")) s2 else Value.qfalse.raw();
+        }
+
+        fn blockDirty(yielded: usize, _: usize, _: c_int, _: ?[*]const usize, _: usize) callconv(.c) usize {
+            const p = rb_rstring_ptr(yielded) orelse return Value.qnil.raw();
+            p[0] = 'Z';
+            return yielded;
+        }
+
+        fn runBlockCall(_: usize, c_ary: usize) callconv(.c) usize {
+            return rb_block_call(c_ary, rb_intern("map"), 0, null, &blockDirty, Value.qnil.raw());
+        }
+
+        fn ractorMutate(_: usize, c_str: usize) callconv(.c) usize {
+            const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            p[0] = 'R';
+            return c_str;
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_buf_new_set_len", @ptrCast(&Helper.bufNewAndSetLen), 0);
+    rb_define_method(rb_cObject, "c_modify_expand", @ptrCast(&Helper.modifyExpandAndWrite), 0);
+    rb_define_method(rb_cObject, "c_cat_reread", @ptrCast(&Helper.catAndReread), 0);
+    rb_define_method(rb_cObject, "c_read_then_replace", @ptrCast(&Helper.readThenRubyReplace), 1);
+    rb_define_method(rb_cObject, "c_mutate_freeze", @ptrCast(&Helper.mutateThenFreezeAndYield), 1);
+    rb_define_method(rb_cObject, "c_set_len_overflow", @ptrCast(&Helper.setLenOverflow), 0);
+    rb_define_method(rb_cObject, "c_direct_consumers", @ptrCast(&Helper.directConsumers), 0);
+    rb_define_method(rb_cObject, "c_frozen_ptr_stability", @ptrCast(&Helper.frozenPtrStability), 1);
+    rb_define_method(rb_cObject, "c_nested_alloc_epoch", @ptrCast(&Helper.nestedAllocEpochCheck), 1);
+    rb_define_method(rb_cObject, "c_run_block_call", @ptrCast(&Helper.runBlockCall), 1);
+    rb_define_method(rb_cObject, "c_ractor_mutate", @ptrCast(&Helper.ractorMutate), 1);
+    const alloc_cls = rb_define_class("ZRubyCAllocDirty", rb_cObject);
+    rb_define_alloc_func(alloc_cls, &Helper.allocDirty);
+
+    const res = try vm.evalString(mem,
+        \\SHARED_FROZEN = "frozen_val".freeze
+        \\a = c_buf_new_set_len
+        \\b = c_modify_expand
+        \\c = c_cat_reread
+        \\d = +"hello"
+        \\c_read_then_replace(d) { |s| s.replace("world") }
+        \\e = +"hi!"
+        \\seen = nil
+        \\c_mutate_freeze(e) { |s| seen = s.dup }
+        \\overflow_err = begin; c_set_len_overflow; :no_err; rescue ArgumentError; :arg_err; end
+        \\f = c_direct_consumers
+        \\frozen_ok = c_frozen_ptr_stability(SHARED_FROZEN)
+        \\alloc_res = c_nested_alloc_epoch(ZRubyCAllocDirty)
+        \\blk_res = c_run_block_call([+"abc", +"def"])
+        \\r1 = Ractor.new { [50.times.all? { c_frozen_ptr_stability(SHARED_FROZEN) }, c_ractor_mutate(+"aaa")] }
+        \\r2 = Ractor.new { [50.times.all? { c_frozen_ptr_stability(SHARED_FROZEN) }, c_ractor_mutate(+"bbb")] }
+        \\[a, b, c, d, seen, e, e.frozen?, e.ascii_only?, e.length, overflow_err, f, frozen_ok, alloc_res, blk_res, r1.value, r2.value].inspect
+    );
+    try testing.expectEqualStrings(
+        "[\"0123456789abcdefghijklmnopqrstuvwxyzABCD\", \"tail123\", \"foofoobar\", \"world\", \"Hi!\", \"é!\", true, false, 2, :arg_err, \"é\", true, \"Yef\", [\"Zbc\", \"Zef\"], [true, \"Raa\"], [true, \"Rbb\"]]",
         res.cast(RString).slice(),
     );
 }
