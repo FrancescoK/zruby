@@ -2290,7 +2290,18 @@ pub const Compiler = struct {
         _ = cc;
         scope.locals_in_env = true;
         var ep: ?*Insn = null;
+        const dirty = &scope.currentBlock().dirty_locals;
         for (scope.local_vars, 0..) |lv, i| {
+            // Once a spill has stored a captured local, it is read and written through
+            // the env, where a closure may have changed it since its last SSA
+            // definition; storing that again would undo the change. Only a write this
+            // block made before the capture was known is newer than the env. Where
+            // `eval` or `binding` reads the env unseen, everything is stored as before.
+            if (scope.isCaptured(lv)) {
+                const stale = i < dirty.bit_length and dirty.isSet(i);
+                if (scope.isEnvSynced(lv) and !stale and !scope.env_read_unseen) continue;
+                scope.markEnvSynced(lv);
+            }
             const env = ep orelse blk: {
                 const e = try scope.pushGetEp(0);
                 ep = e;
@@ -2340,11 +2351,13 @@ pub const Compiler = struct {
     /// stay there so a binding or a block made by the eval sees later writes too.
     fn prepareEscapeSite(cc: *Compiler, scope: *Scope) !void {
         scope.locals_escape = true;
+        scope.env_read_unseen = true;
         scope.markAllCaptured();
         var s = scope;
         while (s.is_block) {
             s = s.parent orelse break;
             s.markAllCaptured();
+            s.env_read_unseen = true;
         }
         try cc.spillLocals(scope);
     }
@@ -3312,6 +3325,7 @@ pub const Compiler = struct {
         // Locals an `eval` defines through a binding outlive it in the binding, so
         // they live in an env the binding takes over before anything writes them.
         if (binding_param) |b| if (scope.locals.len > 0) {
+            scope.env_read_unseen = true;
             scope.markAllCaptured();
             try cc.spillLocals(scope);
             _ = try scope.pushCall(try scope.pushLoadFrozenCore(), "binding_extend", &.{b});
@@ -8239,6 +8253,72 @@ test "retry keeps local writes from the rescue clause when the body raises again
         \\[attempts, modifier, top, captured].inspect
     );
     try testing.expectEqualStrings("[3, 2, 4, 3]", v.cast(RString).slice());
+}
+
+test "a spill before a block, begin or lambda keeps what a stored closure wrote to a captured local" {
+    const Process = @import("../process.zig").Process;
+    const RString = @import("../string.zig").RString;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const v = try vm.evalString(mem,
+        \\def yo = yield
+        \\def call_with_block
+        \\  count = 0
+        \\  bump = -> { count += 1 }
+        \\  bump.()
+        \\  bump.()
+        \\  [1, 2].each { |v| v }
+        \\  count
+        \\end
+        \\def ensure_param(x)
+        \\  set = proc { x = 2 }
+        \\  set.call
+        \\  begin
+        \\  ensure
+        \\  end
+        \\  x
+        \\end
+        \\def rescues
+        \\  x = 1
+        \\  set = -> { x += 1 }
+        \\  set.()
+        \\  begin; raise "e"; rescue; end
+        \\  set.()
+        \\  (raise "e" rescue nil)
+        \\  x
+        \\end
+        \\def lambda_and_for
+        \\  x = 1
+        \\  set = -> { x += 1 }
+        \\  set.()
+        \\  other = -> { x }
+        \\  set.()
+        \\  for i in [1]; end
+        \\  [x, other.()]
+        \\end
+        \\# A write made before the capture is known still reaches the env.
+        \\def first_capture(flag)
+        \\  x = 1
+        \\  x = 2 if flag
+        \\  yo { x }
+        \\end
+        \\def in_loop
+        \\  x = 0
+        \\  inc = -> { x += 1 }
+        \\  3.times { inc.() }
+        \\  i = 0
+        \\  while i < 3
+        \\    inc.()
+        \\    [1].each { }
+        \\    i += 1
+        \\  end
+        \\  x
+        \\end
+        \\[call_with_block, ensure_param(1), rescues, lambda_and_for, first_capture(true), first_capture(false), in_loop].inspect
+    );
+    try testing.expectEqualStrings("[2, 2, 3, [3, 3], 2, 1, 6]", v.cast(RString).slice());
 }
 
 test "call target node in multiple write and for loop" {

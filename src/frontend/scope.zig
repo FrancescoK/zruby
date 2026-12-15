@@ -45,6 +45,9 @@ pub const Scope = struct {
         /// The env slot, when this is one of `locals`.
         slot: ?u16 = null,
         captured: bool = false,
+        /// Captured, and a spill has stored it since, so the env holds its value:
+        /// every write compiled after the capture goes through the env.
+        env_synced: bool = false,
         /// Assignments compiled anywhere, parameters counting as one. Two means
         /// the local may be reassigned, so a shareable Proc can't read it.
         writes: u2 = 0,
@@ -182,6 +185,9 @@ pub const Scope = struct {
     locals_in_env: bool = false,
     // `eval` or `binding` is called here, which can refer to locals
     locals_escape: bool = false,
+    /// `eval` or `binding` here or in a block inside reads this frame's env where
+    /// no `getlocal` shows it, so a spill stores every local.
+    env_read_unseen: bool = false,
     /// The innermost landing pad, while a protected region is being compiled.
     handler: ?*BasicBlock = null,
     /// The `ensure` regions enclosing the node being compiled, outermost first.
@@ -838,6 +844,14 @@ pub const Scope = struct {
 
     pub fn isCaptured(self: *Scope, v: Var) bool {
         return self.info(v).captured;
+    }
+
+    pub fn isEnvSynced(self: *Scope, v: Var) bool {
+        return self.info(v).env_synced;
+    }
+
+    pub fn markEnvSynced(self: *Scope, v: Var) void {
+        self.info(v).env_synced = true;
     }
 
     pub fn hasDef(self: *Scope, v: Var) bool {
