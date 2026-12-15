@@ -1,0 +1,2 @@
+incompatible(utf8-only):StringIO#write when passed [String] transcodes the given string when the external encoding is set and neither is BINARY
+incompatible(utf8-only):StringIO#write when passed [String] does not transcode the given string when the external encoding is set and the string encoding is BINARY
