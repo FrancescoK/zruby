@@ -26,7 +26,7 @@ jobs:
             btest: true
     env:
       GH_STATUS_URL: https://api.github.com/repos/tenderlove/zruby/statuses/${{ github.sha }}
-      GH_STATUS_CONTEXT: gitea / test (${{ matrix.name }})
+      GH_STATUS_CONTEXT: test (${{ matrix.name }})
       GH_STATUS_TARGET: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       # The token is scoped to the status steps so the code under test can't read it
