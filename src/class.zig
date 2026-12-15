@@ -949,37 +949,13 @@ pub const RClass = extern struct {
         }
 
         if (o.ptr().methodTable().isHeapObject()) {
-            const mt = try cloneMethodTable(rt, o.ptr().methodTable(), d.get());
+            const mt = try o.ptr().methodTable().cast(IdTable).copyTo(rt, d.get());
             rt.heap.publishRef(d.get(), &d.ptr().method_table, mt);
         }
 
         _ = try object.objCloneSingletonClass(rt, d.get(), o.get());
         try copyPrepends(rt, d.get(), o.get());
         return d.get();
-    }
-
-    /// Clones a method table so each copied `RMethod` records `new_owner_val` as its
-    /// owner (`Method#owner` on a cloned class/module or singleton class points at
-    /// the copy rather than the original). The copy is a fresh user class/module, so
-    /// copied entries drop `builtin` and `@frozen`/`@final` locks (stdlib `Delegator`
-    /// calls `Kernel.dup` and `undef_method`s copied methods on it).
-    pub fn cloneMethodTable(rt: *Runtime, orig_mt_val: Value, new_owner_val: Value) Error!Value {
-        const scope = rt.newScope();
-        defer scope.release();
-        const owner = scope.holdRef(new_owner_val);
-        const mt = scope.hold(IdTable, try orig_mt_val.cast(IdTable).clone(rt));
-
-        const bound = mt.ptr().slotBound();
-        for (0..bound) |idx| {
-            const i: u32 = @intCast(idx);
-            const slot = mt.ptr().slotAt(i) orelse continue;
-            const val = slot.value.*;
-            if (!val.isMethod()) continue;
-            const m = val.cast(RMethod);
-            const fresh = try RMethod.init(rt, m.def, owner.get(), m.name, m.visibility, false);
-            rt.heap.writeRef(mt.get(), mt.ptr().slotAt(i).?.value, fresh);
-        }
-        return mt.get();
     }
 
     fn copyPrepends(rt: *Runtime, dest: Value, orig: Value) Error!void {
