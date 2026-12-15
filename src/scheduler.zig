@@ -594,6 +594,7 @@ pub const Scheduler = struct {
             }
         }
         // A thread that ends holding Mutexes lets them go, so their waiters can run.
+        const was_uninterruptible = ts.uninterruptible;
         ts.uninterruptible = true;
         ts.pending_interrupts = Value.absent;
         if (rt.intern("release_mutexes")) |id| {
@@ -607,6 +608,7 @@ pub const Scheduler = struct {
                 }
             } else |_| {}
         };
+        ts.uninterruptible = was_uninterruptible;
         // A non-main thread that called `Process.fork` became the child's main thread.
         // Its block returning ends the child process rather than reaping `sched.main`.
         if (ts == sched.main) {

@@ -11,13 +11,17 @@ class StringIO
     @lineno = 0
     @closed_read = false
     @closed_write = false
+    @append = false
     if mode.is_a?(Integer)
       if (mode & 3) == 0
         @closed_write = true
       elsif (mode & 3) == 1
         @closed_read = true
       end
-      @pos = @string.bytesize if (mode & File::APPEND) != 0
+      if (mode & File::APPEND) != 0
+        @append = true
+        @pos = @string.bytesize
+      end
       @string.clear if (mode & File::TRUNC) != 0
     elsif mode.is_a?(String)
       if mode.start_with?("r") && !mode.include?("+")
@@ -27,6 +31,7 @@ class StringIO
         @string.clear
       elsif mode.start_with?("a")
         @closed_read = true unless mode.include?("+")
+        @append = true
         @pos = @string.bytesize
       end
     elsif @string.frozen?
@@ -193,6 +198,7 @@ class StringIO
       s = s.to_s unless s.is_a?(String)
       len = s.bytesize
       next if len == 0
+      @pos = @string.bytesize if @append
       orig_enc = @string.encoding
       @string.force_encoding(Encoding::ASCII_8BIT)
       if @pos > @string.bytesize

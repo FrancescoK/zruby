@@ -66,4 +66,14 @@ class TestStringIONonblock < ZRuby::TestCase
     assert_raise(IOError) { io.write_nonblock("x") }
     assert_raise(IOError) { io.write_nonblock("x", exception: false) }
   end
+
+  def test_write_nonblock_appends_after_seek_in_append_mode
+    io = StringIO.new(+"abc", "a+")
+    io.seek(1)
+    assert_equal 0, io.write_nonblock("")
+    assert_equal 1, io.pos
+    assert_equal 2, io.write_nonblock("xy")
+    assert_equal "abcxy", io.string
+    assert_equal 5, io.pos
+  end
 end

@@ -397,7 +397,11 @@ class Thread
           i += 1
         end
       end
-      $stderr.write(out)
+      begin
+        $stderr.write(out)
+      rescue StandardError
+        nil
+      end
     end
     if abort_on_exception || @@abort_on_exception || $DEBUG
       Primitive.rb_thread_raise(Thread.main, exc)

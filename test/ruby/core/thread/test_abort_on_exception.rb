@@ -54,7 +54,7 @@ class TestThreadAbortAndReportOnException < ZRuby::TestCase
     t.abort_on_exception = true
     err = assert_raise(RuntimeError) do
       q.push(:go)
-      sleep
+      sleep(2)
     end
     assert_equal "from worker", err.message
     assert_raise(RuntimeError) { t.join }
@@ -70,7 +70,7 @@ class TestThreadAbortAndReportOnException < ZRuby::TestCase
     end
     err = assert_raise(RuntimeError) do
       q.push(:go)
-      sleep
+      sleep(2)
     end
     assert_equal "from global abort", err.message
     assert_raise(RuntimeError) { t.join }
@@ -98,7 +98,27 @@ class TestThreadAbortAndReportOnException < ZRuby::TestCase
     end
     Thread.pass while t.alive?
     assert_match(/terminated with exception \(report_on_exception is true\):/, buf.string)
-    assert_match(/reported failure \(RuntimeError\)/, buf.string)
+    assert_match(/#{Regexp.escape(__FILE__)}:\d+:.*reported failure \(RuntimeError\)/, buf.string)
+    assert_raise(RuntimeError) { t.join }
+  end
+
+  def test_abort_on_exception_still_propagates_when_stderr_write_fails
+    broken = Object.new
+    def broken.write _
+      raise IOError, "closed stream"
+    end
+    $stderr = broken
+    q = Thread::Queue.new
+    t = Thread.new do
+      q.pop
+      raise RuntimeError, "must still abort"
+    end
+    t.abort_on_exception = true
+    err = assert_raise(RuntimeError) do
+      q.push(:go)
+      sleep(2)
+    end
+    assert_equal "must still abort", err.message
     assert_raise(RuntimeError) { t.join }
   end
 
