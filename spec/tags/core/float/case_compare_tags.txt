@@ -1,1 +1,0 @@
-fails:Float#=== is an alias of Float#==

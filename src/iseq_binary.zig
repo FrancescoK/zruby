@@ -804,21 +804,34 @@ test "iseq_binary round-trip with multiple roots and literals" {
     try testing.expectEqualStrings("baz", vm.runtime().id2name(result.toSymbolId()));
 }
 
-test "iseq_binary can serialize and reload all builtins" {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+test "iseq_binary round-trips an iseq field for field" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
 
-    const builtins = @import("builtins.zig");
-    const encoded = try builtins.compile(scratch);
-    const bytes = try dump(scratch, encoded);
-
-    const reloaded = try deserialize(scratch, bytes);
-    try testing.expectEqual(encoded.len, reloaded.len);
-
-    const vm = try Process.init(testing.allocator);
-    defer vm.deinit(testing.allocator);
-    vm.setRelaxed();
-
-    try builtins.loadEncoded(scratch, vm.vm, reloaded);
+    // Children, keywords, catch tables, captured and reassigned locals, splats,
+    // block args and every kind of literal, so each field has something in it.
+    const code =
+        \\class Foo
+        \\  LITERALS = [1208925819614629174706176, -1208925819614629174706176, 5.0e-324, -0.0, __ENCODING__]
+        \\  def bar a, b = 1, *rest, key:, opt: 2, **kw, &blk
+        \\    total = 0
+        \\    [a, b, *rest].each { |x| total += x }
+        \\    begin
+        \\      Integer("x")
+        \\    rescue ArgumentError => e
+        \\      total -= 1
+        \\    ensure
+        \\      total += 1
+        \\    end
+        \\    blk&.call(total, key: key, **kw)
+        \\    [total, 1.5, "str", :sym, /re+/i, 1..3, LITERALS, opt]
+        \\  end
+        \\end
+        \\Foo.new.bar(1, 2, 3, key: 4) { |t, **| t }
+    ;
+    const iseq = try Compiler.compileISeq(scratch, code, "round_trip.rb", .{});
+    const roots = try deserialize(scratch, try dump(scratch, &.{iseq}));
+    try testing.expectEqual(1, roots.len);
+    try testing.expectEqualDeep(iseq, roots[0]);
 }

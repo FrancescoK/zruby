@@ -1,6 +1,6 @@
 class NilClass
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
   end
 
   # @frozen
@@ -83,7 +83,7 @@ end
 
 class TrueClass
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
   end
 
   # @frozen
@@ -112,7 +112,7 @@ end
 
 class FalseClass
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
   end
 
   # @frozen

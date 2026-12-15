@@ -572,6 +572,14 @@ class Numeric
   alias magnitude abs
 
   # @frozen
+  #: () -> (Integer | Float)
+  def arg
+    Primitive.send(self, :<, 0) ? Math::PI : 0
+  end
+  alias angle arg
+  alias phase arg
+
+  # @frozen
   #: () -> bool
   def real?
     true

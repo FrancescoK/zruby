@@ -71,10 +71,9 @@ pub const RNumeric = struct {
         try rt.defineFrozenMethod(rt.cFloat, ">=", floatGe);
         try rt.defineFrozenMethod(rt.cFloat, "<=", floatLe);
         try rt.defineFrozenMethod(rt.cFloat, "%", floatModOp);
-        try rt.defineFrozenMethod(rt.cFloat, "modulo", floatModOp);
+        try rt.defineFrozenMethod(rt.cFloat, "divmod", floatDivmod);
         try rt.defineFrozenMethod(rt.cFloat, "-@", floatNeg);
         try rt.defineFrozenMethod(rt.cFloat, "abs", floatAbs);
-        try rt.defineFrozenMethod(rt.cFloat, "magnitude", floatAbs);
         try rt.defineFrozenMethod(rt.cFloat, "next_float", floatNext);
         try rt.defineFrozenMethod(rt.cFloat, "prev_float", floatPrev);
         try rt.defineFrozenMethod(rt.cFloat, "nan?", floatNanP);
@@ -278,8 +277,8 @@ pub const RNumeric = struct {
     }
 
     /// `Primitive.rb_float_round(f, ndigits, mode)` for a nonzero `f` and `ndigits >= 0`,
-    /// finite unless `ndigits` is 0. `mode` is 0 (half up), 1 (half even) or 2 (half
-    /// down). Returns nil when the digits are past what a power of ten can scale
+    /// finite unless `ndigits` is 0. `mode` is 0 (half up), 1 (half even), 2 (half
+    /// down), or 3 and 4 for floor and ceil, which need `ndigits > 0`. Returns nil when the digits are past what a power of ten can scale
     /// exactly, for the caller to round through a Rational.
     pub fn builtinFloatRound(rt: *Runtime, f: Value, nd: Value, mode_v: Value) Error!Value {
         const x = f.floatValue();
@@ -292,9 +291,18 @@ pub const RNumeric = struct {
         const dbl_dig = 15;
         const binexp = std.math.frexp(x).exponent;
         if (ndigits >= dbl_dig + 2 - (if (binexp > 0) @divTrunc(binexp, 4) else @divTrunc(binexp, 3) - 1)) return f;
-        if (ndigits < -(if (binexp > 0) @divTrunc(binexp, 3) + 1 else @divTrunc(binexp, 4))) return newFloat(rt, 0.0);
+        if (ndigits < -(if (binexp > 0) @divTrunc(binexp, 3) + 1 else @divTrunc(binexp, 4))) {
+            // Flooring a negative or ceiling a positive moves away from zero.
+            if (!(mode == 3 and x < 0) and !(mode == 4 and x > 0)) return newFloat(rt, 0.0);
+        }
         if (ndigits >= dbl_dig) return Value.qnil;
         const s = std.math.pow(f64, 10, @floatFromInt(ndigits));
+        if (mode == 3) {
+            const mul = @floor(x * s);
+            const res = (mul + 1) / s;
+            return newFloat(rt, if (res > x) mul / s else res);
+        }
+        if (mode == 4) return newFloat(rt, @ceil(x * s) / s);
         return newFloat(rt, roundHalf(mode, x, s) / s);
     }
 
@@ -688,7 +696,10 @@ pub const RNumeric = struct {
     }
 
     fn floatToI(rt: *Runtime, recv: Value) Error!Value {
-        const d = recv.floatValue();
+        return dbl2ival(rt, recv.floatValue());
+    }
+
+    fn dbl2ival(rt: *Runtime, d: f64) Error!Value {
         if (std.math.isNan(d) or std.math.isInf(d)) {
             var buf: [66]u8 = undefined;
             return rt.raiseWith(rt.eFloatDomainError, formatFloat(&buf, d));
@@ -803,6 +814,31 @@ pub const RNumeric = struct {
     }
 
     /// Ruby's `%` on doubles, CRuby's `flo_mod`: the result takes the divisor's sign.
+    fn floatDivmod(rt: *Runtime, recv: Value, a: Value) Error!Value {
+        if (!isReal(a)) return coerceBin(rt, recv, a, "divmod", "Float");
+        const x = recv.floatValue();
+        const y = realToF64(a);
+        var div: f64 = y;
+        var mod: f64 = y;
+        if (!std.math.isNan(y)) {
+            if (y == 0) return rt.raiseWith(rt.eZeroDivisionError, "divided by 0");
+            mod = if (x == 0 or (std.math.isInf(y) and !std.math.isInf(x))) x else @rem(x, y);
+            div = if (std.math.isInf(x) and !std.math.isInf(y)) x else @round((x - mod) / y);
+            if (y * mod < 0) {
+                mod += y;
+                div -= 1.0;
+            }
+        }
+        const scope = rt.newScope();
+        defer scope.release();
+        const q = scope.holdRef(try dbl2ival(rt, div));
+        const m = scope.holdRef(try newFloat(rt, mod));
+        const out = try RArray.init(rt, 2, rt.cArray);
+        out.cast(RArray).pushPresized(rt.heap, q.get());
+        out.cast(RArray).pushPresized(rt.heap, m.get());
+        return out;
+    }
+
     fn floatMod(rt: *Runtime, x: f64, y: f64) Error!f64 {
         if (std.math.isNan(y)) return y;
         if (y == 0) return rt.raiseWith(rt.eZeroDivisionError, "divided by 0");

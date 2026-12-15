@@ -4,7 +4,7 @@ class Data
   Primitive.rb_struct_define(self, nil, false)
 
   class << self
-    undef_method :new if method_defined?(:new)
+    undef_method :new
 
     # @frozen
     #: (*untyped) ?{ (Class) -> untyped } -> Class
