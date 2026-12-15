@@ -961,11 +961,11 @@ pub const Runtime = struct {
     }
 
     /// Get or lazily create `obj`'s singleton class (metaclass). CRuby model: a
-    /// class's metaclass has as its super the metaclass of the class's super,
-    /// created on the way up and bottoming out at `Class` (so `Foo.new` still
-    /// resolves and subclasses inherit class methods); any other object's
-    /// singleton has the object's own class as its super. Modules interrupting a
-    /// class's super chain are not handled yet — the chain stops at `Class`.
+    /// class's metaclass has as its super the metaclass of the class's real
+    /// superclass (skipping included module iclasses), created on the way up and
+    /// bottoming out at `Class` (so `Foo.new` still resolves and subclasses inherit
+    /// class methods); any other object's singleton (including modules and
+    /// refinements) has the object's own class as its super.
     pub fn singletonClassOf(self: *Runtime, obj_in: Value) !Value {
         if (!obj_in.isHeapObject()) {
             return switch (obj_in) {
@@ -999,13 +999,10 @@ pub const Runtime = struct {
             return rechecked;
         }
 
-        var super_meta: Value = self.cClass;
-        if (obj.get().isClass() or obj.get().isModule()) {
-            if (obj.get().isModule()) super_meta = self.cModule;
-            const s = obj.get().cast(RClass).getSuper();
+        var super_meta: Value = rechecked;
+        if (obj.get().isClass()) {
+            const s = RClass.realSuper(obj.get().cast(RClass).getSuper());
             if (s.isClass()) super_meta = try self.singletonClassOf(s);
-        } else {
-            super_meta = rechecked;
         }
 
         const sm = scope.holdRef(super_meta);
