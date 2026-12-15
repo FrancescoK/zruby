@@ -215,6 +215,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_file_fnmatch", dir.builtinFileFnmatch, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_dir_getwd", io.builtinDirGetwd, .initOne(.string)),
     Builtin.of("rb_f_backquote", io.builtinBackquote, .initOne(.array)),
+    Builtin.of("rb_ary_sort", @import("sort.zig").primitiveArySort, .initOne(.array)),
+    Builtin.of("rb_ary_sort_by", @import("sort.zig").primitiveArySortBy, .initOne(.array)),
     Builtin.of("rb_cmpint", compar.builtinCmpint, .initOne(.fixnum)),
     Builtin.of("rb_process_ids", io.builtinProcessIds, .top),
     Builtin.of("rb_group_member", io.builtinGroupMember, .top),
@@ -307,6 +309,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_range_init", @import("range.zig").RRange.primRangeInit, .top).leaf(),
     Builtin.of("rb_method_klass", methodKlass, .top),
     Builtin.of("rb_method_body_owner", methodBodyOwner, .top),
+    Builtin.of("rb_builtin_method_p", builtinMethodP, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_class_superclass", classSuperclass, .top).leaf(),
     Builtin.of("rb_class_alloc", @import("class.zig").RClass.classAllocate, .top).leaf(),
     Builtin.of("rb_new_load_error", @import("exception.zig").RException.newLoadErrorPrimitive, .top),
@@ -801,6 +804,12 @@ fn methodKlass(_: *Runtime, m: Value) Error!Value {
 
 fn methodBodyOwner(_: *Runtime, m: Value) Error!Value {
     return m.cast(method.RMethodObj).entry.cast(method.RMethod).owner;
+}
+
+fn builtinMethodP(rt: *Runtime, recv: Value, owner: Value, mid: Value) Error!Value {
+    const found = rt.findMethod(recv, mid.toSymbolId()) orelse return Value.qfalse;
+    const m = found.cast(method.RMethod);
+    return Value.fromBool(m.builtin and m.owner == owner);
 }
 
 /// `Primitive.rb_class_superclass(cls)` — the next *real* class up, skipping the

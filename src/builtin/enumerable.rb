@@ -466,6 +466,18 @@ module Enumerable
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def sort_by
     return to_enum(:sort_by) { enum_size } unless block_given?
+    if Primitive.rb_builtin_is_array(self) && Primitive.rb_builtin_method_p(self, ::Array, :each)
+      a_keys = []
+      a_vals = []
+      i = 0
+      while i < length
+        item = self[i]
+        a_keys << yield(item)
+        a_vals << item
+        i = i.saturating_succ
+      end
+      return Primitive.rb_ary_sort_by(a_keys, a_vals)
+    end
     keys = []
     vals = []
     each do |item, argc|
@@ -473,12 +485,7 @@ module Enumerable
       keys << yield(item)
       vals << item
     end
-    order = sorted_order(keys.length) do |i, j|
-      x = keys[i]
-      y = keys[j]
-      Primitive.rb_cmpint(Primitive.rb_ensure_cmp(x <=> y, x, y), x, y)
-    end
-    order.map { |i| vals[i] }
+    Primitive.rb_ary_sort_by(keys, vals)
   end
 
   # @frozen
@@ -489,20 +496,7 @@ module Enumerable
       Primitive.pack_args
       vals << item
     end
-    order = if block
-      sorted_order(vals.length) do |i, j|
-        x = vals[i]
-        y = vals[j]
-        Primitive.rb_cmpint(block.call(x, y), x, y)
-      end
-    else
-      sorted_order(vals.length) do |i, j|
-        x = vals[i]
-        y = vals[j]
-        Primitive.rb_cmpint(Primitive.rb_ensure_cmp(x <=> y, x, y), x, y)
-      end
-    end
-    order.map { |i| vals[i] }
+    Primitive.rb_ary_sort(vals, block)
   end
 
   # @frozen
@@ -623,56 +617,6 @@ module Enumerable
   #: () -> Integer?
   def enum_size
     respond_to?(:size) ? size : nil
-  end
-
-  # The indices 0...n in sorted order: a stable bottom-up merge sort, with the block
-  # comparing two indices.
-  # @frozen
-  #: (Integer) { (Integer, Integer) -> Integer } -> Array[Integer]
-  def sorted_order n
-    src = []
-    i = 0
-    while i < n
-      src << i
-      i = i.saturating_succ
-    end
-    dst = src.dup
-
-    width = 1
-    while width < n
-      lo = 0
-      while lo < n
-        mid = lo + width
-        mid = n if mid > n
-        hi = mid + width
-        hi = n if hi > n
-        a = lo
-        b = mid
-        k = lo
-        while k < hi
-          if a < mid && b < hi
-            if yield(src[a], src[b]) <= 0
-              dst[k] = src[a]
-              a = a.saturating_succ
-            else
-              dst[k] = src[b]
-              b = b.saturating_succ
-            end
-          elsif a < mid
-            dst[k] = src[a]
-            a = a.saturating_succ
-          else
-            dst[k] = src[b]
-            b = b.saturating_succ
-          end
-          k = k.saturating_succ
-        end
-        lo = hi
-      end
-      src, dst = dst, src
-      width = width + width
-    end
-    src
   end
 end
 

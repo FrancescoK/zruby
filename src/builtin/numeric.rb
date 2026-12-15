@@ -192,6 +192,7 @@ class Integer
     (self >> i) & 1
   end
 
+  # @frozen
   #: (Integer) -> bool
   def >= other
     if Primitive.rb_builtin_is_fixnum(self) && Primitive.rb_builtin_is_fixnum(other)
@@ -205,6 +206,7 @@ class Integer
     end
   end
 
+  # @frozen
   #: (Integer) -> bool
   def <= other
     if Primitive.rb_builtin_is_fixnum(self) && Primitive.rb_builtin_is_fixnum(other)
@@ -214,6 +216,7 @@ class Integer
     end
   end
 
+  # @frozen
   #: (untyped) -> fix?
   def <=> other
     if other.is_a?(Integer) || other.is_a?(Float)
@@ -303,16 +306,19 @@ class Integer
     n
   end
 
+  # @frozen
   #: () -> Integer
   def -@
     0 - self
   end
 
+  # @frozen
   #: () -> Integer
   def ~
     -1 - self
   end
 
+  # @frozen
   #: (Integer | Float) -> Integer
   def >> width
     self << -to_integer(width)
@@ -600,6 +606,7 @@ class Float
   alias inspect to_s
 
   # NaN is none of the three, which leaves nil.
+  # @frozen
   #: (untyped) -> fix?
   def <=> other
     if other.is_a?(Integer) || other.is_a?(Float)

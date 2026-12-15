@@ -787,9 +787,16 @@ class Array
   end
 
   # @frozen
+  #: () ?{ (untyped, untyped) -> Integer } -> Array
+  def sort &block
+    Primitive.rb_ary_sort(self, block)
+  end
+
+  # @frozen
   #: () ?{ (untyped, untyped) -> Integer } -> self
   def sort! &block
-    replace(sort(&block))
+    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    replace(Primitive.rb_ary_sort(self, block))
   end
 
   # @frozen
@@ -1294,7 +1301,19 @@ class Array
   def sort_by!
     return to_enum(:sort_by!) { size } unless block_given?
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
-    replace(sort_by { |item| yield item })
+    unless Primitive.rb_builtin_method_p(self, ::Array, :each)
+      return replace(sort_by { |item| yield item })
+    end
+    keys = []
+    vals = []
+    i = 0
+    while i < length
+      item = self[i]
+      keys << yield(item)
+      vals << item
+      i = i.saturating_succ
+    end
+    replace(Primitive.rb_ary_sort_by(keys, vals))
   end
 
   # @frozen
