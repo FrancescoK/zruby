@@ -1613,12 +1613,14 @@ pub fn builtinIoClose(rt: *Runtime, recv: Value) Error!Value {
     }
     io_h.ptr().buf_flags &= ~(RIO.BUF_READ | RIO.BUF_WRITE);
     const fd = io_h.ptr().fd;
+    // Disarm and wake parked waiters before closing `fd` so backend deletes
+    // (especially Linux epoll on dup'd fds) execute while `fd` is still open.
+    if (fd >= 0) rt.scheduler.wakeFd(fd);
     if (io_h.ptr().autoclose) {
         io_h.ptr().closeFd();
     } else {
         io_h.ptr().fd = -1;
     }
-    if (fd >= 0) rt.scheduler.wakeFd(fd);
     if (flush_err) |err| return err;
     const pid = io_h.ptr().pid;
     if (pid <= 0) return Value.qnil;
@@ -2186,7 +2188,10 @@ pub fn builtinIoReopen(rt: *Runtime, recv: Value, other: Value, adopt_class: Val
         if ((want.read and !have.read) or (want.write and !have.write))
             return rt.raisef(rt.eArgumentError, "{s} can't change access mode from \"{s}\" to \"{s}\"", .{ name, want.modeString(), have.modeString() });
     }
-    if (rio.fd != orig.fd and std.c.dup2(orig.fd, rio.fd) < 0) return rt.raiseWith(rt.eIOError, "dup2 failed");
+    if (rio.fd != orig.fd) {
+        rt.scheduler.wakeFd(rio.fd);
+        if (std.c.dup2(orig.fd, rio.fd) < 0) return rt.raiseWith(rt.eIOError, "dup2 failed");
+    }
     if (rio.fd > 2) _ = std.c.fcntl(rio.fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC));
     copyIoState(rio, orig);
     if (adopt_class.isTruthy()) rio.header.class = rt.realClassOf(other);
@@ -2227,7 +2232,10 @@ pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, perm_arg:
             const kind = setNonblockUnlessRegular(job.fd);
             const file = if (target.get().isIO()) blk: {
                 const r = target.get().cast(RIO);
-                if (r.fd >= 0) r.closeFd();
+                if (r.fd >= 0) {
+                    rt.scheduler.wakeFd(r.fd);
+                    r.closeFd();
+                }
                 r.fd = job.fd;
                 r.autoclose = true;
                 rt.heap.registerFinalizer(target.get());
@@ -2975,7 +2983,10 @@ pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Val
     const kind = setNonblockUnlessRegular(fd);
     const io_v = if (klass.isIO()) blk: {
         const r = klass.cast(RIO);
-        if (r.fd >= 0) r.closeFd();
+        if (r.fd >= 0) {
+            rt.scheduler.wakeFd(r.fd);
+            r.closeFd();
+        }
         r.fd = fd;
         r.autoclose = autoclose;
         if (autoclose) rt.heap.registerFinalizer(klass);

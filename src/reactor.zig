@@ -24,12 +24,6 @@ pub const Reactor = struct {
             for (self.rest.items) |w| if (w == ts) return true;
             return false;
         }
-
-        fn otherThan(self: *const PerKey, except: *ThreadState) ?*ThreadState {
-            if (self.first != except) return self.first;
-            if (self.rest.items.len > 0) return self.rest.items[0];
-            return null;
-        }
     };
 
     const FdSlot = struct {
@@ -87,25 +81,48 @@ pub const Reactor = struct {
         try s.*.?.rest.append(mem, ts);
     }
 
-    fn removeWaiter(self: *Reactor, mem: std.mem.Allocator, fd: i32, wants: Wants, ts: *ThreadState) ?*ThreadState {
-        const s = self.slotPtr(fd, wants) orelse return null;
-        const pk = &(s.* orelse return null);
+    const RemoveResult = union(enum) {
+        /// `ts` was not the armed (`first`) waiter (or not registered); backend unchanged.
+        unchanged,
+        /// `ts` was `first` and another waiter took its place; backend must re-arm for it.
+        promoted: *ThreadState,
+        /// `ts` was the last waiter; backend must disarm `(fd, wants)`.
+        empty,
+    };
+
+    fn removeWaiter(self: *Reactor, mem: std.mem.Allocator, fd: i32, wants: Wants, ts: *ThreadState) RemoveResult {
+        const s = self.slotPtr(fd, wants) orelse return .unchanged;
+        const pk = &(s.* orelse return .unchanged);
         if (pk.first == ts) {
-            if (pk.rest.items.len > 0) {
-                pk.first = pk.rest.pop().?;
-                return pk.first;
+            if (pk.rest.pop()) |next| {
+                pk.first = next;
+                return .{ .promoted = next };
             }
             pk.rest.deinit(mem);
             s.* = null;
-            return null;
+            return .empty;
         }
         for (pk.rest.items, 0..) |w, i| {
             if (w == ts) {
                 _ = pk.rest.swapRemove(i);
-                return pk.first;
+                return .unchanged;
             }
         }
-        return pk.first;
+        return .unchanged;
+    }
+
+    fn detachWaiter(self: *Reactor, mem: std.mem.Allocator, fd: i32, wants: Wants, ts: *ThreadState) void {
+        switch (self.removeWaiter(mem, fd, wants, ts)) {
+            .unchanged => {},
+            .promoted => |other| {
+                const ok = self.backend.arm(fd, wants, other, mem) catch false;
+                if (!ok) {
+                    self.backend.disarmFd(fd, wants);
+                    self.wakeKey(mem, fd, wants);
+                }
+            },
+            .empty => self.backend.disarmFd(fd, wants),
+        }
     }
 
     /// Arm a one-shot readiness watch on `fd` for `ts`, which is about to park.
@@ -116,7 +133,7 @@ pub const Reactor = struct {
         if (!existing) {
             if (!try self.backend.arm(fd, wants, ts, mem)) return false;
         }
-        errdefer if (!existing) self.backend.disarmFd(fd, wants, ts);
+        errdefer if (!existing) self.backend.disarmFd(fd, wants);
         try self.addWaiter(mem, fd, wants, ts);
 
         ts.waiting_fd = fd;
@@ -138,16 +155,21 @@ pub const Reactor = struct {
         try list.ensureTotalCapacity(mem, watches.len);
 
         for (watches) |w| {
-            const existing = if (self.slotPtr(w.fd, w.wants)) |s| &(s.*) else null;
-            if (existing != null and existing.?.* != null) {
-                if (existing.?.*.?.contains(ts)) continue;
-            } else {
+            const armed_here = if (self.slotPtr(w.fd, w.wants)) |s| blk: {
+                if (s.*) |*pk| {
+                    if (pk.contains(ts)) continue;
+                    break :blk false;
+                }
+                break :blk true;
+            } else true;
+            if (armed_here) {
                 if (!try self.backend.arm(w.fd, w.wants, ts, mem)) {
                     self.rollbackWatches(mem, ts, list.items);
                     list.deinit(mem);
                     return false;
                 }
             }
+            errdefer if (armed_here) self.backend.disarmFd(w.fd, w.wants);
             try self.addWaiter(mem, w.fd, w.wants, ts);
             list.appendAssumeCapacity(w);
         }
@@ -160,17 +182,7 @@ pub const Reactor = struct {
     }
 
     fn rollbackWatches(self: *Reactor, mem: std.mem.Allocator, ts: *ThreadState, watches: []const Watch) void {
-        for (watches) |w| {
-            if (self.removeWaiter(mem, w.fd, w.wants, ts)) |other| {
-                const ok = self.backend.arm(w.fd, w.wants, other, mem) catch false;
-                if (!ok) {
-                    self.backend.disarmFd(w.fd, w.wants, ts);
-                    self.wakeKey(mem, w.fd, w.wants);
-                }
-            } else {
-                self.backend.disarmFd(w.fd, w.wants, ts);
-            }
-        }
+        for (watches) |w| self.detachWaiter(mem, w.fd, w.wants, ts);
     }
 
     /// Take back the registration `ts` parked on, so it can be woken early. Its event
@@ -187,47 +199,35 @@ pub const Reactor = struct {
         }
         const fd = ts.waiting_fd;
         const wants = ts.waiting_wants;
-        const remaining = self.removeWaiter(mem, fd, wants, ts);
         ts.waiting_fd = -1;
         ts.interruptible = false;
         self.parked -= 1;
-
-        if (remaining) |other| {
-            const ok = self.backend.arm(fd, wants, other, mem) catch false;
-            if (!ok) {
-                self.backend.disarmFd(fd, wants, ts);
-                self.wakeKey(mem, fd, wants);
-            }
-        } else {
-            self.backend.disarmFd(fd, wants, ts);
-        }
+        self.detachWaiter(mem, fd, wants, ts);
     }
 
     fn cancelAllFor(self: *Reactor, mem: std.mem.Allocator, ts: *ThreadState) void {
-        if (self.multi_watches.fetchRemove(ts)) |kv| {
-            var list = kv.value;
-            defer list.deinit(mem);
-            for (list.items) |w| {
-                if (self.removeWaiter(mem, w.fd, w.wants, ts)) |other| {
-                    const ok = self.backend.arm(w.fd, w.wants, other, mem) catch false;
-                    if (!ok) {
-                        self.backend.disarmFd(w.fd, w.wants, ts);
-                        self.wakeKey(mem, w.fd, w.wants);
-                    }
-                } else {
-                    self.backend.disarmFd(w.fd, w.wants, ts);
-                }
-            }
-        }
+        const entry = self.multi_watches.fetchRemove(ts);
         ts.waiting_fd = -1;
         ts.interruptible = false;
         self.parked -= 1;
+        if (entry) |kv| {
+            var list = kv.value;
+            defer list.deinit(mem);
+            for (list.items) |w| self.detachWaiter(mem, w.fd, w.wants, ts);
+        }
     }
 
     /// Wake every thread parked on `fd` (both read and write), e.g. when `fd` is closed.
     pub fn wakeFd(self: *Reactor, mem: std.mem.Allocator, fd: i32) void {
-        self.wakeKey(mem, fd, .read);
-        self.wakeKey(mem, fd, .write);
+        self.disarmAndWake(mem, fd, .read);
+        self.disarmAndWake(mem, fd, .write);
+    }
+
+    fn disarmAndWake(self: *Reactor, mem: std.mem.Allocator, fd: i32, wants: Wants) void {
+        const s = self.slotPtr(fd, wants) orelse return;
+        if (s.* == null) return;
+        self.backend.disarmFd(fd, wants);
+        self.wakeKey(mem, fd, wants);
     }
 
     /// Make every thread parked on `(fd, wants)` runnable.
@@ -244,6 +244,7 @@ pub const Reactor = struct {
     }
 
     fn wakeWaiter(self: *Reactor, mem: std.mem.Allocator, w: *ThreadState) void {
+        if (!w.interruptible) return;
         if (w.waiting_fd == -2) {
             self.cancelAllFor(mem, w);
         } else {
@@ -431,3 +432,329 @@ pub const Reactor = struct {
         }
     }
 };
+
+const testing = std.testing;
+const Process = @import("process.zig").Process;
+
+fn makeTestPipe() ![2]std.c.fd_t {
+    var fds: [2]std.c.fd_t = undefined;
+    if (std.c.pipe(&fds) != 0) return error.PipeFailed;
+    return fds;
+}
+
+fn makeDummyWaiter(mem: std.mem.Allocator, rt: *@import("runtime.zig").Runtime) !*ThreadState {
+    const ts = try mem.create(ThreadState);
+    ts.* = .{
+        .rt = rt,
+        .vm = undefined,
+        .root_fiber = undefined,
+        .fiber = undefined,
+        .status = .io_wait,
+        .in_run_queue = true,
+    };
+    return ts;
+}
+
+test "reactor wakeFd disarms pending watch before close and waiter free" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    var r_open = true;
+    defer if (r_open) {
+        _ = std.c.close(fds[0]);
+    };
+    defer _ = std.c.close(fds[1]);
+
+    var ts: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts) |w| mem.destroy(w);
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts.?));
+    try testing.expectEqual(@as(usize, 1), reactor.parked);
+
+    // Do NOT poll first: kqueue still holds the arm in its pending `changes` buffer.
+    reactor.wakeFd(mem, fds[0]);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    try testing.expectEqual(ThreadState.Status.runnable, ts.?.status);
+
+    _ = std.c.close(fds[0]);
+    r_open = false;
+    mem.destroy(ts.?);
+    ts = null;
+
+    // Polling must not deliver an EV_ERROR / stale event referencing freed `ts`.
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor wakeFd disarms flushed kernel watch on open fd before waiter free" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    var ts: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts) |w| mem.destroy(w);
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts.?));
+    // Flush the watch into the kernel backend.
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+
+    // Simulates autoclose=false or a dup'd fd where the open file description stays alive.
+    reactor.wakeFd(mem, fds[0]);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    try testing.expectEqual(ThreadState.Status.runnable, ts.?.status);
+    mem.destroy(ts.?);
+    ts = null;
+
+    const byte: u8 = 'x';
+    _ = std.c.write(fds[1], @ptrCast(&byte), 1);
+
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor cancel promoted then last waiter disarms pending duplicate changes" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    var ts1: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts1) |w| mem.destroy(w);
+    var ts2: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts2) |w| mem.destroy(w);
+
+    // Do NOT poll first: `ts1` is still in kqueue's pending `changes` buffer.
+    // Cancelling `ts1` must update that entry in place rather than append a duplicate.
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts1.?));
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts2.?));
+    reactor.cancel(mem, ts1.?);
+    reactor.cancel(mem, ts2.?);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    mem.destroy(ts1.?);
+    ts1 = null;
+    mem.destroy(ts2.?);
+    ts2 = null;
+
+    const byte: u8 = 'x';
+    _ = std.c.write(fds[1], @ptrCast(&byte), 1);
+
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor cancel promoted then last waiter disarms shadowed kernel watch" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    var ts1: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts1) |w| mem.destroy(w);
+    var ts2: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts2) |w| mem.destroy(w);
+
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts1.?));
+    // Flush `ts1` into the kernel backend.
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts2.?));
+    try testing.expectEqual(@as(usize, 2), reactor.parked);
+
+    // Cancelling `ts1` promotes `ts2` (buffering a re-arm on kqueue while `ts1` is still in kernel).
+    reactor.cancel(mem, ts1.?);
+    // Cancelling `ts2` before a poll must also delete `ts1`'s kernel watch.
+    reactor.cancel(mem, ts2.?);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    mem.destroy(ts1.?);
+    ts1 = null;
+    mem.destroy(ts2.?);
+    ts2 = null;
+
+    const byte: u8 = 'x';
+    _ = std.c.write(fds[1], @ptrCast(&byte), 1);
+
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor cancel non-first waiter keeps first waiter armed" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+
+    const ts1 = try makeDummyWaiter(mem, proc.vm.rt);
+    defer mem.destroy(ts1);
+    var ts2: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts2) |w| mem.destroy(w);
+
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts1));
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts2.?));
+    reactor.cancel(mem, ts2.?);
+    mem.destroy(ts2.?);
+    ts2 = null;
+    try testing.expectEqual(@as(usize, 1), reactor.parked);
+
+    const byte: u8 = 'x';
+    _ = std.c.write(fds[1], @ptrCast(&byte), 1);
+
+    try testing.expectEqual(@as(usize, 1), try reactor.poll(mem, 0));
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    try testing.expectEqual(ThreadState.Status.runnable, ts1.status);
+}
+
+test "reactor cancel promoted waiter on closed fd clears backend cleanly" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const fds = try makeTestPipe();
+    var r_open = true;
+    defer if (r_open) {
+        _ = std.c.close(fds[0]);
+    };
+    defer _ = std.c.close(fds[1]);
+
+    var ts1: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts1) |w| mem.destroy(w);
+    var ts2: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts2) |w| mem.destroy(w);
+
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts1.?));
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+    try testing.expect(try reactor.register(mem, fds[0], .read, ts2.?));
+
+    // Closing the raw fd underneath exercises epoll's failed promoted re-arm fallback
+    // (`disarmFd` + `wakeKey`) and kqueue's `disarmFd` cleanup.
+    _ = std.c.close(fds[0]);
+    r_open = false;
+
+    reactor.cancel(mem, ts1.?);
+    mem.destroy(ts1.?);
+    ts1 = null;
+
+    if (ts2.?.interruptible) reactor.cancel(mem, ts2.?);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    mem.destroy(ts2.?);
+    ts2 = null;
+
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor wakeFd disarms other fds of a multi-fd waiter" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    var reactor: Reactor = .{};
+    defer reactor.deinit(mem);
+
+    const p1 = try makeTestPipe();
+    defer _ = std.c.close(p1[0]);
+    defer _ = std.c.close(p1[1]);
+    const p2 = try makeTestPipe();
+    defer _ = std.c.close(p2[0]);
+    defer _ = std.c.close(p2[1]);
+
+    var ts: ?*ThreadState = try makeDummyWaiter(mem, proc.vm.rt);
+    defer if (ts) |w| mem.destroy(w);
+    const watches = [_]Reactor.Watch{
+        .{ .fd = p1[0], .wants = .read },
+        .{ .fd = p2[0], .wants = .read },
+    };
+    try testing.expect(try reactor.registerMany(mem, &watches, ts.?));
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+
+    reactor.wakeFd(mem, p1[0]);
+    try testing.expectEqual(@as(usize, 0), reactor.parked);
+    try testing.expectEqual(ThreadState.Status.runnable, ts.?.status);
+    mem.destroy(ts.?);
+    ts = null;
+
+    const byte: u8 = 'x';
+    _ = std.c.write(p2[1], @ptrCast(&byte), 1);
+
+    try testing.expectEqual(@as(usize, 0), try reactor.poll(mem, 0));
+}
+
+test "reactor IO#close and IO#reopen while parked do not leave dangling thread pointers" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    const out = try proc.evalString(mem,
+        \\res = []
+        \\10.times do
+        \\  r, w = IO.pipe
+        \\  t = Thread.new do
+        \\    begin
+        \\      r.read(1)
+        \\    rescue IOError
+        \\      :closed
+        \\    end
+        \\  end
+        \\  Thread.pass until t.stop?
+        \\  r.close
+        \\  res << t.value
+        \\  w.close
+        \\  sleep 0.001
+        \\end
+        \\# autoclose=false keeps the OS fd open after IO#close
+        \\r, w = IO.pipe
+        \\r.autoclose = false
+        \\fd = r.fileno
+        \\t = Thread.new do
+        \\  begin
+        \\    r.read(1)
+        \\  rescue IOError
+        \\    :closed
+        \\  end
+        \\end
+        \\Thread.pass until t.stop?
+        \\r.close
+        \\res << t.value
+        \\w.write("x")
+        \\sleep 0.001
+        \\IO.for_fd(fd).close
+        \\w.close
+        \\# IO#reopen replaces the fd while a reader is parked on it
+        \\r1, w1 = IO.pipe
+        \\r2, w2 = IO.pipe
+        \\w2.write("z")
+        \\t = Thread.new { r1.read(1) }
+        \\Thread.pass until t.stop?
+        \\r1.reopen(r2)
+        \\res << (t.value == "z" ? :closed : :bad)
+        \\sleep 0.001
+        \\[r1, w1, r2, w2].each(&:close)
+        \\res.all?(:closed)
+    );
+    try testing.expect(out.isTruthy());
+}
