@@ -75,7 +75,6 @@ pub fn setCurrentRuntime(rt: ?*Runtime) void {
 
 pub fn detachRuntime(rt: *Runtime) void {
     if (active_rt == rt) active_rt = null;
-    if (mark_rt == rt) mark_rt = null;
 }
 
 pub export fn zruby_current_jmp_slot() callconv(.c) ?*?*anyopaque {
