@@ -199,6 +199,7 @@ class Complex
     end
   end
 
+  # @frozen
   alias quo /
 
   # @frozen

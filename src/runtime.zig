@@ -2125,6 +2125,10 @@ pub const Runtime = struct {
     }
 
     pub fn aliasMethod(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId) !void {
+        return self.aliasMethodWithLock(class, alias_id, original_id, .none);
+    }
+
+    pub fn aliasMethodWithLock(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId, lock: Lock) !void {
         if (class.isFrozen()) return self.raiseFrozen(class);
 
         var chain = class;
@@ -2141,10 +2145,13 @@ pub const Runtime = struct {
         const orig = self.resolveZSuperVisi(chain, found, &visi) orelse
             return self.raiseUndefinedMethod(class, original_id);
 
+        const inherited: Lock = if (self.booting) orig.cast(RMethod).lock else .none;
+        const effective = lock.merge(inherited);
+
         return self.defineEntry(
             class,
             alias_id,
-            .{ .existing = .{ .def = orig.cast(RMethod).def, .lock = if (self.booting) orig.cast(RMethod).lock else .none } },
+            .{ .existing = .{ .def = orig.cast(RMethod).def, .lock = effective } },
             visi orelse orig.cast(RMethod).visibility,
         );
     }
@@ -2595,13 +2602,28 @@ pub const Runtime = struct {
         return self.raisef(self.eTypeError, "{s} is not a symbol nor a string", .{self.nameOfClassOf(obj.get())});
     }
 
+    fn formatMethodType(rt: *const Runtime, entry_val: Value, buf: []u8) ?[]const u8 {
+        if (!entry_val.isHeapObject()) return null;
+        const m = entry_val.cast(RMethod);
+        const mt_val = m.def.cast(RMethodDef).method_type;
+        if (mt_val.isHeapObject()) {
+            const mt = mt_val.cast(RMethodType);
+            if (m.lock == .none and !mt.ret.isHeapObject() and !mt.param_names.isHeapObject()) return null;
+            return mt.format(rt, m.lock, buf);
+        }
+        if (m.lock == .none or m.builtin) return null;
+        return switch (m.lock) {
+            .final => "@final () -> untyped",
+            .frozen => "@frozen () -> untyped",
+            .none => unreachable,
+        };
+    }
+
     fn typesOf(rt: *Runtime, _: Value, target: Value) Error!Value {
         if (target.isHeapObject() and target.header().bits.layout == .bound_method) {
-            const entry = target.cast(RMethodObj).entry;
-            const mt_val = entry.cast(RMethod).def.cast(RMethodDef).method_type;
-            if (!mt_val.isHeapObject()) return Value.qnil;
             var buf: [1024]u8 = undefined;
-            return rt.newString(mt_val.cast(RMethodType).format(rt, &buf));
+            const formatted = formatMethodType(rt, target.cast(RMethodObj).entry, &buf) orelse return Value.qnil;
+            return rt.newString(formatted);
         }
 
         if (!target.isClass() and !target.isModule()) return rt.boundTypesOf(target);
@@ -2638,10 +2660,9 @@ pub const Runtime = struct {
         if (method_tbl.isHeapObject()) method_tbl.cast(IdTable).forEachKey(&method_keys, KeyCollector.visit);
         for (method_keys.list.items) |sym| {
             const m_val = tgt.get().resolveIClass().cast(RClass).method_table.cast(IdTable).get(sym).?;
-            const mt_val = m_val.cast(RMethod).def.cast(RMethodDef).method_type;
-            if (!mt_val.isHeapObject()) continue;
             var buf: [1024]u8 = undefined;
-            const s = try rt.newString(mt_val.cast(RMethodType).format(rt, &buf));
+            const formatted = formatMethodType(rt, m_val, &buf) orelse continue;
+            const s = try rt.newString(formatted);
             _ = try RHash.hashAset(rt, methods.get(), Value.fromSymbolId(sym), s);
         }
 

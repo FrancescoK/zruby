@@ -555,6 +555,15 @@ pub fn printInsn(insn: *ir.InstructionListNode, w: *std.Io.Writer) !void {
             };
             try w.print(", {f}", .{i.types});
         },
+        .alias => |i| {
+            try w.writeAll("alias ");
+            try printOpnd(i.cref, w);
+            try w.writeAll(", ");
+            try printOpnd(i.new_name, w);
+            try w.writeAll(", ");
+            try printOpnd(i.old_name, w);
+            if (i.lock != .none) try w.print(", @{s}", .{@tagName(i.lock)});
+        },
         .guardtype => |i| {
             try printOpnd(insn, w);
             try w.print(" = guardtype ", .{});

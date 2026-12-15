@@ -324,7 +324,7 @@ test "Standard: style rewrites" {
     try expectFormat(.{}, "a.split(/ /)\nb.split(/,/)\n", "a.split(/ /)\nb.split(\",\")\n");
     // RuboCop 1.91 made `routing (/re/i => :x)`, a syntax error; 1.92.1 agrees with us.
     try expectFormat(.{}, "routing (/^r@/i) => :replies\nfoo (a) => 1\nx.foo (-1) => 1, b: 2\n", "routing(/^r@/i => :replies)\nfoo a => 1\nx.foo(-1 => 1, :b => 2)\n");
-    try expectFormat(.{}, "class A\n  def a; 1; end\n  alias f a\n  alias $new $old\nend\n", "class A\n  def a\n    1\n  end\n  alias_method :f, :a\n  alias $new $old\nend\n");
+    try expectFormat(.{}, "class A\n  def a\n    1\n  end # @frozen\n  alias f a\n  # @frozen\n  alias g a\n  # @final\n  # prose\n  alias h a\n  # @frozenness\n  alias i a\n  alias $new $old\nend\n", "class A\n  def a\n    1\n  end # @frozen\n  alias_method :f, :a\n  # @frozen\n  alias g a\n  # @final\n  # prose\n  alias h a\n  # @frozenness\n  alias_method :i, :a\n  alias $new $old\nend\n");
     try expectFormat(.{}, "x = \"#{'a'}\"\ny = \"a\\'b\\-c\"\nw = %Q(a)\nn = 0755\ns = :'foo'\np(x, y, w, n, s)\n", "x = \"a\"\ny = \"a'b-c\"\nw = %(a)\nn = 0o755\ns = :foo\np(x, y, w, n, s)\n");
     try expectFormat(.{}, "foo rescue nil\nt = a > b ? a : b\nt3 = (a) ? b : c\nif a\n  x = 1\nelse\n  x = 2\nend\np(t, t3, x)\n", "begin\n  foo\nrescue\n  nil\nend\nt = (a > b) ? a : b\nt3 = a ? b : c\nx = if a\n  1\nelse\n  2\nend\np(t, t3, x)\n");
     try expectFormat(.{}, "class B\n  def m\n    self.foo\n    self.bar = 1\n    self.class\n    self[1]\n  end\nend\n", "class B\n  def m\n    foo\n    self.bar = 1\n    self.class\n    self[1]\n  end\nend\n");

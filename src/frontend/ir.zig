@@ -10,6 +10,7 @@ const source = @import("../source.zig");
 const Layout = @import("../object.zig").Layout;
 const TypeSet = @import("../object.zig").TypeSet;
 const type_lattice = @import("type_lattice.zig");
+const Lock = @import("rbs.zig").Lock;
 pub const Effect = effect.Effect;
 pub const OriginId = source.OriginId;
 
@@ -219,6 +220,7 @@ pub const Instruction = union(InstructionName) {
         cref: *Insn,
         new_name: *Insn,
         old_name: *Insn,
+        lock: Lock = .none,
     },
     /// Direct `recv[key] = value` on an Array — no method dispatch. `recv` must be
     /// an Array and `key` a Fixnum. `Array#[]=` semantics: a store past the end grows it.

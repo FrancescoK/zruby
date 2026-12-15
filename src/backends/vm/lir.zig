@@ -215,7 +215,7 @@ pub const LirInsn = union(enum) {
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
     cget: Fetch,
-    alias: struct { cref: Reg, new_name: Reg, old_name: Reg },
+    alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
     strivar: struct { recv: Reg, name: []const u8, src: Reg },
     ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
     ldrboundtype: struct { dst: Reg, recv: Reg, index: u8 },
@@ -892,6 +892,7 @@ const LirAssembler = struct {
                     .cref = cref,
                     .new_name = new_name,
                     .old_name = old_name,
+                    .lock = x.lock,
                 } });
                 try self.emitResultTail(mem, insn, saved);
             },
@@ -3053,6 +3054,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.new_name, w);
             try w.print(", ", .{});
             try writeReg(x.old_name, w);
+            if (x.lock != .none) try w.print(", @{s}", .{@tagName(x.lock)});
         },
         .strivar => |x| {
             try writeReg(x.recv, w);

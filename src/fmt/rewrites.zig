@@ -115,6 +115,34 @@ fn symbol(t: *Tree, name: []const u8) ![]const u8 {
     return std.mem.concat(t.arena, u8, &.{ ":\"", name, "\"" });
 }
 
+/// Whether a leading own-line comment carries a `@frozen` or `@final` lock tag.
+fn hasLockComment(node: *const Node) bool {
+    const first = node.firstLive() orelse return false;
+    if (!first.startsLine()) return false;
+    var p = first.previous();
+    while (p) |x| {
+        if (x.isBlank()) {
+            p = x.previous();
+            continue;
+        }
+        const cm = x.ownLineComment() orelse return false;
+        if (isLockComment(cm.text)) return true;
+        p = cm.previous();
+    }
+    return false;
+}
+
+fn isLockComment(text: []const u8) bool {
+    if (text.len == 0 or text[0] != '#') return false;
+    const line = std.mem.trimStart(u8, text[1..], " \t");
+    for ([_][]const u8{ "@final", "@frozen" }) |tag| {
+        if (!std.mem.startsWith(u8, line, tag)) continue;
+        const rest = line[tag.len..];
+        if (rest.len == 0 or rest[0] == ' ' or rest[0] == '\t' or rest[0] == '\r' or rest[0] == '\n') return true;
+    }
+    return false;
+}
+
 /// `alias a b` → `alias_method :a, :b`.
 fn aliasMethod(t: *Tree, node: *Node) !void {
     // Not in a method, nor `instance_eval do alias a b end`.
@@ -124,6 +152,8 @@ fn aliasMethod(t: *Tree, node: *Node) !void {
         c.PM_BLOCK_NODE => if (u.parent) |call| if (call.kind == c.PM_CALL_NODE and std.mem.eql(u8, call.value, "instance_eval")) return,
         else => {},
     };
+    // `# @frozen` and `# @final` only lock `alias`, not `alias_method`.
+    if (hasLockComment(node)) return;
     if (node.children.items.len != 2) return;
     for (node.children.items) |ch| if (ch.kind != c.PM_SYMBOL_NODE) return;
     const new = try symbol(t, node.children.items[0].value);

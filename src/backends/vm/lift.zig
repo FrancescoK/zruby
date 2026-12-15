@@ -601,8 +601,8 @@ const Lifter = struct {
                 try scope.pushCset(args[0], args[1], args[2]);
                 break :blk null;
             },
-            .alias => blk: {
-                try scope.pushAliasMethod(args[0], args[1], args[2]);
+            .alias => |x| blk: {
+                try scope.pushAliasMethod(args[0], args[1], args[2], x.lock);
                 break :blk null;
             },
             .dup => |x| try scope.pushDup(args[0], x.layout),
@@ -1619,6 +1619,24 @@ test "lifting a handler that jumps back into its loop keeps the loop ahead of th
         \\     end
         \\   end
         \\   i
+        \\ end
+    , 0);
+}
+
+test "lifting preserves @frozen and @final locks on alias" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try expectRoundTrip(mem, vm,
+        \\ class C
+        \\   def orig
+        \\     1
+        \\   end
+        \\   # @frozen
+        \\   alias fro orig
+        \\   # @final
+        \\   alias fin orig
         \\ end
     , 0);
 }
