@@ -468,7 +468,7 @@ pub const ThreadState = struct {
     }
 
     pub fn setStatus(self: *ThreadState, status: Status) void {
-        if (self.rt.shared.profiler) |p| p.threadStatusChange(self.serial, self.status, status);
+        if (self.rt.profiler) |p| p.threadStatusChange(self.serial, self.status, status);
         if (self.status == .sleeping) self.rt.scheduler.sleeping_count -= 1;
         if (status == .sleeping) self.rt.scheduler.sleeping_count += 1;
         self.status = status;

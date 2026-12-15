@@ -2213,7 +2213,7 @@ pub const VM = struct {
     fn run(self: *VM, entry_sp: usize) Error!Value {
         var pc: usize = 0;
         while (true) {
-            const result = if (self.rt.shared.profiler != null) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
+            const result = if (self.rt.profiler != null) self.runLoop(true, entry_sp, pc) else self.runLoop(false, entry_sp, pc);
             return result catch |err| switch (err) {
                 error.Respecialize => {
                     pc = self.ec.pc;
@@ -3738,7 +3738,7 @@ pub const VM = struct {
                         v.reload();
                     }
                     // A profiler came or went: carry on in the loop that matches.
-                    if ((self.rt.shared.profiler != null) != publish) {
+                    if ((self.rt.profiler != null) != publish) {
                         self.ec.sp = sp;
                         self.ec.fp = fp;
                         self.ec.pc = x.target;
@@ -3759,7 +3759,7 @@ pub const VM = struct {
                         };
                         v.reload();
                     }
-                    if ((self.rt.shared.profiler != null) != publish) {
+                    if ((self.rt.profiler != null) != publish) {
                         self.ec.sp = sp;
                         self.ec.fp = fp;
                         self.ec.pc = to;
@@ -3800,7 +3800,7 @@ pub const VM = struct {
                         };
                         v.reload();
                     }
-                    if ((self.rt.shared.profiler != null) != publish) {
+                    if ((self.rt.profiler != null) != publish) {
                         self.ec.sp = sp;
                         self.ec.fp = fp;
                         self.ec.pc = to;

@@ -140,7 +140,7 @@ pub const Scheduler = struct {
         ts.serial = self.next_serial;
         self.next_serial += 1;
         self.link(ts);
-        if (rt.shared.profiler) |p| p.threadStarted(ts.serial);
+        if (rt.profiler) |p| p.threadStarted(ts.serial);
         return ts;
     }
 

@@ -27,7 +27,12 @@ pub const GcLog = struct {
     }
 };
 
+var gc_log_lock: std.atomic.Mutex = .unlocked;
 var gc_log = std.atomic.Value(?*GcLog).init(null);
+
+fn lockGcLog() void {
+    while (!gc_log_lock.tryLock()) std.Thread.yield() catch {};
+}
 
 pub const GcReason = enum(u8) {
     allocation,
@@ -52,19 +57,31 @@ pub fn saveGcReason(reason: GcReason) void {
 }
 
 pub fn logGc(log: ?*GcLog) void {
-    gc_log.store(log, .seq_cst);
+    lockGcLog();
+    defer gc_log_lock.unlock();
+    gc_log.store(log, .release);
 }
 
 pub fn gcBegin() void {
     const reason = next_reason.swap(.allocation, .seq_cst);
-    if (gc_log.load(.acquire)) |log| log.current = .{ .start_ns = monotonicNs(), .reason = reason };
+    if (gc_log.load(.acquire) != null) {
+        lockGcLog();
+        defer gc_log_lock.unlock();
+        if (gc_log.load(.monotonic)) |log| {
+            log.current = .{ .start_ns = monotonicNs(), .reason = reason };
+        }
+    }
     gc_active.store(true, .seq_cst);
     while (sampling.load(.seq_cst)) std.atomic.spinLoopHint();
 }
 
 /// Tracing is done: what is live is known, and the rest of the pause is release.
 pub fn gcTraced(major: bool) void {
-    if (gc_log.load(.acquire)) |log| {
+    if (gc_log.load(.acquire) == null) return;
+    lockGcLog();
+    defer gc_log_lock.unlock();
+    if (gc_log.load(.monotonic)) |log| {
+        if (log.current.start_ns == 0) return;
         log.current.traced_ns = monotonicNs();
         log.current.major = major;
     }
@@ -72,10 +89,15 @@ pub fn gcTraced(major: bool) void {
 
 pub fn gcEnd() void {
     gc_active.store(false, .seq_cst);
-    if (gc_log.load(.acquire)) |log| {
+    if (gc_log.load(.acquire) == null) return;
+    lockGcLog();
+    defer gc_log_lock.unlock();
+    if (gc_log.load(.monotonic)) |log| {
+        if (log.current.start_ns == 0) return;
         log.current.end_ns = monotonicNs();
         // A pause the log has no room for is lost; the samples still show it.
         log.pauses.append(log.mem, log.current) catch {};
+        log.current = .{};
     }
 }
 
