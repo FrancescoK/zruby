@@ -18,7 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     if: github.repository == 'tenderlove/zruby'
     steps:
+      # Pushes go over a deploy key, which may bypass the main CI ruleset;
+      # GITHUB_TOKEN can't on a personal repo.
       - uses: actions/checkout@v4
+        with:
+          ssh-key: ${{ secrets.VOUCH_DEPLOY_KEY }}
 
       # vouched-managers-file lets anyone already vouched vouch for others.
       # It is read from the default branch, so a PR can't add managers.
