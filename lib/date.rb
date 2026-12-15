@@ -186,13 +186,13 @@ class Date
 
     #: (Integer, Integer, ?Numeric) -> Integer
     def ordinal_to_jd y, d, sg = ITALY
-      civil_to_jd(y, 1, d, sg)
+      first_day_of_month_jd(y, 1, sg) + d - 1
     end
 
     #: (Integer, ?Numeric) -> [Integer, Integer]
     def jd_to_ordinal jd, sg = ITALY
       y, = jd_to_civil(jd, sg)
-      doy = jd - civil_to_jd(y, 1, 1, sg) + 1
+      doy = jd - first_day_of_month_jd(y, 1, sg) + 1
       [y, doy]
     end
 
@@ -244,35 +244,23 @@ class Date
       jd.respond_to?(:to_int) || jd.is_a?(Numeric)
     end
 
-    #: (Integer, Integer, Integer, ?Numeric) -> bool
+    #: (untyped, untyped, untyped, ?Numeric) -> bool
     def valid_civil? y, m, d, sg = ITALY
       return false unless y.is_a?(Integer) && m.is_a?(Integer) && d.is_a?(Integer)
-      m = 13 + m if m < 0
-      return false if m < 1 || m > 12
-      last = last_day_of_month(y, m, sg)
-      d = last + 1 + d if d < 0
-      return false if d < 1 || d > last
-      jd = civil_to_jd(y, m, d, sg)
-      cy, cm, cd = jd_to_civil(jd, sg)
-      return false if cy != y || cm != m || cd != d
-      true
+      !resolve_civil_jd(y, m, d, new_sg(sg)).nil?
     end
     alias valid_date? valid_civil?
 
-    #: (Integer, Integer, ?Numeric) -> bool
+    #: (untyped, untyped, ?Numeric) -> bool
     def valid_ordinal? y, d, sg = ITALY
       return false unless y.is_a?(Integer) && d.is_a?(Integer)
-      days = days_in_year(y, sg)
-      d = days + 1 + d if d < 0
-      return false if d < 1 || d > days
-      jd = ordinal_to_jd(y, d, sg)
-      cy, cd = jd_to_ordinal(jd, sg)
-      cy == y && cd == d
+      !resolve_ordinal_jd(y, d, new_sg(sg)).nil?
     end
 
-    #: (Integer, Integer, Integer, ?Numeric) -> bool
+    #: (untyped, untyped, untyped, ?Numeric) -> bool
     def valid_commercial? y, w, d, sg = ITALY
       return false unless y.is_a?(Integer) && w.is_a?(Integer) && d.is_a?(Integer)
+      sg = new_sg(sg)
       d = 8 + d if d < 0
       return false if d < 1 || d > 7
       return false if w == 0
@@ -303,14 +291,8 @@ class Date
     #: (?Integer, ?Integer, ?Integer, ?Numeric) -> Date
     def civil y = -4712, m = 1, d = 1, sg = ITALY
       sg = new_sg(sg)
-      m = 13 + m if m < 0
-      raise Error, "invalid date" if m < 1 || m > 12
-      last = last_day_of_month(y, m, sg)
-      d = last + 1 + d if d < 0
-      raise Error, "invalid date" if d < 1 || d > last
-      j = civil_to_jd(y, m, d, sg)
-      cy, cm, cd = jd_to_civil(j, sg)
-      raise Error, "invalid date" if cy != y || cm != m || cd != d
+      j = resolve_civil_jd(y, m, d, sg)
+      raise Date::Error, "invalid date" unless j
       new!(j, 0, sg)
     end
     alias new civil
@@ -318,12 +300,8 @@ class Date
     #: (?Integer, ?Integer, ?Numeric) -> Date
     def ordinal y = -4712, d = 1, sg = ITALY
       sg = new_sg(sg)
-      days = days_in_year(y, sg)
-      d = days + 1 + d if d < 0
-      raise Error, "invalid date" if d < 1 || d > days
-      j = ordinal_to_jd(y, d, sg)
-      cy, cd = jd_to_ordinal(j, sg)
-      raise Error, "invalid date" if cy != y || cd != d
+      j = resolve_ordinal_jd(y, d, sg)
+      raise Date::Error, "invalid date" unless j
       new!(j, 0, sg)
     end
 
@@ -354,49 +332,98 @@ class Date
       obj
     end
 
-    #: (String, ?bool) -> Hash[Symbol, untyped]
+    #: (string, ?bool) -> Hash[Symbol, untyped]
     def _parse str, comp = true
-      raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
+      str = coerce_str(str)
       s = str.strip
       h = {}
       return h if s.empty?
 
-      if s.sub!(/\s*([+-]\d{2}:?\d{2}|Z|GMT|UTC|UT|[ECMP][DS]T)\z/i, "")
-        z = $1
+      z = nil
+      if s.sub!(/(:\d\d(?:[.,]\d+)?)\s*([+-]\d{2}(?::?\d{2})?|Z)\z/i) { z = $2; $1 } ||
+          s.sub!(/\s+(GMT|UTC|UT|[ECMP][DS]T)\z/i) { z = $1; "" }
         h[:zone] = z
         h[:offset] = zone_to_diff(z)
       end
 
-      if s =~ /\A([+-]?\d{1,})[-\/](\d{1,2})[-\/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,](\d+))?)?)?\z/
-        y = $1.to_i
-        m = $2.to_i
-        d = $3.to_i
-        y = comp_year(y, comp) if $1.length <= 2 && !$1.start_with?("+", "-")
+      # Numeric 3-part: YYYY-MM-DD, DD-MM-YYYY, YY-MM-DD (with '-', '/', or '.')
+      if s =~ /\A([+-]?\d{1,})([-\/.])(\d{1,2})\2(\d{1,4})(?:[Tt\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,](\d+))?)?)?\z/
+        a_s, _, b_s, c_s = $1, $2, $3, $4
+        if a_s.length <= 2 && !a_s.start_with?("+", "-") && c_s.length >= 4
+          # DD.MM.YYYY / DD/MM/YYYY / DD-MM-YYYY
+          y = c_s.to_i
+          m = b_s.to_i
+          d = a_s.to_i
+        else
+          y = a_s.to_i
+          m = b_s.to_i
+          d = c_s.to_i
+          y = comp_year(y, comp) if a_s.length <= 2 && !a_s.start_with?("+", "-")
+        end
         h[:year] = y
         h[:mon] = m
         h[:mday] = d
-        if $4
-          h[:hour] = $4.to_i
-          h[:min] = $5.to_i
-          h[:sec] = $6 ? $6.to_i : 0
-          h[:sec_fraction] = Rational($7.to_i, 10 ** $7.length) if $7
+        if $5
+          h[:hour] = $5.to_i
+          h[:min] = $6.to_i
+          h[:sec] = $7 ? $7.to_i : 0
+          h[:sec_fraction] = Rational($8.to_i, 10 ** $8.length) if $8
         end
         return h
       end
 
-      if s =~ /\A(\d{4})(\d{2})(\d{2})\z/
-        h[:year] = $1.to_i
-        h[:mon] = $2.to_i
-        h[:mday] = $3.to_i
+      # Compact digit-only dates: DD, DDD, MMDD, YYDDD, YYMMDD, YYYYDDD, YYYYMMDD
+      if s =~ /\A(\d{2,8})\z/
+        digits = $1
+        case digits.length
+        when 2
+          h[:mday] = digits.to_i
+        when 3
+          h[:yday] = digits.to_i
+        when 4
+          h[:mon] = digits[0, 2].to_i
+          h[:mday] = digits[2, 2].to_i
+        when 5
+          h[:year] = comp_year(digits[0, 2].to_i, comp)
+          h[:yday] = digits[2, 3].to_i
+        when 6
+          h[:year] = comp_year(digits[0, 2].to_i, comp)
+          h[:mon] = digits[2, 2].to_i
+          h[:mday] = digits[4, 2].to_i
+        when 7
+          h[:year] = digits[0, 4].to_i
+          h[:yday] = digits[4, 3].to_i
+        when 8
+          h[:year] = digits[0, 4].to_i
+          h[:mon] = digits[4, 2].to_i
+          h[:mday] = digits[6, 2].to_i
+        end
         return h
       end
 
-      if s =~ /\A(?:([A-Za-z]+),?\s+)?(\d{1,2})[\s-]+([A-Za-z]+)[\s-]+(\d{2,4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,](\d+))?)?)?\z/
+      # Ordinal day alone: "5th", "1st", "2nd", "3rd"
+      if s =~ /\A(\d{1,2})(?:st|nd|rd|th)\z/i
+        h[:mday] = $1.to_i
+        return h
+      end
+
+      # Single word: day name or month name
+      if s =~ /\A([A-Za-z]+)\z/
+        if (m = month_index($1))
+          h[:mon] = m
+        elsif (w = wday_index($1))
+          h[:wday] = w
+        end
+        return h
+      end
+
+      # [Wday,] DD[ord] <sep> Month <sep> [+-]YYYY [HH:MM[:SS]]
+      if s =~ /\A(?:([A-Za-z]+),?\s+)?(\d{1,2})(?:st|nd|rd|th)?[\s\-\/.]+([A-Za-z]+)(?:\s+|[\/.]+|-)([+-]?\d{2,4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:[.,](\d+))?)?)?\z/i
         wday_s, d_s, mon_s, y_s = $1, $2, $3, $4
         mon = month_index(mon_s)
         if mon
           y = y_s.to_i
-          y = comp_year(y, comp) if y_s.length <= 2
+          y = comp_year(y, comp) if y_s.length <= 2 && !y_s.start_with?("+", "-")
           h[:year] = y
           h[:mon] = mon
           h[:mday] = d_s.to_i
@@ -411,14 +438,40 @@ class Date
         end
       end
 
-      if s =~ /\A([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{2,4})\z/
-        mon = month_index($1)
+      # [+-]YYYY <sep> Month <sep> DD[ord]
+      if s =~ /\A([+-]?\d{2,4})[\s\-\/.]+([A-Za-z]+)[\s\-\/.]+(\d{1,2})(?:st|nd|rd|th)?\z/i
+        mon = month_index($2)
         if mon
-          y = $3.to_i
-          y = comp_year(y, comp) if $3.length <= 2
+          y = $1.to_i
+          y = comp_year(y, comp) if $1.length <= 2 && !$1.start_with?("+", "-")
           h[:year] = y
           h[:mon] = mon
+          h[:mday] = $3.to_i
+          return h
+        end
+      end
+
+      # Month <sep> DD[ord][,] <sep> [+-]YYYY
+      if s =~ /\A([A-Za-z]+)[\s\-\/.]+(\d{1,2})(?:st|nd|rd|th)?,?(?:(?:\s+|[\/.]+|-)([+-]?\d{2,4}))?\z/i
+        mon = month_index($1)
+        if mon
+          h[:mon] = mon
           h[:mday] = $2.to_i
+          if $3
+            y = $3.to_i
+            y = comp_year(y, comp) if $3.length <= 2 && !$3.start_with?("+", "-")
+            h[:year] = y
+          end
+          return h
+        end
+      end
+
+      # Month <sep> [+-]YYYY (e.g. "feb.2008", "feb/2008", "feb 2008")
+      if s =~ /\A([A-Za-z]+)[\s\-\/.]+([+-]?\d{4})\z/i
+        mon = month_index($1)
+        if mon
+          h[:year] = $2.to_i
+          h[:mon] = mon
           return h
         end
       end
@@ -434,102 +487,388 @@ class Date
       h
     end
 
-    #: (?String, ?bool, ?Numeric) -> Date
+    #: (?string, ?bool, ?Numeric) -> Date
     def parse str = "-4712-01-01", comp = true, sg = ITALY
       elem = _parse(str, comp)
-      raise Error, "invalid date" if elem.empty?
-      y = elem[:year]
-      m = elem[:mon]
-      d = elem[:mday]
-      if y && m && d
-        civil(y, m, d, sg)
-      elsif elem[:hour]
-        today(sg)
-      else
-        raise Error, "invalid date"
+      new_by_frags(elem, sg)
+    end
+
+    #: (string, ?string) -> Hash[Symbol, untyped]?
+    def _strptime str, fmt = "%F"
+      str = coerce_str(str)
+      fmt = coerce_str(fmt)
+      h = {}
+      si = strptime_into(str, 0, fmt, h)
+      return nil unless si
+      if (cent = h.delete(:_cent))
+        if (y2 = h[:_y2])
+          h[:year] = cent * 100 + y2
+        elsif h[:year]
+          h[:year] = cent * 100 + h[:year]
+        end
+        if (g2 = h[:_g2])
+          h[:cwyear] = cent * 100 + g2
+        elsif h[:cwyear]
+          h[:cwyear] = cent * 100 + h[:cwyear]
+        end
+      end
+      h.delete(:_y2)
+      h.delete(:_g2)
+      if (merid = h.delete(:_merid)) && h[:hour]
+        h[:hour] = (h[:hour] % 12) + merid
+      end
+      h[:leftover] = str[si..] if si < str.length
+      h
+    end
+
+    #: (?string, ?string, ?Numeric) -> Date
+    def strptime str = "-4712-01-01", fmt = "%F", sg = ITALY
+      elem = _strptime(str, fmt)
+      raise Date::Error, "invalid date" unless elem
+      new_by_frags(elem, sg)
+    end
+
+    #: (string?) -> Hash[Symbol, untyped]
+    def _iso8601 str
+      return {} if str.nil?
+      str = coerce_str(str)
+      s = str.strip
+      h = {}
+      return h if s.empty?
+
+      if s =~ /\A([+-]?\d{4,})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?\z/i
+        h[:year] = $1.to_i
+        h[:mon] = $2.to_i
+        h[:mday] = $3.to_i
+        extract_iso_time(h, $4, $5, $6, $7, $8) if $4
+        return h
+      end
+
+      if s =~ /\A([+-]?\d{4})(\d{2})(\d{2})(?:[Tt](\d{2})(\d{2})(?:(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?\z/i
+        h[:year] = $1.to_i
+        h[:mon] = $2.to_i
+        h[:mday] = $3.to_i
+        extract_iso_time(h, $4, $5, $6, $7, $8) if $4
+        return h
+      end
+
+      if s =~ /\A([+-]?\d{4,})-?W(\d{2})-?(\d)(?:[Tt](\d{2}):?(\d{2})(?::?(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?\z/i
+        h[:cwyear] = $1.to_i
+        h[:cweek] = $2.to_i
+        h[:cwday] = $3.to_i
+        extract_iso_time(h, $4, $5, $6, $7, $8) if $4
+        return h
+      end
+
+      if s =~ /\A([+-]?\d{4,})-?(\d{3})(?:[Tt](\d{2}):?(\d{2})(?::?(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?\z/i
+        h[:year] = $1.to_i
+        h[:yday] = $2.to_i
+        extract_iso_time(h, $3, $4, $5, $6, $7) if $3
+        return h
+      end
+
+      if s =~ /\A([+-]?\d{4,})-(\d{2})\z/
+        h[:year] = $1.to_i
+        h[:mon] = $2.to_i
+        return h
+      end
+
+      if s =~ /\A--(\d{2})-?(\d{2})\z/
+        h[:mon] = $1.to_i
+        h[:mday] = $2.to_i
+        return h
+      end
+
+      h
+    end
+    alias _xmlschema _iso8601
+
+    #: (string?) -> Hash[Symbol, untyped]
+    def _rfc3339 str
+      return {} if str.nil?
+      str = coerce_str(str)
+      s = str.strip
+      h = {}
+      if s =~ /\A([+-]?\d{4})-(\d{2})-(\d{2})[Tt\s](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})\z/i
+        h[:year] = $1.to_i
+        h[:mon] = $2.to_i
+        h[:mday] = $3.to_i
+        extract_iso_time(h, $4, $5, $6, $7, $8)
+      end
+      h
+    end
+
+    #: (?string?, ?Numeric) -> Date
+    def iso8601 str = "-4712-01-01", sg = ITALY
+      elem = _iso8601(str)
+      new_by_frags(elem, sg)
+    end
+    alias xmlschema iso8601
+
+    #: (?string?, ?Numeric) -> Date
+    def rfc3339 str = "-4712-01-01T00:00:00+00:00", sg = ITALY
+      elem = _rfc3339(str)
+      new_by_frags(elem, sg)
+    end
+
+    #: (?string, ?Numeric) -> Date
+    def rfc2822 str = "Mon, 1 Jan -4712 00:00:00 +0000", sg = ITALY
+      parse(str, false, sg)
+    end
+    alias rfc822 rfc2822
+
+    #: (?string, ?Numeric) -> Date
+    def httpdate str = "Mon, 01 Jan -4712 00:00:00 GMT", sg = ITALY
+      parse(str, false, sg)
+    end
+
+    #: (?string, ?Numeric) -> Date
+    def jisx0301 str = "-4712-01-01", sg = ITALY
+      parse(str, false, sg)
+    end
+
+    #: (String) -> Integer?
+    def zone_to_diff str
+      return 0 if str == "Z" || str == "z"
+      if str =~ /\A([+-])(\d{2})(?::?(\d{2}))?\z/
+        sign = $1 == "-" ? -1 : 1
+        return sign * ($2.to_i * 3600 + ($3 ? $3.to_i * 60 : 0))
+      end
+      ZONE_OFFSETS[str.upcase]
+    end
+
+    private
+
+    #: (Integer, Integer, Numeric) -> Integer
+    def first_day_of_month_jd y, m, sg
+      fd = civil_to_jd(y, m, 1, sg)
+      cy, cm, cd = jd_to_civil(fd, sg)
+      (cy == y && cm == m && cd == 1) ? fd : sg.to_i
+    end
+
+    #: (Integer, Integer, Integer, Numeric) -> Integer?
+    def resolve_civil_jd y, m, d, sg
+      m = 13 + m if m < 0
+      return nil if m < 1 || m > 12 || d == 0
+      if d < 0
+        ny, nm = m == 12 ? [y + 1, 1] : [y, m + 1]
+        j = first_day_of_month_jd(ny, nm, sg) + d
+        cy, cm, = jd_to_civil(j, sg)
+        return (cy == y && cm == m) ? j : nil
+      end
+      last = last_day_of_month(y, m, sg)
+      return nil if d > last
+      j = civil_to_jd(y, m, d, sg)
+      cy, cm, cd = jd_to_civil(j, sg)
+      (cy == y && cm == m && cd == d) ? j : nil
+    end
+
+    #: (Integer, Integer, Numeric) -> Integer?
+    def resolve_ordinal_jd y, d, sg
+      return nil if d == 0
+      days = days_in_year(y, sg)
+      d = days + 1 + d if d < 0
+      return nil if d < 1 || d > days
+      j = ordinal_to_jd(y, d, sg)
+      cy, cd = jd_to_ordinal(j, sg)
+      (cy == y && cd == d) ? j : nil
+    end
+
+    #: (Hash[Symbol, untyped], String, String, String?, String?, String?) -> void
+    def extract_iso_time h, hr, mn, sc, frac, z
+      h[:hour] = hr.to_i
+      h[:min] = mn.to_i
+      h[:sec] = sc.to_i if sc
+      h[:sec_fraction] = Rational(frac.to_i, 10 ** frac.length) if frac
+      if z
+        h[:zone] = z
+        h[:offset] = zone_to_diff(z)
       end
     end
 
-    #: (String, ?String) -> Hash[Symbol, untyped]?
-    def _strptime str, fmt = "%F"
-      raise TypeError, "no implicit conversion of #{str.class} into String" unless str.is_a?(String)
-      h = {}
-      si = 0
+    #: (untyped) -> String
+    def coerce_str val
+      res = String.try_convert(val)
+      raise TypeError, "no implicit conversion of #{val.class} into String" if res.nil?
+      res
+    end
+
+    #: (String, Integer, String, Hash[Symbol, untyped]) -> Integer?
+    def strptime_into str, si, fmt, h
       fi = 0
       while fi < fmt.length
         if fmt[fi] == "%"
           fi += 1
-          break if fi >= fmt.length
+          if fi >= fmt.length
+            return nil unless str[si] == "%"
+            return si + 1
+          end
           spec = fmt[fi]
           fi += 1
+          rest = str[si..]
+          return nil unless rest
           case spec
           when "Y"
-            return nil unless str[si..] =~ /\A([+-]?\d{1,4})/
+            pat = (fi < fmt.length && (fmt[fi] == "%" || (fmt[fi] >= "0" && fmt[fi] <= "9"))) ? /\A([+-]?\d{1,4})/ : /\A([+-]?\d+)/
+            return nil unless rest =~ pat
+            h.delete(:_y2)
             h[:year] = $1.to_i
             si += $1.length
           when "y"
-            return nil unless str[si..] =~ /\A(\d{2})/
+            return nil unless rest =~ /\A(\d{1,2})/
             y = $1.to_i
-            h[:year] = y >= 69 ? 1900 + y : 2000 + y
-            si += 2
+            h[:_y2] = y
+            h[:year] = comp_year(y, true)
+            si += $1.length
+          when "C"
+            return nil unless rest =~ /\A(\d{1,2})/
+            h[:_cent] = $1.to_i
+            si += $1.length
+          when "G"
+            pat = (fi < fmt.length && (fmt[fi] == "%" || (fmt[fi] >= "0" && fmt[fi] <= "9"))) ? /\A([+-]?\d{1,4})/ : /\A([+-]?\d+)/
+            return nil unless rest =~ pat
+            h.delete(:_g2)
+            h[:cwyear] = $1.to_i
+            si += $1.length
+          when "g"
+            return nil unless rest =~ /\A(\d{1,2})/
+            g = $1.to_i
+            h[:_g2] = g
+            h[:cwyear] = comp_year(g, true)
+            si += $1.length
+          when "V"
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v < 1 || v > 53
+            h[:cweek] = v
+            si += $1.length
+          when "u"
+            return nil unless rest =~ /\A([1-7])/
+            h[:cwday] = $1.to_i
+            si += 1
+          when "w"
+            return nil unless rest =~ /\A([0-6])/
+            h[:wday] = $1.to_i
+            si += 1
+          when "j"
+            return nil unless rest =~ /\A(\d{1,3})/
+            v = $1.to_i
+            return nil if v < 1 || v > 366
+            h[:yday] = v
+            si += $1.length
+          when "U"
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v > 53
+            h[:wnum0] = v
+            si += $1.length
+          when "W"
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v > 53
+            h[:wnum1] = v
+            si += $1.length
           when "m"
-            return nil unless str[si..] =~ /\A(\s*\d{1,2})/
-            h[:mon] = $1.to_i
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v < 1 || v > 12
+            h[:mon] = v
             si += $1.length
           when "d", "e"
-            return nil unless str[si..] =~ /\A(\s*\d{1,2})/
-            h[:mday] = $1.to_i
+            return nil unless rest =~ /\A(\s*\d{1,2})/
+            v = $1.to_i
+            return nil if v < 1 || v > 31
+            h[:mday] = v
             si += $1.length
           when "H", "k"
-            return nil unless str[si..] =~ /\A(\s*\d{1,2})/
-            h[:hour] = $1.to_i
+            return nil unless rest =~ /\A(\s*\d{1,2})/
+            v = $1.to_i
+            return nil if v > 24
+            h[:hour] = v
+            si += $1.length
+          when "I", "l"
+            return nil unless rest =~ /\A(\s*\d{1,2})/
+            v = $1.to_i
+            return nil if v < 1 || v > 12
+            h[:hour] = v
             si += $1.length
           when "M"
-            return nil unless str[si..] =~ /\A(\d{1,2})/
-            h[:min] = $1.to_i
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v > 59
+            h[:min] = v
             si += $1.length
           when "S"
-            return nil unless str[si..] =~ /\A(\d{1,2})/
-            h[:sec] = $1.to_i
+            return nil unless rest =~ /\A(\d{1,2})/
+            v = $1.to_i
+            return nil if v > 60
+            h[:sec] = v
             si += $1.length
           when "L"
-            return nil unless str[si..] =~ /\A(\d{1,3})/
+            return nil unless rest =~ /\A(\d{1,3})/
             h[:sec_fraction] = Rational($1.to_i, 10 ** $1.length)
             si += $1.length
           when "N"
-            return nil unless str[si..] =~ /\A(\d{1,9})/
+            return nil unless rest =~ /\A(\d{1,9})/
             h[:sec_fraction] = Rational($1.to_i, 10 ** $1.length)
             si += $1.length
+          when "s"
+            return nil unless rest =~ /\A([+-]?\d+)/
+            h[:seconds] = $1.to_i
+            si += $1.length
+          when "Q"
+            return nil unless rest =~ /\A([+-]?\d+)/
+            h[:seconds] = Rational($1.to_i, 1000)
+            si += $1.length
+          when "p", "P"
+            return nil unless rest =~ /\A(AM|PM)/i
+            h[:_merid] = $1.upcase == "PM" ? 12 : 0
+            si += 2
           when "b", "B", "h"
-            return nil unless str[si..] =~ /\A([A-Za-z]+)/
+            return nil unless rest =~ /\A([A-Za-z]+)/
             m = month_index($1)
             return nil unless m
             h[:mon] = m
             si += $1.length
           when "a", "A"
-            return nil unless str[si..] =~ /\A([A-Za-z]+)/
+            return nil unless rest =~ /\A([A-Za-z]+)/
             w = wday_index($1)
             return nil unless w
             h[:wday] = w
             si += $1.length
-          when "z"
-            return nil unless str[si..] =~ /\A([+-]\d{2}:?\d{2}|Z)/i
+          when "z", "Z"
+            return nil unless rest =~ /\A([+-]\d{2}(?::?\d{2})?|Z|[A-Za-z]{2,4})/i
             h[:zone] = $1
             h[:offset] = zone_to_diff($1)
             si += $1.length
           when "F"
-            sub = _strptime(str[si..], "%Y-%m-%d")
-            return nil unless sub
-            h.merge!(sub)
-            return h if fi >= fmt.length
-            str[si..] =~ /\A[+-]?\d{1,4}-\d{1,2}-\d{1,2}/
-            si += $&.length
-          when "T"
-            sub = _strptime(str[si..], "%H:%M:%S")
-            return nil unless sub
-            h.merge!(sub)
-            str[si..] =~ /\A\d{1,2}:\d{1,2}:\d{1,2}/
-            si += $&.length
+            si = strptime_into(str, si, "%Y-%m-%d", h)
+            return nil unless si
+          when "T", "X"
+            si = strptime_into(str, si, "%H:%M:%S", h)
+            return nil unless si
+          when "R"
+            si = strptime_into(str, si, "%H:%M", h)
+            return nil unless si
+          when "r"
+            si = strptime_into(str, si, "%I:%M:%S %p", h)
+            return nil unless si
+          when "D", "x"
+            si = strptime_into(str, si, "%m/%d/%y", h)
+            return nil unless si
+          when "v"
+            si = strptime_into(str, si, "%e-%b-%Y", h)
+            return nil unless si
+          when "c"
+            si = strptime_into(str, si, "%a %b %e %H:%M:%S %Y", h)
+            return nil unless si
+          when "+"
+            si = strptime_into(str, si, "%a %b %e %H:%M:%S %Z %Y", h)
+            return nil unless si
+          when "n", "t"
+            start_si = si
+            si += 1 while si < str.length && str[si] =~ /\s/
+            return nil if si == start_si
           when "%"
             return nil unless str[si] == "%"
             si += 1
@@ -538,61 +877,100 @@ class Date
           end
         elsif fmt[fi] =~ /\s/
           fi += 1
+          start_si = si
           si += 1 while si < str.length && str[si] =~ /\s/
+          return nil if si == start_si
         else
           return nil unless str[si] == fmt[fi]
           fi += 1
           si += 1
         end
       end
-      h[:leftover] = str[si..] if si < str.length
-      h
+      si
     end
 
-    #: (?String, ?String, ?Numeric) -> Date
-    def strptime str = "-4712-01-01", fmt = "%F", sg = ITALY
-      elem = _strptime(str, fmt)
-      raise Error, "invalid date" unless elem
-      y = elem[:year] || -4712
-      m = elem[:mon] || 1
-      d = elem[:mday] || 1
-      civil(y, m, d, sg)
-    end
+    #: (Hash[Symbol, untyped], Numeric, ?allow_time_only: bool) -> Integer
+    def frags_to_jd elem, sg, allow_time_only: false
+      raise Date::Error, "invalid date" if elem.empty?
 
-    #: (?String, ?Numeric) -> Date
-    def iso8601 str = "-4712-01-01", sg = ITALY
-      parse(str, false, sg)
-    end
-    alias xmlschema iso8601
-    alias rfc3339 iso8601
-
-    #: (?String, ?Numeric) -> Date
-    def rfc2822 str = "Mon, 1 Jan -4712 00:00:00 +0000", sg = ITALY
-      parse(str, false, sg)
-    end
-    alias rfc822 rfc2822
-
-    #: (?String, ?Numeric) -> Date
-    def httpdate str = "Mon, 01 Jan -4712 00:00:00 GMT", sg = ITALY
-      parse(str, false, sg)
-    end
-
-    #: (?String, ?Numeric) -> Date
-    def jisx0301 str = "-4712-01-01", sg = ITALY
-      parse(str, false, sg)
-    end
-
-    #: (String) -> Integer?
-    def zone_to_diff str
-      return 0 if str == "Z" || str == "z"
-      if str =~ /\A([+-])(\d{2}):?(\d{2})\z/
-        sign = $1 == "-" ? -1 : 1
-        return sign * ($2.to_i * 3600 + $3.to_i * 60)
+      if (sec = elem[:seconds])
+        return 2440588 + (sec.to_r + (elem[:offset] || 0)).div(SECONDS_IN_DAY)
       end
-      ZONE_OFFSETS[str.upcase]
+
+      if elem[:wnum0] || (elem[:year] && !elem[:mon] && !elem[:mday] && !elem[:yday] && !elem[:wnum1] && elem[:wday])
+        y = elem[:year] || Date.today(sg).year
+        wnum0 = elem[:wnum0] || 0
+        w = elem[:wday] || (elem[:cwday] ? elem[:cwday] % 7 : 0)
+        jan1 = first_day_of_month_jd(y, 1, sg)
+        first_sun = jan1 + ((0 - jd_to_wday(jan1)) % 7)
+        j = first_sun + (wnum0 - 1) * 7 + w
+        raise Date::Error, "invalid date" if jd_to_civil(j, sg)[0] != y
+        return j
+      end
+
+      if elem[:wnum1]
+        y = elem[:year] || Date.today(sg).year
+        w = elem[:wday] || (elem[:cwday] ? elem[:cwday] % 7 : nil)
+        dw = w ? (w == 0 ? 6 : w - 1) : 0
+        jan1 = first_day_of_month_jd(y, 1, sg)
+        first_mon = jan1 + ((1 - jd_to_wday(jan1)) % 7)
+        j = first_mon + (elem[:wnum1] - 1) * 7 + dw
+        raise Date::Error, "invalid date" if jd_to_civil(j, sg)[0] != y
+        return j
+      end
+
+      if elem[:cwyear] || elem[:cweek]
+        t = Date.today(sg)
+        return Date.commercial(elem[:cwyear] || t.cwyear, elem[:cweek] || 1, elem[:cwday] || 1, sg).jd
+      end
+
+      if elem[:yday]
+        y = elem[:year] || Date.today(sg).year
+        return Date.ordinal(y, elem[:yday], sg).jd
+      end
+
+      if elem[:year] || elem[:mon] || elem[:mday]
+        raise Date::Error, "invalid date" if elem[:year] && !elem[:mon] && !elem[:mday] && elem[:cwday]
+        if elem[:year]
+          y = elem[:year]
+          m = elem[:mon] || 1
+          d = elem[:mday] || 1
+        elsif elem[:mon]
+          y = Date.today(sg).year
+          m = elem[:mon]
+          d = elem[:mday] || 1
+        else
+          t = Date.today(sg)
+          y = t.year
+          m = t.mon
+          d = elem[:mday]
+        end
+        return Date.civil(y, m, d, sg).jd
+      end
+
+      if elem[:cwday]
+        t = Date.today(sg)
+        return Date.commercial(t.cwyear, t.cweek, elem[:cwday], sg).jd
+      end
+
+      if elem[:wday]
+        t = Date.today(sg)
+        return t.jd - t.wday + elem[:wday]
+      end
+
+      if allow_time_only && (elem[:hour] || elem[:min] || elem[:sec])
+        return Date.today(sg).jd
+      end
+
+      raise Date::Error, "invalid date"
     end
 
-    private
+    #: (Hash[Symbol, untyped], Numeric) -> Date
+    def new_by_frags elem, sg
+      sg = new_sg(sg)
+      j = frags_to_jd(elem, sg)
+      new!(j, 0, sg)
+    end
 
     #: (Integer, Integer, Numeric) -> Integer
     def last_day_of_month y, m, sg
@@ -610,7 +988,7 @@ class Date
 
     #: (Integer, Numeric) -> Integer
     def days_in_year y, sg
-      civil_to_jd(y + 1, 1, 1, sg) - civil_to_jd(y, 1, 1, sg)
+      first_day_of_month_jd(y + 1, 1, sg) - first_day_of_month_jd(y, 1, sg)
     end
 
     #: (Integer, Numeric) -> Integer
@@ -831,50 +1209,96 @@ class Date
 
   #: (Numeric) -> Date
   def >> n
-    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
-    y, m, d = self.class.jd_to_civil(@jd, @sg)
-    total_m = (y * 12 + (m - 1)) + n.to_i
-    ny, nm0 = total_m.divmod(12)
-    nm = nm0 + 1
-    last = self.class.send(:last_day_of_month, ny, nm, @sg)
-    nd = d > last ? last : d
-    self.class.new!(self.class.civil_to_jd(ny, nm, nd, @sg), @df, @sg)
+    self.class.new!(shift_months_jd(n), @df, @sg)
   end
 
   #: (Numeric) -> Date
   def << n
+    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
     self >> (-n)
   end
 
-  #: (?Integer) -> Date
+  #: (?Numeric) -> Date
   def next_month n = 1
     self >> n
   end
 
-  #: (?Integer) -> Date
+  #: (?Numeric) -> Date
   def prev_month n = 1
     self << n
   end
 
-  #: (?Integer) -> Date
+  #: (?Numeric) -> Date
   def next_year n = 1
     self >> (n * 12)
   end
 
-  #: (?Integer) -> Date
+  #: (?Numeric) -> Date
   def prev_year n = 1
     self << (n * 12)
   end
 
   #: (untyped) -> Integer?
   def <=> other
-    return nil unless other.is_a?(Date)
-    ajd <=> other.ajd
+    case other
+    when Date
+      ajd <=> other.ajd
+    when Numeric
+      ajd <=> other
+    else
+      begin
+        l, r = other.coerce(self)
+        l <=> r
+      rescue NoMethodError
+        nil
+      end
+    end
   end
 
-  #: (untyped) -> bool
+  #: (untyped) -> bool?
   def === other
-    other.is_a?(Date) && ajd == other.ajd
+    case other
+    when Date
+      @jd == other.jd
+    when Numeric
+      @jd == other
+    else
+      begin
+        l, r = other.coerce(self)
+        l === r
+      rescue NoMethodError
+        nil
+      end
+    end
+  end
+
+  #: (Array[untyped]?) -> Hash[Symbol, Integer]
+  def deconstruct_keys keys
+    if keys.nil?
+      y, m, d = self.class.jd_to_civil(@jd, @sg)
+      return { year: y, month: m, day: d, yday: yday, wday: wday }
+    end
+    unless keys.is_a?(Array)
+      raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)"
+    end
+    y = m = d = nil
+    h = {}
+    keys.each do |k|
+      case k
+      when :year
+        y, m, d = self.class.jd_to_civil(@jd, @sg) if y.nil?
+        h[:year] = y
+      when :month
+        y, m, d = self.class.jd_to_civil(@jd, @sg) if y.nil?
+        h[:month] = m
+      when :day
+        y, m, d = self.class.jd_to_civil(@jd, @sg) if y.nil?
+        h[:day] = d
+      when :yday then h[:yday] = yday
+      when :wday then h[:wday] = wday
+      end
+    end
+    h
   end
 
   #: (untyped) -> bool
@@ -978,8 +1402,12 @@ class Date
         i += 1
         next
       end
+      pct_start = i
       i += 1
-      break if i >= fmt.length
+      if i >= fmt.length
+        out << "%"
+        break
+      end
 
       flags = +""
       while i < fmt.length && fmt[i] =~ /[-_0^#]/
@@ -996,15 +1424,18 @@ class Date
         colons += 1
         i += 1
       end
-      break if i >= fmt.length
+      if i >= fmt.length
+        out << fmt[pct_start..]
+        break
+      end
       spec = fmt[i]
       i += 1
 
       piece = case spec
-      when "%" then "%"
-      when "n" then "\n"
-      when "t" then "\t"
-      when "Y" then format_num(y, width > 0 ? width : 4, flags, "0")
+      when "%" then format_str("%", width, flags)
+      when "n" then format_str("\n", width, flags)
+      when "t" then format_str("\t", width, flags)
+      when "Y" then format_year(y, width, flags)
       when "y" then format_num(y % 100, width > 0 ? width : 2, flags, "0")
       when "C" then format_num(y / 100, width > 0 ? width : 2, flags, "0")
       when "m" then format_num(m, width > 0 ? width : 2, flags, "0")
@@ -1013,13 +1444,15 @@ class Date
       when "j" then format_num(yd, width > 0 ? width : 3, flags, "0")
       when "u" then cwwd.to_s
       when "w" then w.to_s
-      when "A" then apply_case(DAYNAMES[w], flags)
-      when "a" then apply_case(ABBR_DAYNAMES[w], flags)
-      when "B" then apply_case(MONTHNAMES[m], flags)
-      when "b", "h" then apply_case(ABBR_MONTHNAMES[m], flags)
-      when "G" then format_num(cwy, width > 0 ? width : 4, flags, "0")
+      when "A" then format_str(DAYNAMES[w], width, flags)
+      when "a" then format_str(ABBR_DAYNAMES[w], width, flags)
+      when "B" then format_str(MONTHNAMES[m], width, flags)
+      when "b", "h" then format_str(ABBR_MONTHNAMES[m], width, flags)
+      when "G" then format_year(cwy, width, flags)
       when "g" then format_num(cwy % 100, width > 0 ? width : 2, flags, "0")
       when "V" then format_num(cww, width > 0 ? width : 2, flags, "0")
+      when "U" then format_num((yd + 6 - w) / 7, width > 0 ? width : 2, flags, "0")
+      when "W" then format_num((yd + 6 - ((w + 6) % 7)) / 7, width > 0 ? width : 2, flags, "0")
       when "H" then format_num(hr, width > 0 ? width : 2, flags, "0")
       when "k" then format_num(hr, width > 0 ? width : 2, flags, " ")
       when "I" then format_num((hr % 12) == 0 ? 12 : (hr % 12), width > 0 ? width : 2, flags, "0")
@@ -1030,8 +1463,8 @@ class Date
       when "N"
         digits = width > 0 ? width : 9
         format("%0#{digits}d", (sf * (10 ** digits)).to_i)
-      when "p" then hr < 12 ? "AM" : "PM"
-      when "P" then hr < 12 ? "am" : "pm"
+      when "p" then format_str(hr < 12 ? "AM" : "PM", width, flags, hash_downcase: true)
+      when "P" then format_str(hr < 12 ? "am" : "pm", width, flags)
       when "z"
         sign = @of < 0 ? "-" : "+"
         abs_of = @of.abs
@@ -1042,15 +1475,17 @@ class Date
         when 1 then format("%s%02d:%02d", sign, oh, om)
         else        format("%s%02d:%02d:%02d", sign, oh, om, os)
         end
-      when "Z" then zone
-      when "s" then ((@jd - 2440588) * SECONDS_IN_DAY + @df - @of).to_i.to_s
+      when "Z" then format_str(zone, width, flags)
+      when "s" then format_num(((@jd - 2440588) * SECONDS_IN_DAY + @df - @of).floor, width, flags, "0")
+      when "Q" then format_num((((@jd - 2440588) * SECONDS_IN_DAY + @df - @of) * 1000).floor, width, flags, "0")
       when "F" then format("%.4d-%02d-%02d", y, m, d)
       when "T", "X" then format("%02d:%02d:%02d", hr, mn, sc)
       when "R" then format("%02d:%02d", hr, mn)
       when "r" then format("%02d:%02d:%02d %s", (hr % 12) == 0 ? 12 : (hr % 12), mn, sc, hr < 12 ? "AM" : "PM")
       when "D", "x" then format("%02d/%02d/%02d", m, d, y % 100)
       when "v" then format("%2d-%s-%4d", d, ABBR_MONTHNAMES[m].upcase, y)
-      when "c" then strftime("%a %b %e %T %Y")
+      when "c" then format_str(strftime("%a %b %e %T %Y"), width, flags.delete("#"))
+      when "+" then format_str(strftime("%a %b %e %H:%M:%S %Z %Y"), width, flags.delete("#"))
       else "%#{spec}"
       end
       out << piece
@@ -1104,12 +1539,45 @@ class Date
   #: () -> Numeric
   def sec_fraction_val; 0; end
 
+  #: (Numeric) -> Integer
+  def shift_months_jd n
+    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
+    y, m, d = self.class.jd_to_civil(@jd, @sg)
+    total_m = (y * 12 + (m - 1)) + n
+    ny, nm0 = total_m.divmod(12)
+    nm = nm0.to_i + 1
+    nd = d
+    until self.class.valid_civil?(ny, nm, nd, @sg)
+      nd -= 1
+      raise Date::Error, "invalid date" if nd < 1
+    end
+    self.class.civil_to_jd(ny, nm, nd, @sg)
+  end
+
+  #: (Integer, Integer, String) -> String
+  def format_year y, width, flags
+    if width > 0
+      format_num(y, width, flags, "0")
+    else
+      # Default %Y pads to 4 digits excluding the minus sign (e.g. -1 -> "-0001").
+      s = y.abs.to_s
+      sign = y < 0 ? "-" : ""
+      return "#{sign}#{s}" if flags.include?("-") || s.length >= 4
+      pad = last_pad_flag(flags) || "0"
+      if pad == "0"
+        "#{sign}#{"0" * (4 - s.length)}#{s}"
+      else
+        "#{" " * (4 - s.length)}#{sign}#{s}"
+      end
+    end
+  end
+
   #: (Integer, Integer, String, String) -> String
   def format_num num, width, flags, default_pad
     s = num.abs.to_s
     sign = num < 0 ? "-" : ""
     return "#{sign}#{s}" if flags.include?("-")
-    pad = flags.include?("_") ? " " : (flags.include?("0") ? "0" : default_pad)
+    pad = last_pad_flag(flags) || default_pad
     if s.length + sign.length < width
       if pad == "0"
         "#{sign}#{"0" * (width - s.length - sign.length)}#{s}"
@@ -1121,9 +1589,30 @@ class Date
     end
   end
 
-  #: (String, String) -> String
-  def apply_case str, flags
-    flags.include?("^") ? str.upcase : str
+  #: (String, Integer, String, ?hash_downcase: bool) -> String
+  def format_str str, width, flags, hash_downcase: false
+    s = if flags.include?("^")
+      str.upcase
+    elsif flags.include?("#")
+      hash_downcase ? str.downcase : str.upcase
+    else
+      str
+    end
+    return s if width <= s.length || flags.include?("-")
+    pad = last_pad_flag(flags) || " "
+    "#{pad * (width - s.length)}#{s}"
+  end
+
+  #: (String) -> String?
+  def last_pad_flag flags
+    i = flags.length - 1
+    while i >= 0
+      c = flags[i]
+      return "0" if c == "0"
+      return " " if c == "_"
+      i -= 1
+    end
+    nil
   end
 end
 
@@ -1135,8 +1624,8 @@ class DateTime < Date
       of_sec = normalize_offset(of)
       base = Date.civil(y, m, d, sg)
       df = h * 3600 + min * 60 + s
-      raise Error, "invalid date" if h < 0 || h > 24 || min < 0 || min >= 60 || s < 0 || s >= 60
-      raise Error, "invalid date" if h == 24 && (min != 0 || s != 0)
+      raise Date::Error, "invalid date" if h < 0 || h > 24 || min < 0 || min >= 60 || s < 0 || s >= 60
+      raise Date::Error, "invalid date" if h == 24 && (min != 0 || s != 0)
       jd_adj, df_adj = df.divmod(Date::SECONDS_IN_DAY)
       new!(base.jd + jd_adj, df_adj, sg, of_sec)
     end
@@ -1183,65 +1672,77 @@ class DateTime < Date
       obj
     end
 
-    #: (?String, ?bool, ?Numeric) -> DateTime
+    #: (?string, ?bool, ?Numeric) -> DateTime
     def parse str = "-4712-01-01T00:00:00+00:00", comp = true, sg = Date::ITALY
       elem = _parse(str, comp)
-      raise Error, "invalid date" if elem.empty?
-      y = elem[:year] || -4712
-      m = elem[:mon] || 1
-      d = elem[:mday] || 1
-      hr = elem[:hour] || 0
-      mn = elem[:min] || 0
-      sc = (elem[:sec] || 0) + (elem[:sec_fraction] || 0)
-      of = elem[:offset] || 0
-      civil(y, m, d, hr, mn, sc, Rational(of, Date::SECONDS_IN_DAY), sg)
+      dt_from_frags(elem, sg)
     end
 
-    #: (?String, ?String, ?Numeric) -> DateTime
+    #: (?string, ?string, ?Numeric) -> DateTime
     def strptime str = "-4712-01-01T00:00:00+00:00", fmt = "%FT%T%z", sg = Date::ITALY
       elem = _strptime(str, fmt)
-      raise Error, "invalid date" unless elem
-      y = elem[:year] || -4712
-      m = elem[:mon] || 1
-      d = elem[:mday] || 1
-      hr = elem[:hour] || 0
-      mn = elem[:min] || 0
-      sc = (elem[:sec] || 0) + (elem[:sec_fraction] || 0)
-      of = elem[:offset] || 0
-      civil(y, m, d, hr, mn, sc, Rational(of, Date::SECONDS_IN_DAY), sg)
+      raise Date::Error, "invalid date" unless elem
+      dt_from_frags(elem, sg)
     end
 
-    #: (?String, ?Numeric) -> DateTime
+    #: (?string?, ?Numeric) -> DateTime
     def iso8601 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY
-      parse(str, false, sg)
+      elem = _iso8601(str)
+      dt_from_frags(elem, sg)
     end
     alias xmlschema iso8601
-    alias rfc3339 iso8601
 
-    #: (?String, ?Numeric) -> DateTime
+    #: (?string?, ?Numeric) -> DateTime
+    def rfc3339 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY
+      elem = _rfc3339(str)
+      dt_from_frags(elem, sg)
+    end
+
+    #: (?string, ?Numeric) -> DateTime
     def rfc2822 str = "Mon, 1 Jan -4712 00:00:00 +0000", sg = Date::ITALY
       parse(str, false, sg)
     end
     alias rfc822 rfc2822
 
-    #: (?String, ?Numeric) -> DateTime
+    #: (?string, ?Numeric) -> DateTime
     def httpdate str = "Mon, 01 Jan -4712 00:00:00 GMT", sg = Date::ITALY
       parse(str, false, sg)
     end
 
-    #: (?String, ?Numeric) -> DateTime
+    #: (?string, ?Numeric) -> DateTime
     def jisx0301 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY
       parse(str, false, sg)
     end
 
     private
 
+    #: (Hash[Symbol, untyped], Numeric) -> DateTime
+    def dt_from_frags elem, sg
+      sg = new_sg(sg)
+      if (sec = elem[:seconds])
+        of_sec = elem[:offset] || 0
+        total = sec.to_r + of_sec
+        days, df = total.divmod(Date::SECONDS_IN_DAY)
+        return new!(2440588 + days, df, sg, of_sec)
+      end
+      j = frags_to_jd(elem, sg, allow_time_only: true)
+      hr = elem[:hour] || 0
+      mn = elem[:min] || 0
+      sc = (elem[:sec] || 0) + (elem[:sec_fraction] || 0)
+      raise Date::Error, "invalid date" if hr < 0 || hr > 24 || mn < 0 || mn >= 60 || sc < 0 || sc >= 60
+      raise Date::Error, "invalid date" if hr == 24 && (mn != 0 || sc != 0)
+      of_sec = elem[:offset] || 0
+      df = hr * 3600 + mn * 60 + sc
+      jd_adj, df_adj = df.divmod(Date::SECONDS_IN_DAY)
+      new!(j + jd_adj, df_adj, sg, of_sec)
+    end
+
     #: (Numeric | String) -> Integer
     def normalize_offset of
       case of
       when String
         d = zone_to_diff(of)
-        raise Error, "invalid offset" unless d
+        raise Date::Error, "invalid offset" unless d
         d
       when Numeric
         (of * Date::SECONDS_IN_DAY).to_i
@@ -1316,14 +1817,29 @@ class DateTime < Date
 
   #: (Numeric) -> DateTime
   def >> n
-    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
-    y, m, d = self.class.jd_to_civil(@jd, @sg)
-    total_m = (y * 12 + (m - 1)) + n.to_i
-    ny, nm0 = total_m.divmod(12)
-    nm = nm0 + 1
-    last = self.class.send(:last_day_of_month, ny, nm, @sg)
-    nd = d > last ? last : d
-    self.class.new!(self.class.civil_to_jd(ny, nm, nd, @sg), @df, @sg, @of)
+    self.class.new!(shift_months_jd(n), @df, @sg, @of)
+  end
+
+  #: (Array[untyped]?) -> Hash[Symbol, untyped]
+  def deconstruct_keys keys
+    if keys.nil?
+      y, m, d = self.class.jd_to_civil(@jd, @sg)
+      return {
+        year: y, month: m, day: d, yday: yday, wday: wday,
+        hour: hour, min: min, sec: sec, sec_fraction: sec_fraction, zone: zone
+      }
+    end
+    h = super(keys)
+    keys.each do |k|
+      case k
+      when :hour         then h[:hour] = hour
+      when :min          then h[:min] = min
+      when :sec          then h[:sec] = sec
+      when :sec_fraction then h[:sec_fraction] = sec_fraction
+      when :zone         then h[:zone] = zone
+      end
+    end
+    h
   end
 
   #: () -> String
