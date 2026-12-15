@@ -332,3 +332,27 @@ test "a finished Process leaves nothing in the MMTk heap, and runs its finalizer
     // that the Process's own allocation didn't stay behind.
     try testing.expect(mmtk.usedBytes() <= baseline + mmtk.heap_size / 16);
 }
+
+test "GC.disable prevents allocation-driven collections under MMTk" {
+    const proc = try Process.init(testing.allocator);
+    defer proc.deinit(testing.allocator);
+    const rt = proc.runtime();
+    defer _ = mmtk.enableGc();
+
+    _ = try proc.evalString(testing.allocator, "GC.disable");
+    const before = mmtk.totalGcTimeNs();
+
+    const filler = "unreachable filler object";
+    const cell = RString.cellSize(filler.len);
+    const count = (mmtk.heap_size / cell) + (mmtk.heap_size / cell) / 4;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        _ = try RString.init(rt, filler, Value.absent);
+    }
+
+    try testing.expectEqual(before, mmtk.totalGcTimeNs());
+
+    try testing.expectEqual(Value.qtrue, try proc.evalString(testing.allocator, "GC.enable"));
+    proc.runtime().collectNow();
+    try testing.expect(mmtk.totalGcTimeNs() > before);
+}

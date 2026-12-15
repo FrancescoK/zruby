@@ -187,7 +187,7 @@ pub extern "C" fn mmtk_zruby_write_barrier(m: *mut Mutator<ZRubyVM>, src: usize,
 #[no_mangle]
 pub extern "C" fn mmtk_zruby_gc(m: *mut Mutator<ZRubyVM>) {
     let tls = mutator(m).mutator_tls;
-    memory_manager::handle_user_collection_request::<ZRubyVM>(mmtk_instance(), tls);
+    mmtk_instance().handle_user_collection_request(tls, true, false);
 }
 
 /// Called from `zruby_scan_object` for each weak slot of the object being scanned.
@@ -255,6 +255,16 @@ pub extern "C" fn mmtk_zruby_used_bytes() -> usize {
 #[no_mangle]
 pub extern "C" fn mmtk_zruby_total_gc_time_ns() -> u64 {
     crate::total_gc_time_ns()
+}
+
+#[no_mangle]
+pub extern "C" fn mmtk_zruby_enable_gc() -> bool {
+    crate::GC_DISABLED.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+#[no_mangle]
+pub extern "C" fn mmtk_zruby_disable_gc() -> bool {
+    crate::GC_DISABLED.swap(true, std::sync::atomic::Ordering::AcqRel)
 }
 
 #[no_mangle]

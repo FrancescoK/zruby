@@ -25,6 +25,18 @@ module GC
   def self.total_time
     Primitive.rb_gc_total_time
   end
+
+  # @frozen
+  #: () -> bool
+  def self.enable
+    Primitive.rb_gc_enable
+  end
+
+  # @frozen
+  #: () -> bool
+  def self.disable
+    Primitive.rb_gc_disable
+  end
 end
 
 module ObjectSpace
