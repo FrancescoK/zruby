@@ -517,7 +517,7 @@ class Float
   # @frozen
   #: (?Integer) -> (Integer | Float)
   def ceil ndigits = 0
-    ndigits = ndigits_arg ndigits unless ndigits == 0
+    ndigits = ndigits_arg ndigits
     return ndigits > 0 ? self : 0 if self == 0.0
     if ndigits > 0
       return self unless finite?
@@ -532,7 +532,7 @@ class Float
   # @frozen
   #: (?Integer) -> (Integer | Float)
   def floor ndigits = 0
-    ndigits = ndigits_arg ndigits unless ndigits == 0
+    ndigits = ndigits_arg ndigits
     return ndigits > 0 ? self : 0 if self == 0.0
     if ndigits > 0
       return self unless finite?

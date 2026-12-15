@@ -810,10 +810,10 @@ test "iseq_binary round-trips an iseq field for field" {
     const scratch = arena.allocator();
 
     // Children, keywords, catch tables, captured and reassigned locals, splats,
-    // block args and literals of every kind, so each field has something in it.
+    // block args and every kind of literal, so each field has something in it.
     const code =
         \\class Foo
-        \\  BIG = 2**80
+        \\  LITERALS = [1208925819614629174706176, -1208925819614629174706176, 5.0e-324, -0.0, __ENCODING__]
         \\  def bar a, b = 1, *rest, key:, opt: 2, **kw, &blk
         \\    total = 0
         \\    [a, b, *rest].each { |x| total += x }
@@ -825,7 +825,7 @@ test "iseq_binary round-trips an iseq field for field" {
         \\      total += 1
         \\    end
         \\    blk&.call(total, key: key, **kw)
-        \\    [total, 1.5, "str", :sym, /re+/i, 1..3, BIG, opt]
+        \\    [total, 1.5, "str", :sym, /re+/i, 1..3, LITERALS, opt]
         \\  end
         \\end
         \\Foo.new.bar(1, 2, 3, key: 4) { |t, **| t }
