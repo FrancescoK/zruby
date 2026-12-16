@@ -17,6 +17,7 @@ const etc = @import("etc.zig");
 const socket = @import("socket.zig");
 const errno = @import("errno.zig");
 const dir = @import("dir.zig");
+const env = @import("env.zig");
 const compar = @import("compar.zig");
 const load = @import("load.zig");
 const encoding = @import("encoding.zig");
@@ -228,6 +229,15 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_float_ldexp", RNumeric.builtinFloatLdexp, .initMany(&.{ .flonum, .heap_float })),
     Builtin.of("rb_recursion_push", recursionPush, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_recursion_pop", recursionPop, .initOne(.nil)),
+    Builtin.of("rb_env_get", env.builtinEnvGet, .initMany(&.{ .string, .nil })),
+    Builtin.of("rb_env_set", env.builtinEnvSet, .initMany(&.{ .string, .nil })),
+    Builtin.of("rb_env_delete", env.builtinEnvDelete, .initMany(&.{ .string, .nil })),
+    Builtin.of("rb_env_has_key", env.builtinEnvHasKey, .initMany(&.{ .true_, .false_ })),
+    Builtin.of("rb_env_size", env.builtinEnvSize, .initOne(.fixnum)),
+    Builtin.of("rb_env_clear", env.builtinEnvClear, .initOne(.nil)),
+    Builtin.of("rb_env_pairs", env.builtinEnvPairs, .initOne(.array)),
+    Builtin.of("rb_env_shift", env.builtinEnvShift, .initMany(&.{ .array, .nil })),
+    Builtin.of("rb_env_replace", env.builtinEnvReplace, .initOne(.nil)),
     Builtin.of("rb_recursion_outer", recursionOuter, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_hash_start", @import("object.zig").builtinHashStart, .initOne(.fixnum)),
     Builtin.of("rb_hash_uint", @import("object.zig").builtinHashUint, .initOne(.fixnum)),
