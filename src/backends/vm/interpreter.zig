@@ -7384,7 +7384,7 @@ test "an encoded sequence reports the line of each call it contains" {
 
     // Walk the words rather than the LIR: the point is that the *encoded* form can
     // answer for a pc, with nothing from the compile still alive.
-    var lines: std.ArrayList(u32) = .empty;
+    var lines: std.ArrayList(i32) = .empty;
     defer lines.deinit(mem);
     for (iseq.insns(), 0..) |word, pc| {
         switch (try decode(word)) {
@@ -7397,7 +7397,7 @@ test "an encoded sequence reports the line of each call it contains" {
     }
 
     // `x + 2` on line 2, `puts y` on line 3, in that order.
-    try testing.expectEqualSlices(u32, &.{ 2, 3 }, lines.items);
+    try testing.expectEqualSlices(i32, &.{ 2, 3 }, lines.items);
 }
 
 test "an encoded sequence has a position for every one of its pcs" {

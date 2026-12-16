@@ -499,7 +499,7 @@ pub const RISeq = extern struct {
 const testing = std.testing;
 
 /// `positionAt`'s line, which is the field every assertion about it wants.
-fn lineAt(iseq: Value, pc: usize) ?u32 {
+fn lineAt(iseq: Value, pc: usize) ?i32 {
     const pos = iseq.cast(RISeq).positionAt(pc) orelse return null;
     return pos.line;
 }
