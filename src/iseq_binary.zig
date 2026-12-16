@@ -150,18 +150,18 @@ pub fn computeTargetHashForTable(prims: []const primitive.Builtin) u64 {
 }
 
 const StringPool = struct {
-    map: std.StringHashMap(u32),
+    map: std.hash_map.String(u32),
     list: std.ArrayList([]const u8),
     total_bytes: usize = 0,
 
     fn init(alloc: std.mem.Allocator) !StringPool {
         var self = StringPool{
-            .map = std.StringHashMap(u32).init(alloc),
+            .map = .empty,
             .list = std.ArrayList([]const u8).empty,
         };
         // Index 0 represents empty string ""
         try self.list.append(alloc, "");
-        try self.map.put("", 0);
+        try self.map.put(alloc, "", 0);
         return self;
     }
 
@@ -169,7 +169,7 @@ const StringPool = struct {
         if (self.map.get(s)) |idx| return idx;
         const idx: u32 = @intCast(self.list.items.len);
         try self.list.append(alloc, s);
-        try self.map.put(s, idx);
+        try self.map.put(alloc, s, idx);
         self.total_bytes += s.len;
         return idx;
     }
@@ -217,7 +217,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
     var pool = try StringPool.init(alloc);
 
     var all_iseqs: std.ArrayList(*const EncodedISeq) = .empty;
-    var iseq_map: std.AutoHashMap(*const EncodedISeq, u32) = .init(alloc);
+    var iseq_map: std.hash_map.Auto(*const EncodedISeq, u32) = .empty;
 
     // Collect all iseqs in post-order (children before parent)
     for (roots) |*root| {
@@ -481,7 +481,7 @@ fn collectISeq(
     alloc: std.mem.Allocator,
     iseq: *const EncodedISeq,
     list: *std.ArrayList(*const EncodedISeq),
-    map: *std.AutoHashMap(*const EncodedISeq, u32),
+    map: *std.hash_map.Auto(*const EncodedISeq, u32),
 ) !void {
     if (map.contains(iseq)) return;
     for (iseq.children) |*child| {
@@ -489,7 +489,7 @@ fn collectISeq(
     }
     const idx: u32 = @intCast(list.items.len);
     try list.append(alloc, iseq);
-    try map.put(iseq, idx);
+    try map.put(alloc, iseq, idx);
 }
 
 pub const DeserializeError = error{

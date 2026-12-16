@@ -74,7 +74,7 @@ const Builtin = struct {
     /// Comment text with the leading `#` removed, by line. Trailing comments are
     /// dropped: they belong to the code on their line, and letting one join the
     /// run above a `def` would attach a signature across a statement.
-    comment: std.AutoArrayHashMapUnmanaged(i32, []const u8) = .empty,
+    comment: std.array_hash_map.Auto(i32, []const u8) = .empty,
     scopes: std.ArrayList(Scope) = .empty,
     defs: std.AutoHashMapUnmanaged(i32, Def) = .empty,
     untyped_depth: u32 = 0,
@@ -290,7 +290,7 @@ fn sameScope(a: ?Scope, b: ?Scope) bool {
 const Document = struct {
     gpa: Allocator,
     toplevel: std.ArrayList(Line) = .empty,
-    scopes: std.StringArrayHashMapUnmanaged(struct { kind: []const u8, lines: std.ArrayList(Line) }) = .empty,
+    scopes: std.array_hash_map.String(struct { kind: []const u8, lines: std.ArrayList(Line) }) = .empty,
 
     fn add(self: *Document, builtin: *Builtin) !void {
         for (try builtin.members()) |m| {

@@ -50,7 +50,8 @@ const Gen = struct {
     fn lookup(self: *Gen, name: []const u8) !u8 {
         var buf: [128]u8 = undefined;
         if (name.len > buf.len) return self.fail("name too long: '{s}'", .{name});
-        const key = std.ascii.lowerString(buf[0..name.len], name);
+        const key = buf[0..name.len];
+        std.ascii.lowerString(key, name);
         return self.seen.get(key) orelse
             self.fail("'{s}' is not declared yet — declare it before referring to it", .{name});
     }
