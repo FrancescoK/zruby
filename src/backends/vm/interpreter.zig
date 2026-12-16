@@ -132,6 +132,7 @@ const SymbolTable = symbol.SymbolTable;
 const Compiler = @import("../../frontend/compiler.zig").Compiler;
 const handle = @import("../../handle.zig");
 const bridge = @import("../../capi/bridge.zig");
+const HandlePool = @import("../../capi/handle_pool.zig").HandlePool;
 const HandleSlot = @import("../../capi/handle_pool.zig").HandleSlot;
 
 pub const ExecutionContext = struct {
@@ -161,6 +162,9 @@ pub const ExecutionContext = struct {
     /// is gone.
     svars: std.ArrayList(Svar) = .empty,
     catch_tags: std.ArrayList(CatchTag) = .empty,
+    /// Handles whose `RSTRING_PTR` buffers C code in this fiber may still write
+    /// to, oldest first. Each C frame flushes and drops the ones it added.
+    c_dirty_strings: std.ArrayList(HandlePool.DirtyString) = .empty,
     /// The exception in flight, or nil.
     errinfo: Value = .qnil,
     skip_backtrace_frame: bool = false,
@@ -206,6 +210,7 @@ pub const ExecutionContext = struct {
         self.recursion_guard.deinit(mem);
         self.svars.deinit(mem);
         self.catch_tags.deinit(mem);
+        self.c_dirty_strings.deinit(mem);
     }
 
     /// Visit every slot holding a `Value`: registers, the live value stack, pending
@@ -4279,6 +4284,9 @@ pub const VM = struct {
 
     /// Invoke a block/`Proc` from native code
     pub fn callBlock(self: *VM, blk: Value, args: []const Value) RtError!Value {
+        const c_dirty = self.ec.c_dirty_strings.items.len != 0;
+        if (c_dirty) self.rt.shared.c_handles.syncDirty(self.ec.c_dirty_strings.items);
+        defer if (c_dirty) self.rt.shared.c_handles.refreshDirty(self.ec.c_dirty_strings.items);
         const b = blk.cast(RBlock);
         return self.callISeqMethodWithBlock(blk, b.self, args, .qnil);
     }
