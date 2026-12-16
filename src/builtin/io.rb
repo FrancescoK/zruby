@@ -275,7 +275,7 @@ class IO
     perm = 0o666 if perm.nil?
     mode = Primitive.coerce_to(mode, :str) unless Primitive.rb_builtin_is_fixnum(mode)
     perm = Primitive.coerce_to(perm, :long)
-    Primitive.rb_builtin_file_open(path, mode, perm, true)
+    Primitive.rb_builtin_file_open(path, mode, 0, perm, true)
   end
 
   # @frozen

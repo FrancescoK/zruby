@@ -272,7 +272,7 @@ pub fn builtinIoEofP(rt: *Runtime, recv: Value) Error!Value {
                     return Value.qfalse;
                 }
                 const rn = readOnce(rio.fd, &b) catch
-                    return rt.raiseWith(rt.eIOError, "IO read failed");
+                    return errno.raise(rt, errno.last(), "read(2)", null);
                 if (rn) |bytes_read| {
                     if (bytes_read == 0) return Value.qtrue;
                     try pushPushbackByte(rt, io_h, b[0]);
@@ -590,7 +590,7 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
                 const s = src_h.ptr();
                 if (s.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
                 const got = readOnce(s.fd, buf[0..want]) catch
-                    return rt.raiseWith(rt.eIOError, "IO read failed");
+                    return errno.raise(rt, errno.last(), "read(2)", null);
                 if (got) |r| {
                     n = r;
                     break;
@@ -2226,10 +2226,12 @@ pub fn builtinIoAccessMode(rt: *Runtime, recv: Value) Error!Value {
     return try rt.newString(Access.of(rio).modeString());
 }
 
-/// `mode` is a String like "r+" or an Integer of `File::Constants` flags; `perm`
-/// is the Integer mode a created file gets.
-pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, perm_arg: Value, raw_fd_arg: Value) Error!Value {
-    const oflag = try parseModeVal(rt, mode_arg);
+/// `mode` is a String like "r+" or an Integer of `File::Constants` flags, and the
+/// Integer `flags` are ORed in; `perm` is the Integer mode a created file gets.
+pub fn builtinFileOpen(rt: *Runtime, path_arg: Value, mode_arg: Value, flags_arg: Value, perm_arg: Value, raw_fd_arg: Value) Error!Value {
+    if (!flags_arg.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(flags_arg)});
+    const extra: std.c.O = @bitCast(std.math.cast(u32, flags_arg.toInt()) orelse return rt.raiseWith(rt.eArgumentError, "invalid access mode"));
+    const oflag: std.c.O = @bitCast(@as(u32, @bitCast(try parseModeVal(rt, mode_arg))) | @as(u32, @bitCast(extra)));
     if (!perm_arg.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(perm_arg)});
     const perm: std.c.mode_t = @intCast(perm_arg.toInt() & 0o7777);
     const raw_fd = !raw_fd_arg.isIO() and raw_fd_arg.isTruthy();
@@ -2543,7 +2545,7 @@ fn preadBlocking(rt: *Runtime, fd: i32, buf: []u8, offset: i64) Error!usize {
             try rt.checkInterruptsBlocking();
             continue;
         }
-        if (job.err != .SUCCESS) return rt.raisef(rt.eIOError, "IO read failed ({s})", .{@tagName(job.err)});
+        if (job.err != .SUCCESS) return errno.raise(rt, job.err, null, null);
         return job.n;
     }
 }
@@ -3782,6 +3784,7 @@ fn parseModeFull(mode: []const u8) ?ParsedMode {
     const enc_spec = if (colon < mode.len) mode[colon + 1 ..] else "";
     var is_bin = false;
     var is_text = false;
+    var excl = false;
     var clean_buf: [3]u8 = undefined;
     var clean_len: usize = 0;
     for (base) |ch| {
@@ -3791,6 +3794,9 @@ fn parseModeFull(mode: []const u8) ?ParsedMode {
         } else if (ch == 't') {
             if (clean_len == 0 or is_bin or is_text) return null;
             is_text = true;
+        } else if (ch == 'x') {
+            if (clean_len == 0 or clean_buf[0] != 'w' or excl) return null;
+            excl = true;
         } else {
             if (clean_len >= clean_buf.len) return null;
             clean_buf[clean_len] = ch;
@@ -3799,7 +3805,7 @@ fn parseModeFull(mode: []const u8) ?ParsedMode {
     }
     const m = clean_buf[0..clean_len];
     const eql = std.mem.eql;
-    const oflag: std.c.O = if (eql(u8, m, "r"))
+    var oflag: std.c.O = if (eql(u8, m, "r"))
         .{ .ACCMODE = .RDONLY, .CLOEXEC = true }
     else if (eql(u8, m, "r+"))
         .{ .ACCMODE = .RDWR, .CLOEXEC = true }
@@ -3813,6 +3819,7 @@ fn parseModeFull(mode: []const u8) ?ParsedMode {
         .{ .ACCMODE = .RDWR, .CREAT = true, .APPEND = true, .CLOEXEC = true }
     else
         return null;
+    oflag.EXCL = excl;
     return .{ .oflag = oflag, .binmode = is_bin, .textmode = is_text, .enc_spec = enc_spec };
 }
 

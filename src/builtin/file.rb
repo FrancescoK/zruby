@@ -14,6 +14,7 @@ class File < IO
   # @frozen
   #: (String | Integer, ?(String | Integer), ?Integer, **untyped) -> self
   def initialize path, mode = (mode_omitted = true; "r"), perm = 0o666, **opts
+    warn "warning: #{self.class}::new() does not take block; use #{self.class}::open() instead" if block_given?
     raise ArgumentError, "mode specified twice" if !mode_omitted && !mode.nil? && !opts[:mode].nil?
     mode = opts[:mode] if (mode_omitted || mode.nil?) && opts.key?(:mode)
     if path.is_a?(Integer) || (!path.is_a?(String) && !Primitive.rb_respond_to(path, :to_path) && !Primitive.rb_respond_to(path, :to_str) && Primitive.rb_respond_to(path, :to_int))
@@ -37,7 +38,8 @@ class File < IO
       perm = 0o666 if perm.nil?
       mode = Primitive.coerce_to(mode, :str) unless Primitive.rb_builtin_is_fixnum(mode)
       perm = Primitive.coerce_to(perm, :long)
-      Primitive.rb_builtin_file_open(path, mode, perm, self)
+      flags = opts[:flags].nil? ? 0 : Primitive.coerce_to(opts[:flags], :long)
+      Primitive.rb_builtin_file_open(path, mode, flags, perm, self)
       Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
       @path = path.dup.freeze
     end
@@ -52,7 +54,11 @@ class File < IO
     begin
       yield f
     ensure
-      f.close
+      begin
+        f.close
+      rescue IOError => e
+        raise unless e.message == "closed stream"
+      end
     end
   end
 
@@ -94,6 +100,7 @@ class File < IO
   # @frozen
   #: (String) -> [String, String]
   def self.split path
+    path = path_of(path)
     [dirname(path), basename(path)]
   end
 
@@ -117,6 +124,7 @@ class File < IO
       while i < names.size
         name = names[i]
         name = if Primitive.rb_builtin_is_string(name)
+          raise ArgumentError, "string contains null byte" if name.include?("\0")
           name
         elsif Primitive.rb_builtin_is_array(name)
           join_list(name, seen)
@@ -215,15 +223,23 @@ class File < IO
 
   # @frozen
   #: (untyped, ?untyped) -> String
-  def self.expand_path(path, *rest)
-    base = rest[0].nil? ? nil : path_of(rest[0])
-    Primitive.rb_file_expand_path(path_of(path), base, true)
+  def self.expand_path path, dir = nil
+    path = path_of(path)
+    if path.start_with?("~")
+      slash = path.index("/") || path.size
+      user = path[1...slash]
+      home = Dir.home(user.empty? ? nil : user)
+      raise ArgumentError, "non-absolute home" unless home.start_with?("/")
+      path = home + path[slash..]
+    end
+    dir = expand_path(dir) unless dir.nil? || path.start_with?("/")
+    Primitive.rb_file_expand_path(path, dir)
   end
 
   # @frozen
   #: (untyped, ?untyped) -> String
   def self.absolute_path path, dir = nil
-    Primitive.rb_file_expand_path(path_of(path), dir.nil? ? nil : absolute_path(dir), false)
+    Primitive.rb_file_expand_path(path_of(path), dir.nil? ? nil : absolute_path(dir))
   end
 
   # @frozen

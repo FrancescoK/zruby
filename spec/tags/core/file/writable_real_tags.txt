@@ -1,1 +1,1 @@
-fails:File.writable_real? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
+incompatible(utf8-only):File.writable_real? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters

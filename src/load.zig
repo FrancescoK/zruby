@@ -178,7 +178,9 @@ pub fn builtinFileDirname(rt: *Runtime, path_arg: Value) Error!Value {
     // the heap. A directory part over the path limit is not a real path.
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = path_arg.cast(RString).slice();
-    const dir = std.fs.path.dirname(path) orelse if (path.len > 0 and path[0] == '/') "/" else ".";
+    var dir = std.fs.path.dirname(path) orelse if (path.len > 0 and path[0] == '/') "/" else ".";
+    const leading = std.mem.indexOfNone(u8, dir, "/") orelse dir.len;
+    if (leading > 1) dir = dir[leading - 1 ..];
     if (dir.len >= buf.len) return rt.raiseWith(rt.eArgumentError, "path too long");
     @memcpy(buf[0..dir.len], dir);
     return try rt.newString(buf[0..dir.len]);
@@ -220,8 +222,8 @@ pub fn builtinFileBasename(rt: *Runtime, path_arg: Value, suffix_arg: Value) Err
     return try rt.newString(buf[0..base.len]);
 }
 
-/// `expand_home` false is `File.absolute_path`, which leaves `~` alone.
-pub fn builtinFileExpandPath(rt: *Runtime, path_arg: Value, dir_arg: Value, expand_home: Value) Error!Value {
+/// `path` made absolute against `dir`, or the cwd. `~` is the caller's to expand.
+pub fn builtinFileExpandPath(rt: *Runtime, path_arg: Value, dir_arg: Value) Error!Value {
     if (!path_arg.isString()) {
         return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
     }
@@ -236,19 +238,7 @@ pub fn builtinFileExpandPath(rt: *Runtime, path_arg: Value, dir_arg: Value, expa
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     if (path_in.len >= pathbuf.len) return rt.raiseWith(rt.eArgumentError, "path too long");
     @memcpy(pathbuf[0..path_in.len], path_in);
-    var path: []const u8 = pathbuf[0..path_in.len];
-
-    // `~` / `~/...` expand to the current user's home. `~user` isn't supported.
-    var homebuf: [std.fs.max_path_bytes]u8 = undefined;
-    if (expand_home.isTruthy() and path.len >= 1 and path[0] == '~' and (path.len == 1 or path[1] == '/')) {
-        const home = std.mem.span(std.c.getenv("HOME") orelse
-            return rt.raiseWith(rt.eArgumentError, "couldn't find HOME environment -- expanding `~'"));
-        const rest = path[1..];
-        if (home.len + rest.len >= homebuf.len) return rt.raiseWith(rt.eArgumentError, "path too long");
-        @memcpy(homebuf[0..home.len], home);
-        @memcpy(homebuf[home.len..][0..rest.len], rest);
-        path = homebuf[0 .. home.len + rest.len];
-    }
+    const path: []const u8 = pathbuf[0..path_in.len];
 
     // The base for a relative path: `dir` when it is a String, else the cwd (which
     // `std.fs.path.resolve` supplies for an all-relative set).
@@ -267,11 +257,19 @@ pub fn builtinFileExpandPath(rt: *Runtime, path_arg: Value, dir_arg: Value, expa
     const base: []const u8 = dir orelse io.cwd(&cwdbuf) orelse
         return rt.raiseWith(rt.eArgumentError, "cannot determine current directory");
 
-    var resbuf: [std.fs.max_path_bytes * 2]u8 = undefined;
+    var resbuf: [std.fs.max_path_bytes * 3]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&resbuf);
     const abs = std.fs.path.resolve(fba.allocator(), &.{ base, path }) catch
         return rt.raiseWith(rt.eArgumentError, "path too long");
-    return try rt.newStringIn(abs, enc);
+    // Leading slashes beyond the first survive, since `//` may name something else.
+    const root = if (relative) base else path;
+    const extra = (std.mem.indexOfNone(u8, root, "/") orelse root.len) -| 1;
+    if (extra == 0 or abs.len == 0) return try rt.newStringIn(abs, enc);
+    const out = fba.allocator().alloc(u8, extra + abs.len) catch
+        return rt.raiseWith(rt.eArgumentError, "path too long");
+    @memset(out[0..extra], '/');
+    @memcpy(out[extra..], abs);
+    return try rt.newStringIn(out, enc);
 }
 
 /// `Primitive.rb_find_feature(feature, exact)` — canonical absolute path, or nil.
