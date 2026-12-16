@@ -1,5 +1,11 @@
 # frozen_string_literal: true
 
+# Adapted for ZRuby from the prime gem (0.1.4), which is distributed under
+# the Ruby license and the BSD-2-Clause license.
+#
+# Copyright (c) 1998-2008 Keiju ISHITSUKA(SHL Japan Inc.)
+# Copyright (c) 2008 Yuki Sonoda (Yugui) <yugui@yugui.jp>
+
 require "singleton"
 require "forwardable"
 
