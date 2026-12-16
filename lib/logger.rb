@@ -1,5 +1,12 @@
 # frozen_string_literal: true
 
+# Adapted for ZRuby from the logger gem (1.7.0).
+#
+# Copyright (C) 2000-2003, 2005, 2008, 2011  NAKAMURA, Hiroshi <nahi@ruby-lang.org>.
+#
+# You can redistribute it and/or modify it under the same terms of Ruby's
+# license; either the dual license version in 2003, or any later version.
+
 require "fiber"
 require "monitor"
 
