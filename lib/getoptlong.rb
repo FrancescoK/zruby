@@ -27,7 +27,7 @@ class GetoptLong
     @rest_singles = ""
     @non_option_arguments = []
 
-    set_options(*arguments) if arguments.length > 0
+    set_options(*arguments) unless arguments.empty?
   end
 
   #: (untyped) -> untyped
@@ -78,7 +78,7 @@ class GetoptLong
       arg.each do |i|
         next if i == argument_flag
         begin
-          if !i.is_a?(String) || i !~ /\A-([^-]|-.+)\z/
+          if !i.is_a?(String) || !i.match?(/\A-([^-]|-.+)\z/)
             raise ArgumentError, "an invalid option `#{i}'"
           end
           if @canonical_names.include?(i)
@@ -108,9 +108,7 @@ class GetoptLong
     raise RuntimeError, "an error has occurred" unless @error.nil?
 
     @status = STATUS_TERMINATED
-    @non_option_arguments.reverse_each do |argument|
-      ARGV.unshift argument
-    end
+    ARGV[0, 0] = @non_option_arguments unless @non_option_arguments.empty?
 
     @canonical_names = nil
     @argument_flags = nil
@@ -120,7 +118,7 @@ class GetoptLong
     self
   end
 
-  #: () -> bool
+  #: () -> untyped
   def terminated?
     @status == STATUS_TERMINATED
   end
@@ -143,10 +141,7 @@ class GetoptLong
   attr_reader :error
   alias_method :error?, :error
 
-  #: () -> untyped
-  def error_message
-    @error_message
-  end
+  attr_reader :error_message
 
   #: () -> Array[untyped]?
   def get
@@ -161,22 +156,22 @@ class GetoptLong
       return nil
     end
 
-    if @rest_singles.length > 0
+    if !@rest_singles.empty?
       argument = "-" + @rest_singles
-    elsif ARGV.length == 0
+    elsif ARGV.empty?
       terminate
       return nil
     elsif @ordering == PERMUTE
-      while ARGV.length > 0 && ARGV[0] !~ /\A-./
+      while !ARGV.empty? && !/\A-./.match?(ARGV[0])
         @non_option_arguments.push ARGV.shift
       end
-      if ARGV.length == 0
+      if ARGV.empty?
         terminate
         return nil
       end
       argument = ARGV.shift
     elsif @ordering == REQUIRE_ORDER
-      if ARGV[0] !~ /\A-./
+      unless /\A-./.match?(ARGV[0])
         terminate
         return nil
       end
@@ -185,48 +180,49 @@ class GetoptLong
       argument = ARGV.shift
     end
 
-    if argument == "--" && @rest_singles.length == 0
+    if @rest_singles.empty? && argument == "--"
       terminate
       return nil
     end
 
-    if argument =~ /\A(--[^=]+)/ && @rest_singles.length == 0
+    if @rest_singles.empty? && argument =~ /\A(--[^=]+)/
       pattern = $1
       if @canonical_names.include?(pattern)
         option_name = pattern
       else
         matches = []
         @canonical_names.each_key do |key|
-          if key.index(pattern) == 0
+          if key.start_with?(pattern)
             option_name = key
             matches << key
           end
         end
         if matches.length >= 2
           set_error AmbiguousOption, "option `#{argument}' is ambiguous between #{matches.join(", ")}"
-        elsif matches.length == 0
+        elsif matches.empty?
           set_error InvalidOption, "unrecognized option `#{argument}'"
         end
       end
 
-      if @argument_flags[option_name] == REQUIRED_ARGUMENT
+      case @argument_flags[option_name]
+      when REQUIRED_ARGUMENT
         if argument =~ /=(.*)/m
           option_argument = $1
-        elsif ARGV.length > 0
+        elsif !ARGV.empty?
           option_argument = ARGV.shift
         else
           set_error MissingArgument, "option `#{argument}' requires an argument"
         end
-      elsif @argument_flags[option_name] == OPTIONAL_ARGUMENT
+      when OPTIONAL_ARGUMENT
         if argument =~ /=(.*)/m
           option_argument = $1
-        elsif ARGV.length > 0 && ARGV[0] !~ /\A-./
+        elsif !ARGV.empty? && !/\A-./.match?(ARGV[0])
           option_argument = ARGV.shift
-        else
-          option_argument = ""
         end
-      elsif argument =~ /=(.*)/m
-        set_error NeedlessArgument, "option `#{option_name}' doesn't allow an argument"
+      else
+        if argument.include?("=")
+          set_error NeedlessArgument, "option `#{option_name}' doesn't allow an argument"
+        end
       end
     elsif argument =~ /\A(-(.))(.*)/m
       option_name = $1
@@ -234,23 +230,22 @@ class GetoptLong
       @rest_singles = $3
 
       if @canonical_names.include?(option_name)
-        if @argument_flags[option_name] == REQUIRED_ARGUMENT
-          if @rest_singles.length > 0
+        case @argument_flags[option_name]
+        when REQUIRED_ARGUMENT
+          if !@rest_singles.empty?
             option_argument = @rest_singles
             @rest_singles = ""
-          elsif ARGV.length > 0
+          elsif !ARGV.empty?
             option_argument = ARGV.shift
           else
             set_error MissingArgument, "option requires an argument -- #{ch}"
           end
-        elsif @argument_flags[option_name] == OPTIONAL_ARGUMENT
-          if @rest_singles.length > 0
+        when OPTIONAL_ARGUMENT
+          if !@rest_singles.empty?
             option_argument = @rest_singles
             @rest_singles = ""
-          elsif ARGV.length > 0 && ARGV[0] !~ /\A-./
+          elsif !ARGV.empty? && !/\A-./.match?(ARGV[0])
             option_argument = ARGV.shift
-          else
-            option_argument = ""
           end
         end
       else

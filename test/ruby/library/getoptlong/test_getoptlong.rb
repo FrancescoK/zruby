@@ -152,6 +152,13 @@ class TestGetoptLong < ZRuby::TestCase
     end
 
     # MissingArgument (long and short)
+    with_argv %w[--size] do
+      opts = GetoptLong.new(["--size", "-s", GetoptLong::REQUIRED_ARGUMENT])
+      opts.quiet = true
+      err = assert_raise(GetoptLong::MissingArgument) { opts.get }
+      assert_equal "option `--size' requires an argument", err.message
+    end
+
     with_argv %w[-s] do
       opts = GetoptLong.new(["--size", "-s", GetoptLong::REQUIRED_ARGUMENT])
       opts.quiet = true
@@ -221,6 +228,36 @@ class TestGetoptLong < ZRuby::TestCase
 
     fresh = GetoptLong.new
     assert_same fresh, fresh.set_options(["--fresh", GetoptLong::NO_ARGUMENT])
+  end
+
+  def test_ordering_and_set_options_state_errors
+    opts = GetoptLong.new
+    err = assert_raise(ArgumentError) { opts.ordering = 99 }
+    assert_equal "invalid ordering `99'", err.message
+
+    with_argv %w[--a --b] do
+      opts = GetoptLong.new(
+        ["--a", GetoptLong::NO_ARGUMENT],
+        ["--b", GetoptLong::NO_ARGUMENT]
+      )
+      opts.quiet = true
+      assert_equal ["--a", ""], opts.get
+      err = assert_raise(ArgumentError) { opts.ordering = GetoptLong::REQUIRE_ORDER }
+      assert_equal "argument error", err.message
+      assert_equal ArgumentError, opts.error
+      assert_equal "argument error", opts.error_message
+    end
+
+    with_argv %w[--a --b] do
+      opts = GetoptLong.new(
+        ["--a", GetoptLong::NO_ARGUMENT],
+        ["--b", GetoptLong::NO_ARGUMENT]
+      )
+      opts.quiet = true
+      assert_equal ["--a", ""], opts.get
+      err = assert_raise(RuntimeError) { opts.set_options(["--c", GetoptLong::NO_ARGUMENT]) }
+      assert_equal "invoke set_options, but option processing has already started", err.message
+    end
   end
 
   def test_each_return_values_and_blockless
@@ -304,6 +341,48 @@ class TestGetoptLong < ZRuby::TestCase
     with_argv %w[--opt] do
       opts = GetoptLong.new(["--opt", GetoptLong::OPTIONAL_ARGUMENT])
       assert_equal ["--opt", ""], opts.get
+    end
+  end
+
+  def test_subclass_non_bool_terminated_and_protected_set_error
+    custom_status = Object.new
+    def custom_status.==(_other) = 42
+
+    sub = Class.new(GetoptLong) do
+      def set_custom_status val
+        @status = val
+      end
+    end
+    opts = sub.new
+    opts.set_custom_status custom_status
+    assert_equal 42, opts.terminated?
+
+    assert_raise(NoMethodError) { opts.set_error GetoptLong::InvalidOption, "boom" }
+  end
+
+  def test_large_non_option_argv_terminate_and_match_data_preservation
+    with_env "POSIXLY_CORRECT", nil do
+      non_opts = Array.new(50_000, "x")
+      with_argv non_opts + ["--flag", "tail"] do
+        opts = GetoptLong.new(["--flag", GetoptLong::NO_ARGUMENT])
+        assert_equal ["--flag", ""], opts.get
+        assert_nil opts.get
+        assert_equal 50_001, ARGV.length
+        assert_equal "x", ARGV.first
+        assert_equal "tail", ARGV.last
+      end
+    end
+
+    # Non-capturing checks in set_options and non-option scanning do not clobber $~
+    "sentinel" =~ /(sentinel)/
+    saved_match = $~
+    opts = GetoptLong.new(["--flag", "-f", GetoptLong::NO_ARGUMENT])
+    assert_same saved_match, $~
+
+    with_argv %w[plain_arg] do
+      opts.ordering = GetoptLong::REQUIRE_ORDER
+      assert_nil opts.get
+      assert_same saved_match, $~
     end
   end
 end
