@@ -1350,7 +1350,10 @@ class Date
 
   #: () -> String
   def inspect
-    "#<#{self.class}: #{to_s} (#{ajd},#{@of},#{@sg})>"
+    # CRuby's format: UTC day number and seconds, nanoseconds, offset, calendar reform day.
+    jd, df = (@jd * SECONDS_IN_DAY + @df - @of).divmod(SECONDS_IN_DAY)
+    ns = ((df - df.floor) * 1_000_000_000).floor
+    "#<#{self.class}: #{to_s} ((#{jd}j,#{df.floor}s,#{ns}n),#{format("%+d", @of)}s,#{format("%.0f", @sg)}j)>"
   end
 
   #: () -> String
