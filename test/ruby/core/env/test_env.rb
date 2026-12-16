@@ -272,15 +272,45 @@ class TestEnv < ZRuby::TestCase
 
   def test_encoding_behavior
     orig_internal = Encoding.default_internal
+    expected_locale = (Encoding.find("locale") == Encoding::UTF_8) ? Encoding::UTF_8 : Encoding::BINARY
     with_clean_env "ASCII" => "hello", "UTF8" => "\xC3\xB8" do
       Encoding.default_internal = nil
-      assert_equal Encoding::UTF_8, ENV["ASCII"].encoding
-      assert_equal Encoding::UTF_8, ENV["UTF8"].encoding
+      assert_equal expected_locale, ENV["ASCII"].encoding
+      assert_equal expected_locale, ENV["UTF8"].encoding
 
-      Encoding.default_internal = Encoding::BINARY
-      assert_equal Encoding::BINARY, ENV["ASCII"].encoding
-      # Non-ASCII UTF-8 cannot transcode to BINARY, so it keeps locale encoding.
-      assert_equal Encoding::UTF_8, ENV["UTF8"].encoding
+      if expected_locale == Encoding::UTF_8
+        Encoding.default_internal = Encoding::BINARY
+        assert_equal Encoding::BINARY, ENV["ASCII"].encoding
+        # Non-ASCII UTF-8 cannot transcode to BINARY, so it keeps locale encoding.
+        assert_equal Encoding::UTF_8, ENV["UTF8"].encoding
+      end
+
+      # Raw-byte matching for rassoc/key/value? across encodings and default_internal.
+      Encoding.default_internal = nil
+      ENV.replace "A" => "caf\xC3\xA9"
+      bin = +"caf\xC3\xA9".b
+      assert_equal true, ENV.value?(bin)
+      assert_equal "A", ENV.key(bin)
+      r = ENV.rassoc(bin)
+      assert_equal ["A", bin], r
+      assert_same bin, r[1]
+
+      Encoding.default_internal = Encoding::IBM437
+      assert_equal "A", ENV.key("caf\xC3\xA9")
+      assert_equal true, ENV.value?("caf\xC3\xA9")
+      assert_equal ["A", "caf\xC3\xA9"], ENV.rassoc("caf\xC3\xA9")
+
+      # Mutating filters skip keys deleted during earlier iterations.
+      Encoding.default_internal = nil
+      ENV.replace "A" => "1", "B" => "2"
+      seen = []
+      res = ENV.reject! do |k, _|
+        seen << k
+        ENV.delete((k == "A") ? "B" : "A") if seen.size == 1
+        seen.size > 1
+      end
+      assert_nil res
+      assert_equal 1, seen.size
 
       # Mutating filters delete by raw key even when default_internal transcodes the key.
       ENV.replace "c\xC3\xA9" => "1"

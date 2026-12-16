@@ -103,18 +103,20 @@ class << ENV
   def rassoc value
     target = String.try_convert(value)
     return nil if target.nil?
-    each_snapshot_pair do |k, v|
-      return [k, v] if v == target
-    end
-    nil
+    k = key(target)
+    k.nil? ? nil : [k, target]
   end
 
   # @frozen
   #: (untyped) -> String?
   def key value
     target = Primitive.coerce_to(value, :str)
-    each_snapshot_pair do |k, v|
-      return k if v == target
+    target_enc = target.encoding
+    raw = Primitive.rb_env_pairs
+    i = 0
+    while i < raw.length
+      return env_str(raw[i]) if raw[i + 1].force_encoding(target_enc) == target
+      i += 2
     end
     nil
   end
@@ -124,8 +126,12 @@ class << ENV
   def value? value
     target = String.try_convert(value)
     return nil if target.nil?
-    each_snapshot_pair do |_k, v|
-      return true if v == target
+    target_enc = target.encoding
+    raw = Primitive.rb_env_pairs
+    i = 1
+    while i < raw.length
+      return true if raw[i].force_encoding(target_enc) == target
+      i += 2
     end
     false
   end
@@ -135,11 +141,13 @@ class << ENV
   # @frozen
   #: () -> Array[String]
   def keys
+    locale = Encoding.find("locale")
+    internal = Encoding.default_internal
     raw = Primitive.rb_env_pairs
     out = []
     i = 0
     while i < raw.length
-      out << env_str(raw[i])
+      out << env_str(raw[i], locale, internal)
       i += 2
     end
     out
@@ -148,11 +156,13 @@ class << ENV
   # @frozen
   #: () -> Array[String]
   def values
+    locale = Encoding.find("locale")
+    internal = Encoding.default_internal
     raw = Primitive.rb_env_pairs
     out = []
     i = 1
     while i < raw.length
-      out << env_str(raw[i])
+      out << env_str(raw[i], locale, internal)
       i += 2
     end
     out
@@ -202,10 +212,12 @@ class << ENV
   #: () ?{ (String, String) -> untyped } -> untyped
   def each_pair
     return to_enum(__callee__) { size } unless block_given?
+    locale = Encoding.find("locale")
+    internal = Encoding.default_internal
     raw = Primitive.rb_env_pairs
     i = 0
     while i < raw.length
-      Primitive.yield_pair env_str(raw[i]), env_str(raw[i + 1])
+      Primitive.yield_pair env_str(raw[i], locale, internal), env_str(raw[i + 1], locale, internal)
       i += 2
     end
     self
@@ -216,7 +228,7 @@ class << ENV
   # @frozen
   #: () ?{ (String) -> untyped } -> untyped
   def each_key
-    return to_enum(:each_key) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     keys.each { |k| yield k }
     self
   end
@@ -224,7 +236,7 @@ class << ENV
   # @frozen
   #: () ?{ (String) -> untyped } -> untyped
   def each_value
-    return to_enum(:each_value) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     values.each { |v| yield v }
     self
   end
@@ -254,7 +266,7 @@ class << ENV
   # @frozen
   #: () ?{ (String, String) -> untyped } -> untyped
   def delete_if
-    return to_enum(:delete_if) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     each_snapshot_entry do |raw_k, k, v|
       Primitive.rb_env_set raw_k, nil if yield(k, v)
     end
@@ -264,7 +276,7 @@ class << ENV
   # @frozen
   #: () ?{ (String, String) -> untyped } -> untyped
   def keep_if
-    return to_enum(:keep_if) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     each_snapshot_entry do |raw_k, k, v|
       Primitive.rb_env_set raw_k, nil unless yield(k, v)
     end
@@ -274,7 +286,7 @@ class << ENV
   # @frozen
   #: () ?{ (String, String) -> untyped } -> untyped
   def reject
-    return to_enum(:reject) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     h = {}
     each_snapshot_pair do |k, v|
       h[k] = v unless yield(k, v)
@@ -285,7 +297,7 @@ class << ENV
   # @frozen
   #: () ?{ (String, String) -> untyped } -> untyped
   def reject!
-    return to_enum(:reject!) { size } unless block_given?
+    return to_enum(__callee__) { size } unless block_given?
     changed = false
     each_snapshot_entry do |raw_k, k, v|
       if yield(k, v)
@@ -326,7 +338,7 @@ class << ENV
   alias filter! select!
 
   # @frozen
-  #: (*untyped) ?{ (untyped, String, untyped) -> untyped } -> untyped
+  #: (*untyped) ?{ (untyped, String, untyped) -> untyped } -> self
   def update *hashes
     resolve = block_given?
     hashes.each do |hash|
@@ -406,11 +418,10 @@ class << ENV
   private
 
   # @frozen
-  #: (String) -> String
-  def env_str s
-    locale = Encoding.find("locale")
-    s.force_encoding Encoding::BINARY unless locale == Encoding::UTF_8
-    internal = Encoding.default_internal
+  #: (String, ?Encoding, ?Encoding?) -> String
+  def env_str s, locale = Encoding.find("locale"), internal = Encoding.default_internal
+    enc = (locale == Encoding::UTF_8) ? Encoding::UTF_8 : Encoding::BINARY
+    s.force_encoding enc
     if internal && locale != Encoding::BINARY && locale != internal
       begin
         s = s.encode(internal, locale)
@@ -424,10 +435,12 @@ class << ENV
   # @frozen
   #: () { (String, String) -> untyped } -> void
   def each_snapshot_pair
+    locale = Encoding.find("locale")
+    internal = Encoding.default_internal
     raw = Primitive.rb_env_pairs
     i = 0
     while i < raw.length
-      yield env_str(raw[i]), env_str(raw[i + 1])
+      yield env_str(raw[i], locale, internal), env_str(raw[i + 1], locale, internal)
       i += 2
     end
   end
@@ -435,11 +448,15 @@ class << ENV
   # @frozen
   #: () { (String, String, String) -> untyped } -> void
   def each_snapshot_entry
+    locale = Encoding.find("locale")
+    internal = Encoding.default_internal
     raw = Primitive.rb_env_pairs
     i = 0
     while i < raw.length
       raw_k = raw[i]
-      yield raw_k, env_str(raw_k), env_str(raw[i + 1])
+      if Primitive.rb_env_has_key(raw_k)
+        yield raw_k, env_str(raw_k, locale, internal), env_str(raw[i + 1], locale, internal)
+      end
       i += 2
     end
   end

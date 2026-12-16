@@ -16,9 +16,11 @@ pub fn builtinEnvGet(rt: *Runtime, key: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const key_h = scope.holdRef(key);
+    _ = try envString(rt, key_h.get(), "name");
     rt.lockEnv();
     defer rt.unlockEnv();
-    const k = try envString(rt, key_h.get(), "name");
+    // Re-slice after locking: parking on `env_lock` can allow a moving GC.
+    const k = key_h.get().cast(RString).slice();
     // Copied while locked: an `ENV[]=` on another Ractor frees the old value.
     const value = rt.shared.environ_map.get(k) orelse return Value.qnil;
     return rt.newString(value);
@@ -26,22 +28,26 @@ pub fn builtinEnvGet(rt: *Runtime, key: Value) Error!Value {
 
 /// `Primitive.rb_env_set(key, val)`: sets or deletes (when `val` is nil) an entry.
 pub fn builtinEnvSet(rt: *Runtime, key: Value, val: Value) Error!Value {
-    // Locked before taking any slices: waiting for the lock lets a collection move
-    // the Strings.
     const scope = rt.newScope();
     defer scope.release();
     const key_h = scope.holdRef(key);
     const val_h = scope.holdRef(val);
+    // Validate and raise before taking `env_lock`: raising invokes Ruby exception
+    // construction, which would deadlock if it re-entered `ENV`.
+    const k_check = try envString(rt, key_h.get(), "name");
+    if (!val_h.get().isNil()) {
+        _ = try envString(rt, val_h.get(), "value");
+        try validateEnvKey(rt, k_check);
+    }
     rt.lockEnv();
     defer rt.unlockEnv();
-    const k = try envString(rt, key_h.get(), "name");
+    // Re-slice after locking: parking on `env_lock` can allow a moving GC.
+    const k = key_h.get().cast(RString).slice();
     if (val_h.get().isNil()) {
         _ = rt.shared.environ_map.swapRemove(k);
         return Value.qnil;
     }
-    const v = try envString(rt, val_h.get(), "value");
-    if (k.len == 0 or std.mem.indexOfScalar(u8, k, '=') != null)
-        return errno.raisef(rt, .INVAL, null, "setenv({s})", .{k});
+    const v = val_h.get().cast(RString).slice();
     try rt.shared.environ_map.put(k, v);
     return val_h.get();
 }
@@ -51,9 +57,10 @@ pub fn builtinEnvHasKey(rt: *Runtime, key: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const key_h = scope.holdRef(key);
+    _ = try envString(rt, key_h.get(), "name");
     rt.lockEnv();
     defer rt.unlockEnv();
-    return Value.fromBool(rt.shared.environ_map.contains(try envString(rt, key_h.get(), "name")));
+    return Value.fromBool(rt.shared.environ_map.contains(key_h.get().cast(RString).slice()));
 }
 
 /// `Primitive.rb_env_delete(key)`: atomically removes `key` and returns its
@@ -62,9 +69,10 @@ pub fn builtinEnvDelete(rt: *Runtime, key: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const key_h = scope.holdRef(key);
+    _ = try envString(rt, key_h.get(), "name");
     rt.lockEnv();
     defer rt.unlockEnv();
-    const k = try envString(rt, key_h.get(), "name");
+    const k = key_h.get().cast(RString).slice();
     const value = rt.shared.environ_map.get(k) orelse return Value.qnil;
     // Allocate before removing so OOM leaves ENV intact; re-slice `key_h`
     // afterwards since `newString` may move the heap.
@@ -141,15 +149,17 @@ pub fn builtinEnvReplace(rt: *Runtime, pairs_val: Value) Error!Value {
     defer scope.release();
     const pairs_h = scope.hold(RArray, pairs_val);
 
-    rt.lockEnv();
-    defer rt.unlockEnv();
-
-    var new_map = std.process.Environ.Map.init(rt.shared.environ_map.allocator);
+    // Build and validate outside `env_lock`: validation errors invoke Ruby exception
+    // construction, which would deadlock if `env_lock` were held. All Ractors share
+    // the same `rt.mem` allocator (`Runtime.init` / `Runtime.initRactor`), so we never
+    // read `rt.shared.environ_map` outside `env_lock`.
+    var new_map = std.process.Environ.Map.init(rt.mem);
     errdefer new_map.deinit();
 
     const items = pairs_h.ptr().slice();
+    std.debug.assert(items.len % 2 == 0);
     var i: usize = 0;
-    while (i + 1 < items.len) : (i += 2) {
+    while (i < items.len) : (i += 2) {
         const k = try envString(rt, items[i], "name");
         const val = items[i + 1];
         if (val.isNil()) {
@@ -157,19 +167,26 @@ pub fn builtinEnvReplace(rt: *Runtime, pairs_val: Value) Error!Value {
             continue;
         }
         const v = try envString(rt, val, "value");
-        if (k.len == 0 or std.mem.indexOfScalar(u8, k, '=') != null)
-            return errno.raisef(rt, .INVAL, null, "setenv({s})", .{k});
+        try validateEnvKey(rt, k);
         try new_map.put(k, v);
     }
 
+    rt.lockEnv();
     var old_map = rt.shared.environ_map;
     rt.shared.environ_map = new_map;
+    rt.unlockEnv();
+
     old_map.deinit();
     return Value.qnil;
 }
 
+fn validateEnvKey(rt: *Runtime, k: []const u8) Error!void {
+    if (k.len == 0 or std.mem.indexOfScalar(u8, k, '=') != null)
+        return errno.raisef(rt, .INVAL, null, "setenv({s})", .{k});
+}
+
 fn envString(rt: *Runtime, v: Value, what: []const u8) Error![]const u8 {
-    if (!v.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(v)});
+    std.debug.assert(v.isString());
     const bytes = v.cast(RString).slice();
     if (std.mem.indexOfScalar(u8, bytes, 0) != null)
         return rt.raisef(rt.eArgumentError, "bad environment variable {s}: contains null byte", .{what});
