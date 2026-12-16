@@ -2319,14 +2319,19 @@ fn setNonblockUnlessRegular(fd: i32) enum { regular, fifo, other } {
 
 /// A path argument copied into `buf` with the NUL a syscall needs. Answers the slice
 /// for the message an error carries; the syscall takes `@ptrCast(buf)`.
-pub fn cPath(rt: *Runtime, v: Value, buf: *[std.fs.max_path_bytes]u8) Error![]const u8 {
+pub fn tryCPath(rt: *Runtime, v: Value, buf: *[std.fs.max_path_bytes]u8) Error!?[]const u8 {
     if (!v.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(v)});
     const path = v.cast(RString).slice();
     if (std.mem.indexOfScalar(u8, path, 0) != null) return rt.raiseWith(rt.eArgumentError, "path name contains null byte");
-    if (path.len >= buf.len) return rt.raiseWith(rt.eArgumentError, "path too long");
+    if (path.len >= buf.len) return null;
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
     return buf[0..path.len];
+}
+
+pub fn cPath(rt: *Runtime, v: Value, buf: *[std.fs.max_path_bytes]u8) Error![]const u8 {
+    return (try tryCPath(rt, v, buf)) orelse
+        errno.raise(rt, .NAMETOOLONG, null, v.cast(RString).slice());
 }
 
 /// One `struct stat` field; `ino` and `dev` can need a Bignum.
@@ -2642,9 +2647,11 @@ pub fn builtinFileSize(rt: *Runtime, recv: Value) Error!Value {
     return statNum(rt, st.size);
 }
 
-/// `Primitive.rb_file_stat(path, follow)`: the raw fields, of a symlink itself when
-/// `follow` is false.
-pub fn builtinFileStat(rt: *Runtime, path_arg: Value, follow: Value) Error!Value {
+/// `Primitive.rb_file_stat(path, follow, raise_on_err)`: the raw fields, of a symlink
+/// itself when `follow` is false. When `raise_on_err` is false, stat errors and
+/// overlong paths return `nil` without allocating an exception (closed IOs and invalid
+/// paths still raise).
+pub fn builtinFileStat(rt: *Runtime, path_arg: Value, follow: Value, raise_on_err: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const path_h = scope.holdRef(path_arg);
@@ -2654,16 +2661,23 @@ pub fn builtinFileStat(rt: *Runtime, path_arg: Value, follow: Value) Error!Value
         const rio = path_h.get().cast(RIO);
         if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
         const e = try statBlocking(rt, .{ .fd = rio.fd }, &st);
-        if (e != .SUCCESS) return errno.raise(rt, e, "rb_io_stat", null);
+        if (e != .SUCCESS) {
+            if (!raise_on_err.isTruthy()) return Value.qnil;
+            return errno.raise(rt, e, "rb_io_stat", null);
+        }
     } else {
+        const label = if (follow.isTruthy()) "rb_file_s_stat" else "rb_file_s_lstat";
         var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-        _ = try cPath(rt, path_h.get(), &pathbuf);
+        if ((try tryCPath(rt, path_h.get(), &pathbuf)) == null) {
+            if (!raise_on_err.isTruthy()) return Value.qnil;
+            return errno.raise(rt, .NAMETOOLONG, label, path_h.get().cast(RString).slice());
+        }
         const e = if (follow.isTruthy())
             try statBlocking(rt, .{ .path = @ptrCast(&pathbuf) }, &st)
         else
             try statBlocking(rt, .{ .lpath = @ptrCast(&pathbuf) }, &st);
         if (e != .SUCCESS) {
-            const label = if (follow.isTruthy()) "rb_file_s_stat" else "rb_file_s_lstat";
+            if (!raise_on_err.isTruthy()) return Value.qnil;
             return errno.raise(rt, e, label, path_h.get().cast(RString).slice());
         }
     }
@@ -2686,12 +2700,11 @@ pub fn builtinFileStat(rt: *Runtime, path_arg: Value, follow: Value) Error!Value
 }
 
 /// `Primitive.rb_file_stat_mode(file, follow)` -> the mode of `file` (of a symlink itself
-/// when `follow` is false), or nil when the stat fails. CRuby's `File.directory?` and its neighbors answer false for a path that is
-/// not there rather than raising, which is `rb_stat` coming back negative; they never
-/// build a `File::Stat` either, so this hands back the one field they read.
-///
-/// `file` is a path or an open IO, the two `rb_stat` takes. An arbitrary object
-/// answering `to_io` is not honored yet.
+/// when `follow` is false), or nil when the stat fails. CRuby's `File.directory?` and its
+/// neighbors answer false for a path that is not there rather than raising, which is
+/// `rb_stat` coming back negative; they never build a `File::Stat` either, so this hands
+/// back the one field they read. `file` is a String path or an IO (`to_io`/`to_path`
+/// coercion happens in Ruby).
 pub fn builtinFileStatMode(rt: *Runtime, file: Value, follow: Value) Error!Value {
     var st: Stat = undefined;
 
@@ -2702,14 +2715,8 @@ pub fn builtinFileStatMode(rt: *Runtime, file: Value, follow: Value) Error!Value
         return statNum(rt, st.mode);
     }
 
-    // The type check is `cPath`'s, but not its length check: a path too long to hold
-    // is a path that cannot exist, so it answers false rather than raising.
-    if (!file.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(file)});
-    const path = file.cast(RString).slice();
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    if (path.len >= pathbuf.len) return Value.qnil;
-    @memcpy(pathbuf[0..path.len], path);
-    pathbuf[path.len] = 0;
+    if ((try tryCPath(rt, file, &pathbuf)) == null) return Value.qnil;
 
     const z: [*:0]const u8 = @ptrCast(&pathbuf);
     const target: StatTarget = if (follow.isTruthy()) .{ .path = z } else .{ .lpath = z };
@@ -3472,7 +3479,7 @@ pub fn builtinFileOflags(rt: *Runtime) Error!Value {
 pub fn builtinFileAccess(rt: *Runtime, path_arg: Value, mode_arg: Value, effective: Value) Error!Value {
     if (!mode_arg.isFixnum()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(mode_arg)});
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    _ = try cPath(rt, path_arg, &pathbuf);
+    if ((try tryCPath(rt, path_arg, &pathbuf)) == null) return Value.qfalse;
     const flags: c_uint = if (effective.isTruthy()) at_eaccess else 0;
     const rc = std.c.faccessat(std.c.AT.FDCWD, @ptrCast(&pathbuf), @intCast(mode_arg.toInt()), flags);
     return Value.fromBool(rc == 0);

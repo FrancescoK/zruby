@@ -124,14 +124,60 @@ class File < IO
       (time * 1_000_000_000).to_i
     end
 
+    TO_PATH_SENTINEL = Object.new.freeze
+    private_constant :TO_PATH_SENTINEL
+
     # `to_path`, then `to_str`, like CRuby's `rb_get_path`.
     # @frozen
     #: (untyped) -> String
     def path_of(obj)
-      obj = obj.to_path if Primitive.rb_respond_to(obj, :to_path)
-      path = Primitive.coerce_to(obj, :str)
-      raise ArgumentError, "path name contains null byte" if path.include?("\0")
-      path
+      unless Primitive.rb_builtin_is_string(obj)
+        res = Primitive.rb_check_funcall(obj, :to_path, TO_PATH_SENTINEL)
+        obj = res unless TO_PATH_SENTINEL.equal?(res)
+        obj = Primitive.coerce_to(obj, :str)
+      end
+      raise ArgumentError, "path name contains null byte" if obj.include?("\0")
+      obj
+    end
+
+    # `to_io` (like CRuby's `rb_stat`), falling back to `path_of`.
+    # @frozen
+    #: (untyped) -> (IO | String)
+    def stat_target(obj)
+      return obj if ::IO === obj
+      io = Primitive.rb_check_funcall(obj, :to_io, nil)
+      unless nil.equal?(io)
+        return io if ::IO === io
+        cls = ::Kernel.instance_method(:class).bind_call(obj)
+        io_cls = ::Kernel.instance_method(:class).bind_call(io)
+        raise TypeError, "can't convert #{cls} to IO (#{cls}#to_io gives #{io_cls})"
+      end
+      path_of(obj)
+    end
+
+    # @frozen
+    #: (untyped) -> Integer?
+    def stat_mode(file)
+      Primitive.rb_file_stat_mode(stat_target(file), true)
+    end
+
+    # @frozen
+    #: (untyped) -> File::Stat
+    def stat_for(file)
+      raw = Primitive.rb_file_stat(stat_target(file), true, true)
+      st = Stat.allocate
+      Primitive.send(st, :load, raw)
+      st
+    end
+
+    # @frozen
+    #: (untyped) -> File::Stat?
+    def stat_or_nil(file)
+      raw = Primitive.rb_file_stat(stat_target(file), true, false)
+      return nil if raw.nil?
+      st = Stat.allocate
+      Primitive.send(st, :load, raw)
+      st
     end
   end
 
@@ -167,7 +213,7 @@ class File < IO
   end
 
   # @frozen
-  #: (String) -> File::Stat
+  #: (untyped) -> File::Stat
   def self.stat path
     Stat.new path_of(path)
   end
@@ -175,8 +221,9 @@ class File < IO
   # @frozen
   #: (untyped) -> File::Stat
   def self.lstat path
+    raw = Primitive.rb_file_stat(path_of(path), false, true)
     st = Stat.allocate
-    Primitive.send(st, :load, Primitive.rb_file_stat(path_of(path), false))
+    Primitive.send(st, :load, raw)
     st
   end
 
@@ -203,74 +250,147 @@ class File < IO
   end
 
   # @frozen
-  #: (String | IO) -> Integer
+  #: (untyped) -> Integer
   def self.size file
-    file = path_of(file) unless file.is_a?(IO)
-    Stat.new(file).size
+    stat_for(file).size
   end
 
   # @frozen
   #: (untyped) -> bool
   def self.zero? file
-    return false unless exist?(file)
-    size(file) == 0
+    s = stat_or_nil(file)
+    s ? s.size == 0 : false
+  end
+
+  class << self
+    # @frozen
+    alias empty? zero?
   end
 
   # @frozen
   #: (untyped) -> Integer?
   def self.size? file
-    return nil unless exist?(file)
-    n = size(file)
+    s = stat_or_nil(file)
+    return nil unless s
+    n = s.size
     n == 0 ? nil : n
   end
 
   # @frozen
-  #: (String | IO) -> Time
+  #: (untyped) -> Time
   def self.atime file
-    Stat.new(file.is_a?(IO) ? file : path_of(file)).atime
+    stat_for(file).atime
   end
 
   # @frozen
-  #: (String | IO) -> Time
+  #: (untyped) -> Time
   def self.mtime file
-    Stat.new(file.is_a?(IO) ? file : path_of(file)).mtime
+    stat_for(file).mtime
   end
 
   # @frozen
-  #: (String | IO) -> Time
+  #: (untyped) -> Time
   def self.ctime file
-    Stat.new(file.is_a?(IO) ? file : path_of(file)).ctime
+    stat_for(file).ctime
   end
 
   # @frozen
-  #: (String | IO) -> Time
+  #: (untyped) -> Time
   def self.birthtime file
-    Stat.new(file.is_a?(IO) ? file : path_of(file)).birthtime
+    stat_for(file).birthtime
   end
 
   # @frozen
-  #: (String | IO, String | IO) -> bool
+  #: (untyped, untyped) -> bool
   def self.identical? file1, file2
-    return false unless exist?(file1) && exist?(file2)
-    s1 = stat file1
-    s2 = stat file2
+    s1 = stat_or_nil(file1)
+    return false if s1.nil?
+    s2 = stat_or_nil(file2)
+    return false if s2.nil?
     s1.dev == s2.dev && s1.ino == s2.ino
   end
 
   # @frozen
   #: (untyped) -> bool
   def self.exist?(file)
-    file = path_of(file) unless file.is_a?(IO)
-    !Primitive.rb_file_stat_mode(file, true).nil?
+    !stat_mode(file).nil?
   end
 
   # @frozen
   #: (untyped) -> bool
   def self.file?(file)
-    file = path_of(file) unless file.is_a?(IO)
-    mode = Primitive.rb_file_stat_mode(file, true)
-    return false if mode.nil?
-    (mode & Stat::S_IFMT) == Stat::S_IFREG
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFREG
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.blockdev?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFBLK
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.chardev?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFCHR
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.pipe?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFIFO
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.setuid?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & 0o4000) != 0
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.setgid?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & 0o2000) != 0
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.sticky?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & 0o1000) != 0
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.owned?(file)
+    s = stat_or_nil(file)
+    s ? s.owned? : false
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def self.grpowned?(file)
+    s = stat_or_nil(file)
+    s ? s.grpowned? : false
+  end
+
+  # @frozen
+  #: (untyped) -> Integer?
+  def self.world_readable?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & 0o4) != 0 ? mode & 0o777 : nil
+  end
+
+  # @frozen
+  #: (untyped) -> Integer?
+  def self.world_writable?(file)
+    mode = stat_mode(file)
+    !mode.nil? && (mode & 0o2) != 0 ? mode & 0o777 : nil
   end
 
   # @frozen
@@ -355,10 +475,8 @@ class File < IO
   # @frozen
   #: (untyped) -> bool
   def self.directory?(file)
-    file = path_of(file) unless file.is_a?(IO)
-    mode = Primitive.rb_file_stat_mode(file, true)
-    return false if mode.nil?
-    (mode & Stat::S_IFMT) == Stat::S_IFDIR
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFDIR
   end
 
   # @frozen
@@ -371,17 +489,14 @@ class File < IO
   #: (untyped) -> bool
   def self.symlink? file
     mode = Primitive.rb_file_stat_mode(path_of(file), false)
-    return false if mode.nil?
-    (mode & Stat::S_IFMT) == Stat::S_IFLNK
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFLNK
   end
 
   # @frozen
   #: (untyped) -> bool
   def self.socket? file
-    file = path_of(file) unless file.is_a?(IO)
-    mode = Primitive.rb_file_stat_mode(file, true)
-    return false if mode.nil?
-    (mode & Stat::S_IFMT) == Stat::S_IFSOCK
+    mode = stat_mode(file)
+    !mode.nil? && (mode & Stat::S_IFMT) == Stat::S_IFSOCK
   end
 
   # @frozen
@@ -428,10 +543,9 @@ class File < IO
     S_IXUGO = 0o111
 
     # @frozen
-    #: (String | IO) -> void
+    #: (untyped) -> void
     def initialize path
-      path = File.path(path) unless path.is_a?(IO)
-      load Primitive.rb_file_stat(path, true)
+      load Primitive.rb_file_stat(File.path(path), true, true)
     end
 
     # `attr_reader` leaves no `def` for the annotation scanner to attach to, so the
@@ -656,6 +770,95 @@ class IO
   IO.include File::Constants
 end
 
+module FileTest
+  # @frozen
+  #: (untyped) -> bool
+  def blockdev?(file); ::File.blockdev?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def chardev?(file); ::File.chardev?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def directory?(file); ::File.directory?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def executable?(file); ::File.executable?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def executable_real?(file); ::File.executable_real?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def exist?(file); ::File.exist?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def file?(file); ::File.file?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def grpowned?(file); ::File.grpowned?(file); end
+  # @frozen
+  #: (untyped, untyped) -> bool
+  def identical?(file1, file2); ::File.identical?(file1, file2); end
+  # @frozen
+  #: (untyped) -> bool
+  def owned?(file); ::File.owned?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def pipe?(file); ::File.pipe?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def readable?(file); ::File.readable?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def readable_real?(file); ::File.readable_real?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def setgid?(file); ::File.setgid?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def setuid?(file); ::File.setuid?(file); end
+  # @frozen
+  #: (untyped) -> Integer
+  def size(file); ::File.size(file); end
+  # @frozen
+  #: (untyped) -> Integer?
+  def size?(file); ::File.size?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def socket?(file); ::File.socket?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def sticky?(file); ::File.sticky?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def symlink?(file); ::File.symlink?(file); end
+  # @frozen
+  #: (untyped) -> Integer?
+  def world_readable?(file); ::File.world_readable?(file); end
+  # @frozen
+  #: (untyped) -> Integer?
+  def world_writable?(file); ::File.world_writable?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def writable?(file); ::File.writable?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def writable_real?(file); ::File.writable_real?(file); end
+  # @frozen
+  #: (untyped) -> bool
+  def zero?(file); ::File.zero?(file); end
+
+  # @frozen
+  alias empty? zero?
+
+  module_function :blockdev?, :chardev?, :directory?, :empty?,
+                  :executable?, :executable_real?, :exist?, :file?,
+                  :grpowned?, :identical?, :owned?, :pipe?,
+                  :readable?, :readable_real?, :setgid?, :setuid?,
+                  :size, :size?, :socket?, :sticky?, :symlink?,
+                  :world_readable?, :world_writable?, :writable?,
+                  :writable_real?, :zero?
+end
+
 module Kernel
   # @frozen
   #: (String | Integer, untyped, ?untyped) -> untyped
@@ -670,43 +873,70 @@ module Kernel
 
     if c == "=" || c == "<" || c == ">" || c == "-"
       raise ArgumentError, "wrong number of arguments (given 2, expected 3)" if no_file2
-      case c
-      when "=" then File.mtime(file1) == File.mtime(file2)
-      when "<" then File.mtime(file1) < File.mtime(file2)
-      when ">" then File.mtime(file1) > File.mtime(file2)
-      when "-"
-        s1 = File.stat(file1)
-        s2 = File.stat(file2)
-        s1.dev == s2.dev && s1.ino == s2.ino
+      f1 = ::IO === file1 ? file1 : ::File.path(file1)
+      f2 = ::IO === file2 ? file2 : ::File.path(file2)
+      raw1 = Primitive.rb_file_stat(f1, true, false)
+      return false if raw1.nil?
+      raw2 = Primitive.rb_file_stat(f2, true, false)
+      return false if raw2.nil?
+      if c == "-"
+        raw1[0] == raw2[0] && raw1[1] == raw2[1]
+      else
+        cmp = raw1[12] <=> raw2[12]
+        cmp = raw1[13] <=> raw2[13] if cmp == 0
+        case c
+        when "=" then cmp == 0
+        when "<" then cmp < 0
+        when ">" then cmp > 0
+        end
       end
     else
       raise ArgumentError, "wrong number of arguments (given 3, expected 2)" unless no_file2
       case c
-      when "r" then File.readable?(file1)
-      when "R" then File.readable_real?(file1)
-      when "w" then File.writable?(file1)
-      when "W" then File.writable_real?(file1)
-      when "x" then File.executable?(file1)
-      when "X" then File.executable_real?(file1)
-      when "f" then File.file?(file1)
-      when "d" then File.directory?(file1)
-      when "e" then File.exist?(file1)
-      when "l" then File.symlink?(file1)
-      when "p" then File.pipe?(file1)
-      when "S" then File.socket?(file1)
-      when "b" then File.blockdev?(file1)
-      when "c" then File.chardev?(file1)
-      when "u" then File.setuid?(file1)
-      when "g" then File.setgid?(file1)
-      when "k" then File.sticky?(file1)
-      when "z" then File.zero?(file1)
-      when "s" then File.size?(file1)
-      when "o" then File.owned?(file1)
-      when "O" then File.stat(file1).uid == Process.uid
-      when "G" then File.grpowned?(file1)
-      when "A" then File.atime(file1)
-      when "C" then File.ctime(file1)
-      when "M" then File.mtime(file1)
+      when "r" then ::File.readable?(file1)
+      when "R" then ::File.readable_real?(file1)
+      when "w" then ::File.writable?(file1)
+      when "W" then ::File.writable_real?(file1)
+      when "x" then ::File.executable?(file1)
+      when "X" then ::File.executable_real?(file1)
+      when "l" then ::File.symlink?(file1)
+      when "e", "f", "d", "p", "S", "b", "c", "u", "g", "k"
+        f1 = ::IO === file1 ? file1 : ::File.path(file1)
+        mode = Primitive.rb_file_stat_mode(f1, true)
+        return false if mode.nil?
+        case c
+        when "e" then true
+        when "f" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFREG
+        when "d" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFDIR
+        when "p" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFIFO
+        when "S" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFSOCK
+        when "b" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFBLK
+        when "c" then (mode & ::File::Stat::S_IFMT) == ::File::Stat::S_IFCHR
+        when "u" then (mode & 0o4000) != 0
+        when "g" then (mode & 0o2000) != 0
+        when "k" then (mode & 0o1000) != 0
+        end
+      when "z", "s", "o", "O", "G"
+        f1 = ::IO === file1 ? file1 : ::File.path(file1)
+        raw = Primitive.rb_file_stat(f1, true, false)
+        return c == "s" ? nil : false if raw.nil?
+        case c
+        when "z" then raw[7] == 0
+        when "s" then raw[7] == 0 ? nil : raw[7]
+        when "o" then raw[4] == Primitive.rb_process_ids[1]
+        when "O" then raw[4] == Primitive.rb_process_ids[0]
+        when "G" then Primitive.rb_group_member(raw[5])
+        end
+      when "A", "C", "M"
+        f1 = ::IO === file1 ? file1 : ::File.path(file1)
+        raw = Primitive.rb_file_stat(f1, true, true)
+        st = ::File::Stat.allocate
+        Primitive.send(st, :load, raw)
+        case c
+        when "A" then st.atime
+        when "C" then st.ctime
+        when "M" then st.mtime
+        end
       else raise ArgumentError, "unknown command ?#{c}"
       end
     end
