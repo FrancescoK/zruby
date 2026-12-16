@@ -70,4 +70,8 @@ impl Collection<ZRubyVM> for VMCollection {
             }
         }
     }
+
+    fn is_collection_enabled() -> bool {
+        !crate::GC_DISABLED.load(Ordering::Acquire)
+    }
 }

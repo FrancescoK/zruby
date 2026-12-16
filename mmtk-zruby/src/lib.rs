@@ -32,7 +32,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
 use mmtk::vm::VMBinding;
@@ -168,6 +168,8 @@ pub(crate) static TOTAL_GC_TIME_NS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn total_gc_time_ns() -> u64 {
     TOTAL_GC_TIME_NS.load(Ordering::Relaxed)
 }
+
+pub(crate) static GC_DISABLED: AtomicBool = AtomicBool::new(false);
 
 /// Signal the leading Ractor that the collection has finished.
 pub(crate) fn signal_gc_done() {

@@ -118,6 +118,14 @@ pub const Heap = struct {
     pub fn totalGcTimeNs(self: *const Heap) u64 {
         return self.gc.totalTimeNs();
     }
+
+    pub fn enableGc(self: *Heap) bool {
+        return self.gc.enable();
+    }
+
+    pub fn disableGc(self: *Heap) bool {
+        return self.gc.disable();
+    }
 };
 
 /// CRuby takes `full_mark:` and `immediate_sweep:` keywords; neither collector here
@@ -131,6 +139,14 @@ pub fn primGcStart(rt: *Runtime) Error!Value {
 
 pub fn primGcTotalTime(rt: *Runtime) Error!Value {
     return RNumeric.boxInt(rt, rt.heap.totalGcTimeNs());
+}
+
+pub fn primGcEnable(rt: *Runtime) Error!Value {
+    return Value.fromBool(rt.heap.enableGc());
+}
+
+pub fn primGcDisable(rt: *Runtime) Error!Value {
+    return Value.fromBool(rt.heap.disableGc());
 }
 
 pub fn primDefineFinalizer(rt: *Runtime, obj: Value, action: Value) Error!Value {

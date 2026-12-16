@@ -194,6 +194,7 @@ pub const Gc = struct {
     /// `-Dgc-stress` flips the default so the whole suite asks for the collector at
     /// maximum frequency.
     gc_stress: bool = build_options.gc_stress,
+    gc_disabled: std.atomic.Value(bool) = .init(false),
 
     /// Nanoseconds spent inside `collect`, which `GC.total_time` reports. CRuby
     /// measures the same way — its MMTk binding times the stop-the-world span in
@@ -422,10 +423,14 @@ pub const Gc = struct {
         self.lockHeap(heap.rt);
         defer self.unlockHeap(heap.rt);
         const n = @max(1, (size + 7) / 8);
-        if (self.gc_requested) self.collectAtSafepoint(heap);
+        const disabled = self.gc_disabled.load(.acquire);
+        if (!disabled and self.gc_requested) self.collectAtSafepoint(heap);
         const words = self.to.bump(n) orelse blk: {
-            self.collectAtSafepoint(heap);
-            break :blk self.to.bump(n) orelse try self.retireTo(n);
+            if (!disabled) {
+                self.collectAtSafepoint(heap);
+                if (self.to.bump(n)) |w| break :blk w;
+            }
+            break :blk try self.retireTo(n);
         };
         self.live_cells += 1;
         // Arm the *next* allocation rather than collecting now — see above.
@@ -489,6 +494,14 @@ pub const Gc = struct {
     /// Nanoseconds spent collecting, ever. The counter behind `GC.total_time`.
     pub fn totalTimeNs(self: *const Gc) u64 {
         return self.total_time_ns;
+    }
+
+    pub fn enable(self: *Gc) bool {
+        return self.gc_disabled.swap(false, .acq_rel);
+    }
+
+    pub fn disable(self: *Gc) bool {
+        return self.gc_disabled.swap(true, .acq_rel);
     }
 
     /// Number of live object cells currently tracked — a cheap handle for tests
