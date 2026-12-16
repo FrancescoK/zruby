@@ -314,7 +314,7 @@ pub const FrameKind = enum { ruby, native };
 pub const FrameInfo = struct {
     name: SymbolId,
     path: ?SymbolId,
-    line: ?u32,
+    line: ?i32,
 };
 
 pub fn frameInfo(f: StackFrame) FrameInfo {
@@ -348,7 +348,7 @@ pub fn resolveStack(mem: std.mem.Allocator, ec: *const ExecutionContext) ![]Fram
 
 pub const BacktraceFrame = struct {
     path: ?SymbolId,
-    line: ?u32,
+    line: ?i32,
     label: []const u8,
     base_label: []const u8,
 };
@@ -2111,7 +2111,7 @@ pub const VM = struct {
         code: Value,
         block: Value,
         env: Value,
-        line: ?u32,
+        line: ?i32,
         site: ?CallInfo = null,
     };
 
@@ -2851,7 +2851,7 @@ pub const VM = struct {
             },
             .ldrcbase => {
                 const x: CbaseGet = @bitCast(v.words[pc]);
-                regs[x.dst] = regs[x.cref].cast(RCRef).lexical().crefClass();
+                regs[x.dst] = regs[x.cref].cast(RCRef).cvarClass();
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
