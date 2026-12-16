@@ -63,7 +63,31 @@ class TestPrime < ZRuby::TestCase
 
     assert_raise(ArgumentError) { Prime.prime? 3.5 }
     assert_raise(ArgumentError) { Prime.prime? "7" }
+    assert_raise(ArgumentError) { Prime.prime? Rational(3, 1) }
+    assert_raise(ArgumentError) { Prime.prime? Complex(3, 0) }
     assert_raise(ArgumentError) { Prime.prime? 7, Object.new }
+
+    # Duck-typed value implementing #integer?
+    duck_prime = Object.new
+    def duck_prime.integer?
+      true
+    end
+
+    def duck_prime.< other
+      7 < other
+    end
+
+    def duck_prime.divmod other
+      7.divmod other
+    end
+    assert Prime.prime?(duck_prime)
+
+    duck_non_integer = Object.new
+    def duck_non_integer.integer?
+      false
+    end
+    assert_raise(ArgumentError) { Prime.prime? duck_non_integer }
+
     # Exhausted custom generator returns whatever generator#each returns
     assert_equal [], Prime.prime?(7, [])
   end
@@ -94,6 +118,15 @@ class TestPrime < ZRuby::TestCase
 
     assert_raise(ZeroDivisionError) { Prime.prime_division 0 }
     assert_raise(ZeroDivisionError) { 0.prime_division }
+    assert_raise(ZeroDivisionError) { Prime.prime_division 0.0 }
+    assert_raise(ZeroDivisionError) { Prime.prime_division Rational(0, 1) }
+    assert_raise(ZeroDivisionError) { Prime.prime_division Complex(0, 0) }
+
+    # Short and empty custom generators leave unfactored remainder > 1
+    assert_equal [[2, 1], [15, 1]], Prime.prime_division(30, [2])
+    assert_equal [[15, 1]], Prime.prime_division(15, [2])
+    assert_equal [[15, 1]], Prime.prime_division(15, [])
+    assert_equal [], Prime.prime_division(1, [])
 
     assert_equal 1, Prime.int_from_prime_division([])
     assert_equal 1, Integer.from_prime_division([])
@@ -119,9 +152,14 @@ class TestPrime < ZRuby::TestCase
     assert_equal [2, 3, 5, 7, 11, 13, 17, 19], list
     assert_equal [2, 3, 5, 7], Integer.each_prime(10).to_a
 
-    # Empty upper bound
+    # Empty upper bound and return values (normal + break)
     assert_nil Prime.each(1) { :never }
     assert_equal [], Prime.each(1).to_a
+    assert_equal 70, Prime.each(10) { |p| p * 10 }
+    assert_equal :early, Prime.each(10) { |p|
+      break :early if p == 5
+      p * 10
+    }
   end
 
   def test_generators
@@ -148,12 +186,41 @@ class TestPrime < ZRuby::TestCase
     assert_equal [2, 3, 5, 7, 11, 13, 17, 19, 23, 25], seq
     g23.rewind
     assert_equal 2, g23.next
+    assert_nil Prime::Generator23.allocate.succ
 
-    # Abstract PseudoPrimeGenerator raises NotImplementedError
+    # Abstract PseudoPrimeGenerator raises NotImplementedError and honors ubound arg
     base = Prime::PseudoPrimeGenerator.new
+    assert_nil base.upper_bound
+    assert_equal 10, Prime::PseudoPrimeGenerator.new(10).upper_bound
     assert_raise(NotImplementedError) { base.succ }
     assert_raise(NotImplementedError) { base.next }
     assert_raise(NotImplementedError) { base.rewind }
+
+    # Custom PseudoPrimeGenerator terminating via StopIteration (unbounded and bounded)
+    finite_gen_class = Class.new(Prime::PseudoPrimeGenerator) do
+      def initialize ubound = nil
+        @values = [2, 3, 5]
+        super
+      end
+
+      def succ
+        @values.shift or raise StopIteration
+      end
+    end
+
+    seen = []
+    assert_nil finite_gen_class.new.each { |p|
+      seen << p
+      p * 10
+    }
+    assert_equal [2, 3, 5], seen
+
+    seen_bounded = []
+    assert_nil finite_gen_class.new(100).each { |p|
+      seen_bounded << p
+      p * 10
+    }
+    assert_equal [2, 3, 5], seen_bounded
 
     # Blockless PseudoPrimeGenerator#each returns an independent dup at current position
     g = Prime::EratosthenesGenerator.new

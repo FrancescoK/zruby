@@ -9,7 +9,7 @@ class Integer
     Prime.int_from_prime_division pd
   end
 
-  #: (?untyped) -> Array[Array[Integer]]
+  #: (?untyped) -> untyped
   def prime_division generator = Prime::Generator23.new
     Prime.prime_division self, generator
   end
@@ -34,7 +34,6 @@ class Integer
   end
 
   MILLER_RABIN_BASES = [
-    [2],
     [2, 3],
     [31, 73],
     [2, 3, 5],
@@ -53,18 +52,18 @@ class Integer
   private def miller_rabin_bases
     i = case
     when self < 0xffff then return nil
-    when self < 1_373_653 then 1
-    when self < 9_080_191 then 2
-    when self < 25_326_001 then 3
-    when self < 3_215_031_751 then 4
-    when self < 4_759_123_141 then 5
-    when self < 1_122_004_669_633 then 6
-    when self < 2_152_302_898_747 then 7
-    when self < 3_474_749_660_383 then 8
-    when self < 341_550_071_728_321 then 9
-    when self < 3_825_123_056_546_413_051 then 10
-    when self < 318_665_857_834_031_151_167_461 then 11
-    when self < 3_317_044_064_679_887_385_961_981 then 12
+    when self < 1_373_653 then 0
+    when self < 9_080_191 then 1
+    when self < 25_326_001 then 2
+    when self < 3_215_031_751 then 3
+    when self < 4_759_123_141 then 4
+    when self < 1_122_004_669_633 then 5
+    when self < 2_152_302_898_747 then 6
+    when self < 3_474_749_660_383 then 7
+    when self < 341_550_071_728_321 then 8
+    when self < 3_825_123_056_546_413_051 then 9
+    when self < 318_665_857_834_031_151_167_461 then 10
+    when self < 3_317_044_064_679_887_385_961_981 then 11
     else return nil
     end
     MILLER_RABIN_BASES[i]
@@ -93,7 +92,7 @@ class Integer
     true
   end
 
-  #: (untyped) ?{ (Integer) -> untyped } -> untyped
+  #: (untyped) ?{ (untyped) -> untyped } -> untyped
   def self.each_prime ubound, &block
     Prime.each ubound, &block
   end
@@ -109,8 +108,8 @@ class Prime
     extend Forwardable
     include Enumerable
 
-    # Delegate explicitly alongside `method_added` so class methods exist even
-    # before `Module#method_added` hooks fire during class definition.
+    # ZRuby does not yet invoke `Module#method_added` during class definition,
+    # so delegate these methods explicitly alongside `Prime.method_added`.
     def_delegators :instance, :each, :include?, :prime?, :int_from_prime_division, :prime_division
   end
 
@@ -163,8 +162,9 @@ class Prime
     end
     generator.each do |prime|
       count = 0
-      while (value1, mod = value.divmod(prime)
-             mod) == 0
+      while true
+        value1, mod = value.divmod(prime)
+        break unless mod == 0
         value = value1
         count += 1
       end
@@ -260,7 +260,7 @@ class Prime
       super
     end
 
-    #: () -> Integer
+    #: () -> untyped
     def succ
       @last_prime_index += 1
       EratosthenesSieve.instance.get_nth_prime @last_prime_index
@@ -280,7 +280,7 @@ class Prime
       super
     end
 
-    #: () -> Integer
+    #: () -> untyped
     def succ
       TrialDivision.instance[@index += 1]
     end
@@ -300,7 +300,7 @@ class Prime
       super
     end
 
-    #: () -> Integer
+    #: () -> untyped
     def succ
       if @step
         @prime += @step
@@ -344,12 +344,23 @@ class Prime
           @ulticheck_index += 1
           @ulticheck_next_squared = @primes.at(@ulticheck_index + 1)**2
         end
-        @primes.push @next_to_check if @primes[2..@ulticheck_index].find { |prime| @next_to_check % prime == 0 }.nil?
+        @primes.push @next_to_check if prime_candidate?(@next_to_check)
         @next_to_check += 4
-        @primes.push @next_to_check if @primes[2..@ulticheck_index].find { |prime| @next_to_check % prime == 0 }.nil?
+        @primes.push @next_to_check if prime_candidate?(@next_to_check)
         @next_to_check += 2
       end
       @primes[index]
+    end
+
+    private
+
+    def prime_candidate? candidate
+      i = 2
+      while i <= @ulticheck_index
+        return false if candidate % @primes[i] == 0
+        i += 1
+      end
+      true
     end
   end
 
@@ -375,19 +386,24 @@ class Prime
       @max_checked = max_cached_prime + 1 if max_cached_prime > @max_checked
 
       segment_min = @max_checked
-      segment_max = [segment_min + max_segment_size, max_cached_prime * 2].min
+      segment_max = segment_min + max_segment_size
+      doubled_max_prime = max_cached_prime * 2
+      segment_max = doubled_max_prime if doubled_max_prime < segment_max
       root = Integer.sqrt(segment_max)
 
       segment = ((segment_min + 1)..segment_max).step(2).to_a
+      segment_size = segment.size
 
-      (1..Float::INFINITY).each do |sieving|
+      sieving = 1
+      while true
         prime = @primes[sieving]
         break if prime > root
         composite_index = (-(segment_min + 1 + prime) / 2) % prime
-        while composite_index < segment.size
+        while composite_index < segment_size
           segment[composite_index] = nil
           composite_index += prime
         end
+        sieving += 1
       end
 
       segment.compact!
