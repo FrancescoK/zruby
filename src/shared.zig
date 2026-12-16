@@ -164,18 +164,28 @@ pub const Shared = struct {
         self.ractors.appendAssumeCapacity(rt);
         rt.parked = .running;
         self.barrier.running += 1;
+        rt.heap.bindMutator();
     }
 
     pub fn removeRactor(self: *Shared, rt: *Runtime) void {
         self.barrier.mutex.lockUncancelable(rt.io);
         defer self.barrier.mutex.unlock(rt.io);
+        if (rt.parked == .running) {
+            self.barrier.waitOutStop(rt);
+        } else {
+            while (self.barrier.stopped) self.barrier.cond.waitUncancelable(rt.io, &self.barrier.mutex);
+        }
+        if (rt.heap.mutator != null) self.gc.destroyMutator(rt.heap);
         for (self.ractors.items, 0..) |r, i| {
             if (r == rt) {
                 _ = self.ractors.orderedRemove(i);
                 break;
             }
         }
-        if (rt.parked == .running) self.barrier.running -= 1;
+        if (rt.parked == .running) {
+            rt.parked = .scheduler;
+            self.barrier.running -= 1;
+        }
         self.barrier.cond.broadcast(rt.io);
     }
 
@@ -186,21 +196,29 @@ pub const Shared = struct {
         try self.ractor_states.append(rt.mem, state);
     }
 
-    /// `rt`'s Ractor terminated: out of the barrier and off to `finished`. It must not
-    /// touch the heap after.
-    pub fn retireRactor(self: *Shared, rt: *Runtime) void {
+    /// `rt`'s Ractor terminated: wait out any active stop-the-world pause, destroy
+    /// its mutator outside the pause, unlink it from `ractors`, and move it to
+    /// `finished`. `caller` is the running Ractor calling this (`rt` on normal
+    /// exit, or its parent on thread-spawn failure). `rt` must not touch the heap
+    /// after.
+    pub fn retireRactor(self: *Shared, caller: *Runtime, rt: *Runtime) void {
+        self.barrier.mutex.lockUncancelable(caller.io);
+        defer self.barrier.mutex.unlock(caller.io);
+        std.debug.assert(caller.parked == .running);
+        self.barrier.waitOutStop(caller);
         if (rt.heap.mutator != null) self.gc.destroyMutator(rt.heap);
-        self.barrier.mutex.lockUncancelable(rt.io);
-        defer self.barrier.mutex.unlock(rt.io);
         for (self.ractors.items, 0..) |r, i| {
             if (r == rt) {
                 _ = self.ractors.orderedRemove(i);
                 break;
             }
         }
-        if (rt.parked == .running) self.barrier.running -= 1;
+        if (rt.parked == .running) {
+            rt.parked = .scheduler;
+            self.barrier.running -= 1;
+        }
         self.finished.appendAssumeCapacity(rt);
-        self.barrier.cond.broadcast(rt.io);
+        self.barrier.cond.broadcast(caller.io);
     }
 
     fn isLiveRactor(self: *const Shared, rt: *const Runtime) bool {
@@ -672,4 +690,138 @@ test "two Ractors change ENV, transcode, and register finalizers at the same tim
 
     try testing.expectEqual(Value.qtrue, try mine);
     try testing.expectEqual(Value.qtrue, try other.result);
+}
+
+test "retireRactor waits out an active stop-the-world pause before destroying its mutator" {
+    const gc_backend = @import("build_options").gc_backend;
+    const mem = testing.allocator;
+    const proc = try @import("process.zig").Process.init(mem);
+    defer proc.deinit(mem);
+    const main = proc.runtime();
+    const shared = main.shared;
+
+    try shared.finished.ensureUnusedCapacity(mem, 1);
+    const rt2 = try Runtime.initRactor(main);
+
+    const Retirer = struct {
+        rt: *Runtime,
+        ready: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This()) void {
+            const s = self.rt.shared;
+            s.barrier.unpark(self.rt);
+            self.ready.store(true, .release);
+            // Wait until `main` has entered `barrier.stop` and requested a safepoint.
+            while (self.rt.interrupt.load(.acquire) == 0) std.Thread.yield() catch {};
+            s.retireRactor(self.rt, self.rt);
+        }
+    };
+
+    var worker: Retirer = .{ .rt = rt2 };
+    const thread = try std.Thread.spawn(.{}, Retirer.run, .{&worker});
+    var joined = false;
+    defer if (!joined) {
+        shared.barrier.park(main, .{ .fiber = @frameAddress() });
+        thread.join();
+        shared.barrier.unpark(main);
+    };
+    while (!worker.ready.load(.acquire)) std.Thread.yield() catch {};
+
+    {
+        shared.barrier.stop(main);
+        defer shared.barrier.restart(main);
+        // While the world is stopped, `rt2` must still be registered with its mutator intact.
+        try testing.expect(shared.isLiveRactor(rt2));
+        if (gc_backend == .mmtk) try testing.expect(rt2.heap.mutator != null);
+        try testing.expectEqual(@as(usize, 0), shared.finished.items.len);
+    }
+
+    shared.barrier.park(main, .{ .fiber = @frameAddress() });
+    thread.join();
+    joined = true;
+    shared.barrier.unpark(main);
+
+    try testing.expect(!shared.isLiveRactor(rt2));
+    try testing.expect(rt2.heap.mutator == null);
+    try testing.expectEqual(@as(usize, 1), shared.finished.items.len);
+}
+
+test "retireRactor from parent waits out an active stop-the-world pause for unstarted child" {
+    const gc_backend = @import("build_options").gc_backend;
+    const mem = testing.allocator;
+    const proc = try @import("process.zig").Process.init(mem);
+    defer proc.deinit(mem);
+    const main = proc.runtime();
+    const shared = main.shared;
+
+    try shared.finished.ensureUnusedCapacity(mem, 1);
+    const parent = try Runtime.initRactor(main);
+    const child = try Runtime.initRactor(main);
+
+    const ParentRetirer = struct {
+        parent: *Runtime,
+        child: *Runtime,
+        ready: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This()) void {
+            const s = self.parent.shared;
+            s.barrier.unpark(self.parent);
+            self.ready.store(true, .release);
+            while (self.parent.interrupt.load(.acquire) == 0) std.Thread.yield() catch {};
+            s.retireRactor(self.parent, self.child);
+            s.barrier.park(self.parent, .scheduler);
+        }
+    };
+
+    var worker: ParentRetirer = .{ .parent = parent, .child = child };
+    const thread = try std.Thread.spawn(.{}, ParentRetirer.run, .{&worker});
+    var joined = false;
+    defer if (!joined) {
+        shared.barrier.park(main, .{ .fiber = @frameAddress() });
+        thread.join();
+        shared.barrier.unpark(main);
+    };
+    while (!worker.ready.load(.acquire)) std.Thread.yield() catch {};
+
+    {
+        shared.barrier.stop(main);
+        defer shared.barrier.restart(main);
+        try testing.expect(shared.isLiveRactor(child));
+        if (gc_backend == .mmtk) try testing.expect(child.heap.mutator != null);
+        try testing.expectEqual(@as(usize, 0), shared.finished.items.len);
+    }
+
+    shared.barrier.park(main, .{ .fiber = @frameAddress() });
+    thread.join();
+    joined = true;
+    shared.barrier.unpark(main);
+
+    try testing.expect(shared.isLiveRactor(parent));
+    try testing.expect(!shared.isLiveRactor(child));
+    try testing.expect(child.heap.mutator == null);
+    try testing.expectEqual(@as(usize, 1), shared.finished.items.len);
+}
+
+test "short-lived Ractors retiring concurrently with GC.start stay safe" {
+    const mem = testing.allocator;
+    const proc = try @import("process.zig").Process.init(mem);
+    defer proc.deinit(mem);
+
+    const res = try proc.evalString(mem,
+        \\results = []
+        \\4.times do |wave|
+        \\  rs = 4.times.map do |i|
+        \\    Ractor.new(wave * 4 + i) do |n|
+        \\      a = []
+        \\      20.times { |j| a << [n, j.to_s * 4] }
+        \\      a.size + n
+        \\    end
+        \\  end
+        \\  GC.start
+        \\  GC.start
+        \\  rs.each { |r| results << r.value }
+        \\end
+        \\results == (0...16).map { |n| 20 + n }
+    );
+    try testing.expectEqual(Value.qtrue, res);
 }
