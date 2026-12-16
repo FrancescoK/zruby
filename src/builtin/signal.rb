@@ -8,7 +8,7 @@ module Signal
   end
 
   # @frozen
-  #: (Integer) -> String?
+  #: (untyped) -> String?
   def self.signame signo
     Primitive.rb_signal_signame(Primitive.coerce_to(signo, :long))
   end
@@ -27,6 +27,8 @@ module Signal
     signo = Primitive.rb_signal_number(sig)
 
     kind = :ruby
+    command = command.to_s if command.is_a?(Symbol)
+    command = String.try_convert(command) || command unless command.nil? || Primitive.rb_builtin_is_string(command)
     if command.nil?
       # Ignored, like "IGNORE", but the next `trap` answers nil rather than a name.
       kind = :ignore_nil
@@ -75,6 +77,7 @@ module Process
       if Primitive.rb_builtin_is_string(sig) && sig.start_with?("-")
         negative = true
         sig = sig[1..]
+        raise ArgumentError, "unsupported signal 'SIG#{sig}'" if sig.start_with?("-")
       end
     end
     signo = Primitive.rb_signal_number(sig)
