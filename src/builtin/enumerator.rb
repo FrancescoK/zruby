@@ -55,18 +55,22 @@ class Enumerator
     has_init = args.size.equal?(1)
     init = args[0]
     Enumerator.new(size) do |y|
-      if has_init
-        val = init
-        loop do
-          y.yield(val)
-          val = block.call(val)
+      begin
+        if has_init
+          val = init
+          while true
+            y.yield val
+            val = block.call(val)
+          end
+        else
+          val = nil
+          while true
+            val = block.call(val)
+            y.yield val
+          end
         end
-      else
-        val = nil
-        loop do
-          val = block.call(val)
-          y.yield(val)
-        end
+      rescue StopIteration => e
+        e.result
       end
     end
   end
@@ -96,8 +100,7 @@ class Enumerator
     ::Kernel.raise ArgumentError, "uninitialized enumerator" if @meth.nil?
     return self if args.empty? && block.nil?
     unless args.empty?
-      e = Primitive.rb_class_alloc(self.class)
-      Primitive.send(e, :setup, @receiver, @meth, @args + args, @kwargs, @size)
+      e = clone_with_args(args)
       return block.nil? ? e : e.each(&block)
     end
     @receiver.__send__(@meth, *@args, **@kwargs, &block)
@@ -182,25 +185,21 @@ class Enumerator
           Fiber.yield(argc.equal?(1) ? [item] : argc.equal?(0) ? [] : item)
         end
       end
-      begin
-        vals = @fiber.resume
-      rescue Exception
-        @fiber = nil
-        raise
-      end
+      has_fed = false
     else
+      has_fed = true
       fed = nil
       if @feed_set
         fed = @feed
         @feed = nil
         @feed_set = false
       end
-      begin
-        vals = @fiber.resume(fed)
-      rescue Exception
-        @fiber = nil
-        raise
-      end
+    end
+    begin
+      vals = has_fed ? @fiber.resume(fed) : @fiber.resume
+    rescue Exception
+      @fiber = nil
+      raise
     end
     return vals if @fiber.alive?
     @fiber = nil
@@ -260,6 +259,13 @@ class Enumerator
       end
 
       private
+
+      # @frozen
+      #: (untyped, untyped, untyped, ?boolish, ?untyped, ?Symbol, ?Array[untyped]?, ?Hash[Symbol, untyped]?) -> Enumerator::ArithmeticSequence
+      def create beg, fin, step, exclude_end = false, receiver = nil, meth = :step, args = nil, kwargs = nil
+        seq = Primitive.rb_class_alloc(self)
+        Primitive.send seq, :setup_sequence, beg, fin, step, exclude_end, receiver, meth, args, kwargs
+      end
 
       # CRuby's ruby_float_step_size: how many of b, b + s, b + 2s, ... reach e,
       # allowing for the rounding error in (e - b) / s.
@@ -365,7 +371,7 @@ class Enumerator
         return nil if b.nil?
         e = @end
         unless e.nil?
-          s = @step.nil? ? 1 : @step
+          s = @step
           ::Kernel.raise ArgumentError, "comparison of Float with 0 failed" if s.is_a?(Float) && s.nan?
           if s > 0
             return nil if @exclude_end ? b >= e : b > e
@@ -384,7 +390,7 @@ class Enumerator
     #: (*untyped) -> untyped
     def last *args
       ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
-      s = size
+      s = self.__send__(:size)
       if @end.nil? || s == Float::INFINITY
         ::Kernel.raise RangeError, "cannot get the last element of endless arithmetic sequence"
       end
@@ -412,11 +418,13 @@ class Enumerator
       return self if block.nil?
       b = @begin
       e = @end
-      s = @step.nil? ? 1 : @step
+      s = @step
       ::Kernel.raise ArgumentError, "step can't be 0" if s == 0
       ::Kernel.raise TypeError, "nil can't be coerced into Integer" if b.nil?
       if b.is_a?(Float) || e.is_a?(Float) || s.is_a?(Float)
-        Primitive.send(ArithmeticSequence, :float_each, b.to_f, e.nil? ? (s < 0 ? -Float::INFINITY : Float::INFINITY) : e.to_f, s.to_f, @exclude_end, &block)
+        sf = coerce_float(s)
+        ef = e.nil? ? (sf < 0 ? -Float::INFINITY : Float::INFINITY) : coerce_float(e)
+        Primitive.send(ArithmeticSequence, :float_each, coerce_float(b), ef, sf, @exclude_end, &block)
         return self
       end
       i = b
@@ -443,7 +451,6 @@ class Enumerator
         unless @kwargs.nil? || @kwargs.empty?
           parts << "to: #{@kwargs[:to].inspect}" if @kwargs.key?(:to)
           parts << "by: #{@kwargs[:by].inspect}" if @kwargs.key?(:by)
-          @kwargs.each { |k, v| parts << "#{k}: #{v.inspect}" unless k.equal?(:to) || k.equal?(:by) }
         end
         arg_str = parts.empty? ? "" : "(#{parts.join(', ')})"
         if @receiver.is_a?(Range)
@@ -461,11 +468,12 @@ class Enumerator
     def size
       b = @begin
       e = @end
-      s = @step.nil? ? 1 : @step
+      s = @step
       ::Kernel.raise TypeError, "nil can't be coerced into Integer" if b.nil?
+      ::Kernel.raise FloatDomainError, "NaN" if (b.is_a?(Float) && b.nan?) || (s.is_a?(Float) && s.nan?)
       return Float::INFINITY if e.nil?
       if b.is_a?(Float) || e.is_a?(Float) || s.is_a?(Float)
-        return Primitive.send(ArithmeticSequence, :float_step_size, b.to_f, e.to_f, s.to_f, @exclude_end)
+        return Primitive.send(ArithmeticSequence, :float_step_size, coerce_float(b), coerce_float(e), coerce_float(s), @exclude_end)
       end
       if s > 0
         return 0 if b > e
@@ -501,15 +509,24 @@ class Enumerator
     end
 
     # @frozen
+    #: (untyped) -> Float
+    def coerce_float val
+      return val if val.is_a?(Float)
+      res = Primitive.send(val, :to_f)
+      return res if res.is_a?(Float)
+      ::Kernel.raise TypeError, "can't convert #{val.class} to Float (#{val.class}#to_f gives #{res.class})"
+    end
+
+    # @frozen
     #: (Integer) -> untyped
     def element_at idx
       b = @begin
       e = @end
-      s = @step.nil? ? 1 : @step
+      s = @step
       if b.is_a?(Float) || e.is_a?(Float) || s.is_a?(Float)
-        bf = b.to_f
-        ef = e.to_f
-        sf = s.to_f
+        bf = coerce_float(b)
+        ef = coerce_float(e)
+        sf = coerce_float(s)
         d = idx * sf + bf
         d = ef if sf >= 0 ? ef < d : d < ef
         d
@@ -534,7 +551,7 @@ class Enumerator
     # @frozen
     #: (*untyped) ?{ (*untyped) -> untyped } -> untyped
     def each *args, &block
-      return self.__send__(:to_enum, :each, *args) { size } if block.nil?
+      return self.__send__(:to_enum, :each, *args) { self.__send__(:size) } if block.nil?
       ::Kernel.raise ArgumentError, "uninitialized chain" if @enums.nil?
       pos_box = @pos_box
       i = 0
@@ -568,7 +585,7 @@ class Enumerator
     # @frozen
     #: () -> self
     def rewind
-      return self if @enums.nil? || @pos_box.nil?
+      ::Kernel.raise ArgumentError, "uninitialized chain" if @enums.nil?
       pos_box = @pos_box
       i = pos_box[0]
       while i >= 0
@@ -603,8 +620,7 @@ class Enumerator
       enums = orig.instance_variable_get(:@enums)
       ::Kernel.raise ArgumentError, "uninitialized chain" if enums.nil?
       @enums = enums
-      orig_box = orig.instance_variable_get(:@pos_box)
-      @pos_box = [orig_box.nil? ? -1 : orig_box[0]]
+      @pos_box = [orig.instance_variable_get(:@pos_box)[0]]
       self
     end
   end
@@ -627,7 +643,7 @@ class Enumerator
     # @frozen
     #: () ?{ (Array) -> untyped } -> untyped
     def each &block
-      return self.__send__(:to_enum, :each) { size } if block.nil?
+      return self.__send__(:to_enum, :each) { self.__send__(:size) } if block.nil?
       ::Kernel.raise ArgumentError, "uninitialized product" if @enums.nil?
       if @enums.empty?
         yield []
@@ -660,7 +676,7 @@ class Enumerator
     # @frozen
     #: () -> self
     def rewind
-      return self if @enums.nil?
+      ::Kernel.raise ArgumentError, "uninitialized product" if @enums.nil?
       i = 0
       while i < @enums.size
         e = @enums[i]
@@ -719,6 +735,30 @@ class Enumerator
       drop: true, drop_while: true, uniq: true, compact: true,
       filter_map: true, with_index: true, each_with_index: true
     }.freeze
+    private_constant :LAZY_USE_SUPER
+
+    class << self
+      private
+
+      # @frozen
+      #: (untyped) -> Enumerator::Lazy
+      def from_enumerable obj
+        e = Primitive.rb_class_alloc(self)
+        Primitive.send(
+          e,
+          :setup_lazy_clone,
+          obj,
+          :each,
+          [],
+          {},
+          obj.respond_to?(:size) ? proc { obj.size } : nil,
+          proc { |yielder, *values| yielder.yield(*values) },
+          nil,
+          true,
+          false
+        )
+      end
+    end
 
     # @frozen
     #: (untyped, ?untyped) { (*untyped) -> untyped } -> self
@@ -739,8 +779,7 @@ class Enumerator
       ::Kernel.raise ArgumentError, "uninitialized enumerator" if @meth.nil?
       return self if args.empty? && block.nil?
       unless args.empty?
-        e = Primitive.rb_class_alloc(self.class)
-        Primitive.send(e, :setup_lazy_clone, @receiver, @meth, @args + args, @kwargs, @size, @lazy_block, @lazy_runner, @lazy_is_root, @lazy_use_super)
+        e = clone_with_args(args)
         return block.nil? ? e : e.each(&block)
       end
       if !@lazy_runner.nil?
@@ -770,9 +809,8 @@ class Enumerator
       elsif meth.is_a?(String)
         sym = meth.to_sym
       else
-        sentinel = Object.new
-        str = Primitive.rb_check_funcall(meth, :to_str, sentinel)
-        if sentinel.equal?(str)
+        str = Primitive.rb_check_funcall(meth, :to_str, COERCE_SENTINEL)
+        if COERCE_SENTINEL.equal?(str)
           ::Kernel.raise TypeError, "#{meth.inspect} is not a symbol nor a string"
         elsif str.is_a?(String)
           sym = str.to_sym
@@ -1091,9 +1129,16 @@ class Enumerator
     end
 
     # @frozen
-    #: () ?{ (untyped, Integer) -> untyped } -> Enumerator::Lazy
-    def each_with_index &block
-      make_lazy_with_index(:each_with_index, 0, &block)
+    #: () ?{ (untyped, Integer) -> untyped } -> untyped
+    def each_with_index
+      return make_lazy_with_index(:each_with_index, 0) unless block_given?
+      i = 0
+      self.__send__(:each) do |item, argc|
+        Primitive.pack_args
+        r = yield(item, i)
+        i += 1
+        r
+      end
     end
 
     # @frozen
@@ -1181,6 +1226,13 @@ class Enumerator
     end
 
     # @frozen
+    #: (Array[untyped]) -> self
+    def clone_with_args extra_args
+      e = Primitive.rb_class_alloc(self.class)
+      Primitive.send e, :setup_lazy_clone, @receiver, @meth, @args + extra_args, @kwargs, @size, @lazy_block, @lazy_runner, @lazy_is_root, @lazy_use_super
+    end
+
+    # @frozen
     #: (untyped, Symbol, Array, Hash, untyped, untyped, untyped, bool, bool) -> self
     def setup_lazy_clone receiver, meth, args, kwargs, sz, lazy_block, lazy_runner, is_root, use_super
       setup receiver, meth, args, kwargs, sz
@@ -1192,7 +1244,17 @@ class Enumerator
     end
   end
 
+  COERCE_SENTINEL = Object.new.freeze
+  private_constant :COERCE_SENTINEL
+
   private
+
+  # @frozen
+  #: (Array[untyped]) -> self
+  def clone_with_args extra_args
+    e = Primitive.rb_class_alloc(self.class)
+    Primitive.send e, :setup, @receiver, @meth, @args + extra_args, @kwargs, @size
+  end
 
   # @frozen
   #: (untyped) -> self
@@ -1250,9 +1312,8 @@ class Enumerator
   #: (untyped) -> Integer
   def coerce_offset val
     return val if val.is_a?(Integer)
-    sentinel = Object.new
-    res = Primitive.rb_check_funcall(val, :to_int, sentinel)
-    unless sentinel.equal?(res)
+    res = Primitive.rb_check_funcall(val, :to_int, COERCE_SENTINEL)
+    unless COERCE_SENTINEL.equal?(res)
       return res if res.is_a?(Integer)
       ::Kernel.raise TypeError, "can't convert #{val.class} to Integer (#{val.class}#to_int gives #{res.class})"
     end

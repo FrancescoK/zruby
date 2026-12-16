@@ -774,7 +774,9 @@ module Enumerable
     end
     return nil if cache.empty?
     if infinite
-      loop { cache.each { |item| yield item } }
+      while true
+        cache.each { |item| yield item }
+      end
     else
       (count - 1).times { cache.each { |item| yield item } }
     end
@@ -792,21 +794,7 @@ module Enumerable
   # @frozen
   #: () -> Enumerator::Lazy
   def lazy
-    s = self
-    e = Primitive.rb_class_alloc(Enumerator::Lazy)
-    Primitive.send(
-      e,
-      :setup_lazy_clone,
-      self,
-      :each,
-      [],
-      {},
-      respond_to?(:size) ? proc { s.size } : nil,
-      proc { |yielder, *values| yielder.yield(*values) },
-      nil,
-      true,
-      false
-    )
+    Primitive.send Enumerator::Lazy, :from_enumerable, self
   end
 
   # @frozen

@@ -12,7 +12,7 @@ class TestEnumerator < ZRuby::TestCase
     end
 
     assert_equal 1, e.next
-    e.feed(:a)
+    e.feed :a
     assert_equal 2, e.next
     assert_equal 3, e.next
     assert_raise(StopIteration) { e.next }
@@ -21,8 +21,8 @@ class TestEnumerator < ZRuby::TestCase
     # Calling feed twice without an intervening next raises TypeError
     e.rewind
     assert_equal 1, e.next
-    e.feed(:x)
-    assert_raise(TypeError) { e.feed(:y) }
+    e.feed :x
+    assert_raise(TypeError) { e.feed :y }
 
     # Rewind clears any pending feed value
     e.rewind
@@ -33,7 +33,10 @@ class TestEnumerator < ZRuby::TestCase
 
     # Yielder#yield returns nil inside to_a
     seen = []
-    enum = Enumerator.new { |y| seen << y.yield(10); seen << y.yield(20) }
+    enum = Enumerator.new { |y|
+      seen << y.yield(10)
+      seen << y.yield(20)
+    }
     assert_equal [10, 20], enum.to_a
     assert_equal [nil, nil], seen
   end
@@ -103,7 +106,10 @@ class TestEnumerator < ZRuby::TestCase
     no_init = Enumerator.produce { :x }
     assert_equal [:x, :x, :x], no_init.take(3)
 
-    stopped = Enumerator.produce(0) { |n| raise StopIteration if n >= 3; n + 1 }
+    stopped = Enumerator.produce(0) { |n|
+      raise StopIteration if n >= 3
+      n + 1
+    }
     assert_equal [0, 1, 2, 3], stopped.to_a
 
     sized = Enumerator.produce(1, size: 5) { |n| n + 1 }
@@ -115,7 +121,7 @@ class TestEnumerator < ZRuby::TestCase
     nil_sized = Enumerator.produce(1, size: nil) { |n| n + 1 }
     assert_nil nil_sized.size
 
-    assert_raise(ArgumentError) { Enumerator.produce(1) }
+    assert_raise(ArgumentError) { Enumerator.produce 1 }
     assert_raise(ArgumentError) { Enumerator.produce(1, 2) { |n| n } }
     assert_raise(ArgumentError) { Enumerator.produce(1, bad: 1) { |n| n } }
   end
@@ -183,8 +189,8 @@ class TestEnumerator < ZRuby::TestCase
     dup_prod = p2.dup
     assert_equal [[1, :a], [1, :b], [2, :a], [2, :b]], dup_prod.to_a
     assert_same p2, p2.send(:initialize_copy, p2)
-    assert_raise(TypeError) { Enumerator::Product.allocate.send(:initialize_copy, 1) }
-    assert_raise(ArgumentError) { Enumerator::Product.allocate.send(:initialize_copy, Enumerator::Product.allocate) }
+    assert_raise(TypeError) { Enumerator::Product.allocate.send :initialize_copy, 1 }
+    assert_raise(ArgumentError) { Enumerator::Product.allocate.send :initialize_copy, Enumerator::Product.allocate }
 
     # External iteration methods are undefined
     %i[feed next next_values peek peek_values].each do |m|
@@ -266,19 +272,19 @@ class TestEnumerator < ZRuby::TestCase
     assert_equal Float::INFINITY, endless.size
     assert_equal [1, 2, 3], endless.first(3)
     assert_raise(RangeError) { endless.last }
-    assert_raise(RangeError) { endless.last(2) }
+    assert_raise(RangeError) { endless.last 2 }
     assert_raise(ArgumentError) { endless.first(-1) }
     assert_raise(ArgumentError) { seq.last(-1) }
 
     # Zero step raises ArgumentError; negative step counts down
-    assert_raise(ArgumentError) { 1.step(to: 5, by: 0) }
-    assert_raise(ArgumentError) { 1.step(5, 0) }
+    assert_raise(ArgumentError) { 1.step to: 5, by: 0 }
+    assert_raise(ArgumentError) { 1.step 5, 0 }
     assert_equal [5, 3, 1], 5.step(1, -2).to_a
 
     # Keyword + positional conflict raises ArgumentError
-    assert_raise(ArgumentError) { 1.step(10, to: 5) }
-    assert_raise(ArgumentError) { 1.step(10, 2, by: 3) }
-    assert_raise(ArgumentError) { 1.step(bad: 1) }
+    assert_raise(ArgumentError) { 1.step 10, to: 5 }
+    assert_raise(ArgumentError) { 1.step 10, 2, by: 3 }
+    assert_raise(ArgumentError) { 1.step bad: 1 }
   end
 
   def test_lazy_core_operations
@@ -302,7 +308,10 @@ class TestEnumerator < ZRuby::TestCase
 
     # take(0) does not iterate upstream
     iterated = false
-    src = Enumerator.new { |y| iterated = true; y << 1 }
+    src = Enumerator.new { |y|
+      iterated = true
+      y << 1
+    }
     assert_equal [], src.lazy.take(0).force
     refute iterated
 
@@ -316,14 +325,17 @@ class TestEnumerator < ZRuby::TestCase
     assert_equal [1, 2, 3], [1, nil, 2, nil, 3].lazy.compact.force
 
     # zip with arrays and infinite enumerators (and re-iterable)
-    z = [1, 2, 3].lazy.zip([:a, :b], (10..Float::INFINITY))
+    z = [1, 2, 3].lazy.zip([:a, :b], 10..Float::INFINITY)
     assert_equal [[1, :a, 10], [2, :b, 11], [3, nil, 12]], z.force
     assert_equal [[1, :a, 10], [2, :b, 11], [3, nil, 12]], z.force
 
     # with_index (with and without block)
     assert_equal [[:a, 1], [:b, 2]], [:a, :b].lazy.with_index(1).force
     pairs = []
-    lazy_idx = [:a, :b].lazy.with_index(1) { |x, i| pairs << [x, i]; :ignored }
+    lazy_idx = [:a, :b].lazy.with_index(1) { |x, i|
+      pairs << [x, i]
+      :ignored
+    }
     assert_instance_of Enumerator::Lazy, lazy_idx
     assert_equal [], pairs
     assert_equal [:a, :b], lazy_idx.force
@@ -360,7 +372,10 @@ class TestEnumerator < ZRuby::TestCase
   end
 
   def test_lazy_multi_arg_yield_and_flat_map
-    multi = Enumerator.new { |y| y.yield(1, 2); y.yield(3, 4) }.lazy
+    multi = Enumerator.new { |y|
+      y.yield 1, 2
+      y.yield 3, 4
+    }.lazy
     assert_equal [[1, 2], [3, 4]], [multi].lazy.flat_map { |x| x }.map { |*a| a }.force
     assert_equal [[3, 4]], multi.select { |a, b| a + b > 4 }.map { |*a| a }.force
     assert_equal [[1, 2]], multi.reject { |a, b| a + b > 4 }.map { |*a| a }.force
@@ -385,10 +400,16 @@ class TestEnumerator < ZRuby::TestCase
     assert_equal [[nil]], zero.filter_map { |*a| a }.force
     assert_equal [[nil]], zero.flat_map { |*a| [a] }.force
     tw_args = []
-    assert_equal [nil], zero.take_while { |*a| tw_args << a; true }.force
+    assert_equal [nil], zero.take_while { |*a|
+      tw_args << a
+      true
+    }.force
     assert_equal [[nil]], tw_args
     dw_args = []
-    assert_equal [nil], zero.drop_while { |*a| dw_args << a; false }.force
+    assert_equal [nil], zero.drop_while { |*a|
+      dw_args << a
+      false
+    }.force
     assert_equal [[nil]], dw_args
 
     # Lazy#with_index: lazy offset coercion, inspect, and 2-arg chaining into map
@@ -407,10 +428,10 @@ class TestEnumerator < ZRuby::TestCase
     assert_equal 0, (1..Float::INFINITY).lazy.take(0).size
 
     # Lazy#to_enum validates symbol/string via to_str only
-    assert_raise(TypeError) { [1].lazy.to_enum(123) }
+    assert_raise(TypeError) { [1].lazy.to_enum 123 }
     sym_only = Object.new
     def sym_only.to_sym = :each
-    assert_raise(TypeError) { [1].lazy.to_enum(sym_only) }
+    assert_raise(TypeError) { [1].lazy.to_enum sym_only }
 
     # Lazy.new vs Enumerable#lazy inspect and kwargs inspect
     assert_equal "#<Enumerator::Lazy: [1]:each>", Enumerator::Lazy.new([1]) { |y, v| y << v }.inspect
@@ -430,11 +451,11 @@ class TestEnumerator < ZRuby::TestCase
     rewound = []
     fail_once = true
     a = Object.new
-    a.define_singleton_method(:each) { |&b| b.call(1) }
+    a.define_singleton_method(:each) { |&b| b.call 1 }
     a.define_singleton_method(:rewind) { rewound << :a }
     b = Object.new
-    b.define_singleton_method(:each) { |&blk| blk.call(2) }
-    b.define_singleton_method(:rewind) do
+    b.define_singleton_method(:each) { |&blk| blk.call 2 }
+    b.define_singleton_method :rewind do
       if fail_once
         fail_once = false
         raise RuntimeError, "retry me"
@@ -469,7 +490,7 @@ class TestEnumerator < ZRuby::TestCase
     assert_raise(ArgumentError) { u.size }
     assert_raise(ArgumentError) { u.rewind }
     assert_raise(ArgumentError) { u.next }
-    assert_raise(ArgumentError) { u.feed(1) }
+    assert_raise(ArgumentError) { u.feed 1 }
     assert_raise(ArgumentError) { u.dup }
 
     # Live execution context cannot be duped
@@ -484,13 +505,13 @@ class TestEnumerator < ZRuby::TestCase
 
     # Direct initialize_copy copies state on Enumerator and Enumerator::Lazy
     e2 = [3, 4].each
-    e2.send(:initialize_copy, [1, 2].each)
+    e2.send :initialize_copy, [1, 2].each
     assert_equal [1, 2], e2.to_a
     e3 = Enumerator.allocate
-    e3.send(:initialize_copy, [1, 2].each)
+    e3.send :initialize_copy, [1, 2].each
     assert_equal [1, 2], e3.to_a
     l2 = Enumerator::Lazy.allocate
-    l2.send(:initialize_copy, [1, 2].lazy.map { |x| x * 10 })
+    l2.send :initialize_copy, [1, 2].lazy.map { |x| x * 10 }
     assert_equal [10, 20], l2.force
 
     # Enumerator.produce / Enumerator.new eager size validation
@@ -526,8 +547,8 @@ class TestEnumerator < ZRuby::TestCase
 
     assert_raise(TypeError) { 1.step(5, 2).dup }
     assert_raise(TypeError) { 1.step(5, 2).clone }
-    assert_raise(ArgumentError) { 1.step(by: 0) }
-    assert_raise(ArgumentError) { 1.step(nil, 0) }
+    assert_raise(ArgumentError) { 1.step by: 0 }
+    assert_raise(ArgumentError) { 1.step nil, 0 }
 
     non_num = 1.step("5")
     assert_instance_of Enumerator, non_num
@@ -555,16 +576,89 @@ class TestEnumerator < ZRuby::TestCase
     assert_nil Enumerator.new {}.cycle(2).size
 
     # Enumerable#uniq multi-arg lambda
-    assert_equal [[1, 2]], Enumerator.new { |y| y.yield(1, 2); y.yield(1, 3) }.uniq(&->(a, b) { a })
+    assert_equal [[1, 2]], Enumerator.new { |y|
+      y.yield 1, 2
+      y.yield 1, 3
+    }.uniq(&->(a, b) { a })
 
     # Enumerable#to_a forwards kwargs
     kw_enum = Object.new
-    kw_enum.extend(Enumerable)
-    kw_enum.define_singleton_method(:each) { |a: 1, &blk| blk.call(a) }
+    kw_enum.extend Enumerable
+    kw_enum.define_singleton_method(:each) { |a: 1, &blk| blk.call a }
     assert_equal [42], kw_enum.to_a(a: 42)
 
     # Enumerable#slice_after error message with both pattern and block
     err = assert_raise(ArgumentError) { [1].slice_after(1) { |x| x } }
     assert_equal "both pattern and block are given", err.message
+  end
+
+  def test_review_regressions
+    # Lazy#each_with_index with a block is eager (matches CRuby)
+    seen = []
+    ret = [:a, :b].lazy.each_with_index { |x, i| seen << [x, i] }
+    assert_equal [:a, :b], ret
+    assert_equal [[:a, 0], [:b, 1]], seen
+
+    seen2 = []
+    ret2 = [:a, :b].lazy.map(&:upcase).each_with_index { |x, i| seen2 << [x, i] }
+    assert_nil ret2
+    assert_equal [[:A, 0], [:B, 1]], seen2
+
+    assert_instance_of Enumerator::Lazy, [:a, :b].lazy.each_with_index
+    assert_equal [[:a, 0], [:b, 1]], [:a, :b].lazy.each_with_index.force
+
+    # Enumerable#cycle propagates StopIteration on pass 2+ and does not dispatch self.loop
+    enum_cls = Class.new do
+      include Enumerable
+
+      def each
+        yield 1
+        yield 2
+      end
+
+      def loop
+        raise "should not dispatch loop"
+      end
+    end
+    n = 0
+    assert_raise StopIteration do
+      enum_cls.new.cycle do |_|
+        n += 1
+        raise StopIteration if n == 3
+      end
+    end
+    assert_equal 3, n
+
+    # Enumerator.produce does not dispatch self.loop on subclasses
+    sub_enum = Class.new(Enumerator) do
+      def self.loop
+        raise "should not dispatch loop"
+      end
+    end
+    assert_equal [1, 2, 3], sub_enum.produce(1) { |x| x + 1 }.take(3)
+
+    # Uninitialized Chain#rewind and Product#rewind raise ArgumentError
+    assert_raise(ArgumentError) { Enumerator::Chain.allocate.rewind }
+    assert_raise(ArgumentError) { Enumerator::Product.allocate.rewind }
+
+    # Numeric#step (block form) and ArithmeticSequence check that Numeric#to_f returns Float
+    bad_num = Class.new(Numeric) do
+      def to_f
+        "nope"
+      end
+    end
+    err_blk = assert_raise(TypeError) { bad_num.new.step(2.0) { |x| x } }
+    assert_match(/to_f gives String/, err_blk.message)
+    err_seq = assert_raise(TypeError) { bad_num.new.step(2.0).to_a }
+    assert_match(/to_f gives String/, err_seq.message)
+    err_sz = assert_raise(TypeError) { bad_num.new.step(2.0).size }
+    assert_match(/to_f gives String/, err_sz.message)
+
+    # Enumerator::Lazy does not leak internal constants
+    assert_equal [], Enumerator::Lazy.constants(false)
+
+    # Endless ArithmeticSequence with NaN begin or step raises FloatDomainError on #size
+    assert_raise(FloatDomainError) { Float::NAN.step.size }
+    assert_raise(FloatDomainError) { 1.step(by: Float::NAN).size }
   end
 end

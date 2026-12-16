@@ -758,8 +758,7 @@ class Numeric
 
     if block.nil?
       if (limit.nil? || limit.is_a?(Numeric)) && by.is_a?(Numeric)
-        seq = Primitive.rb_class_alloc(Enumerator::ArithmeticSequence)
-        return Primitive.send(seq, :setup_sequence, self, limit, by, false, self, :step, args, kwargs)
+        return Primitive.send(Enumerator::ArithmeticSequence, :create, self, limit, by, false, self, :step, args, kwargs)
       end
       return to_enum(:step, limit, by)
     end
@@ -788,6 +787,9 @@ class Numeric
     self
   end
 
+  COERCE_FLOAT_SENTINEL = Object.new.freeze
+  private_constant :COERCE_FLOAT_SENTINEL
+
   private
 
   # CRuby's NUM2DBL: converts Numeric (or non-String with #to_f) to Float.
@@ -795,11 +797,14 @@ class Numeric
   #: (untyped) -> Float
   def coerce_step_float val
     return val if val.is_a?(Float)
-    return Primitive.send(val, :to_f) if val.is_a?(Numeric)
+    if val.is_a?(Numeric)
+      res = Primitive.send(val, :to_f)
+      return res if res.is_a?(Float)
+      raise TypeError, "can't convert #{val.class} to Float (#{val.class}#to_f gives #{res.class})"
+    end
     raise TypeError, "no implicit conversion to float from string" if val.is_a?(String)
-    sentinel = Object.new
-    res = Primitive.rb_check_funcall(val, :to_f, sentinel)
-    return res if !sentinel.equal?(res) && res.is_a?(Float)
+    res = Primitive.rb_check_funcall(val, :to_f, COERCE_FLOAT_SENTINEL)
+    return res if !COERCE_FLOAT_SENTINEL.equal?(res) && res.is_a?(Float)
     raise TypeError, "can't convert #{val.class} into Float"
   end
 
