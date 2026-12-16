@@ -19,8 +19,9 @@ class Binding
   def local_variable_set name, value
     name = coerce_var_name(name)
     unless Primitive.rb_binding_local_set(self, name, value)
-      Primitive.rb_eval_compile(nil, "#{name} = nil", self, nil, nil).call(self)
-      Primitive.rb_binding_local_set(self, name, value)
+      ident = (::Symbol === name) ? name.name : ::String.instance_method(:to_s).bind_call(name)
+      Primitive.rb_eval_compile(nil, "#{ident} = nil", self, nil, nil).call self
+      Primitive.rb_binding_local_set self, name, value
     end
     value
   end
@@ -87,22 +88,24 @@ class Binding
     d
   end
 
+  COERCE_SENTINEL = ::Object.new.freeze
+  private_constant :COERCE_SENTINEL
+
   private
 
   # @frozen
   #: (untyped) -> (Symbol | String)
   def coerce_var_name name
-    return name if Symbol === name || Primitive.rb_builtin_is_string(name)
-    sentinel = Object.new
-    res = Primitive.rb_check_funcall(name, :to_str, sentinel)
-    unless sentinel.equal?(res)
+    return name if ::Symbol === name || Primitive.rb_builtin_is_string(name)
+    res = Primitive.rb_check_funcall(name, :to_str, COERCE_SENTINEL)
+    unless COERCE_SENTINEL.equal?(res)
       return res if Primitive.rb_builtin_is_string(res)
       unless res.nil?
         cls = ::Kernel.instance_method(:class).bind_call(name)
-        desc = true.equal?(res) || false.equal?(res) ? res.inspect : ::Kernel.instance_method(:class).bind_call(res)
-        raise TypeError, "can't convert #{cls} to String (#{cls}#to_str gives #{desc})"
+        desc = ::Kernel.instance_method(:class).bind_call(res)
+        raise ::TypeError, "can't convert #{cls} to String (#{cls}#to_str gives #{desc})"
       end
     end
-    raise TypeError, "#{name.inspect} is not a symbol nor a string"
+    raise ::TypeError, "#{name.inspect} is not a symbol nor a string"
   end
 end

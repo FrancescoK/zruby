@@ -70,7 +70,7 @@ pub fn frameBinding(rt: *Runtime, self_v: Value, fp: usize, line: i64) Error!Val
     try rt.vm.escapeChain(code.get());
     if (block.get().isLayout(.block)) block.set(try rt.vm.reifyBlock(block.get()));
     const iseq = method_mod.codeIseq(code.get()).cast(RISeq);
-    const file = if (iseq.origin_len == 0 or iseq.origin_path == @as(SymbolId, @fromBackingInt(0)))
+    const file = if (iseq.origin_len == 0)
         Value.qnil
     else
         Value.fromSymbolId(iseq.origin_path);
@@ -354,13 +354,14 @@ pub fn primitiveSourceLocation(rt: *Runtime, b_in: Value) Error!Value {
     const b = scope.holdRef(b_in);
     const file_val = try field(rt, b.get(), .file);
     const line_val = try field(rt, b.get(), .line);
-    const path = scope.holdRef(if (file_val.isSymbol())
+    // `file` is `nil` when the captured frame's ISeq had no origin program.
+    const path = scope.holdRef(if (!file_val.isNil())
         try rt.newFrozenString(rt.id2name(file_val.toSymbolId()))
     else
         try rt.newFrozenString("<main>"));
     const ary = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));
     ary.ptr().pushPresized(rt.heap, path.get());
-    ary.ptr().pushPresized(rt.heap, if (line_val.isFixnum()) line_val else Value.fromInt(0));
+    ary.ptr().pushPresized(rt.heap, if (!line_val.isNil()) line_val else Value.fromInt(0));
     return ary.get();
 }
 

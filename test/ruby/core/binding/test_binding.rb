@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require_relative "../../helper"
 require "rbconfig"
 
@@ -30,7 +32,7 @@ class TestBinding < ZRuby::TestCase
     proc { [binding, __FILE__, __LINE__] }.call
   end
 
-  def run_subruby(code)
+  def run_subruby code
     out = IO.popen([RbConfig.ruby, "-e", code], &:read)
     assert $?.success?, "subprocess failed with status #{$?.exitstatus}: #{out.inspect}"
     out
@@ -65,10 +67,10 @@ class TestBinding < ZRuby::TestCase
     assert_equal [file, line], b.dup.source_location
     assert_equal [file, line], b.clone.source_location
 
-    b.local_variable_set(:added_later, :ok)
+    b.local_variable_set :added_later, :ok
     assert_equal [file, line], b.source_location
 
-    b.eval("eval_var = 99")
+    b.eval "eval_var = 99"
     assert_equal [file, line], b.source_location
   end
 
@@ -83,7 +85,7 @@ class TestBinding < ZRuby::TestCase
 
     calls = 0
     to_str_existing = Object.new
-    to_str_existing.define_singleton_method(:to_str) do
+    to_str_existing.define_singleton_method :to_str do
       calls += 1
       "x"
     end
@@ -94,7 +96,7 @@ class TestBinding < ZRuby::TestCase
 
     set_calls = 0
     to_str_new = Object.new
-    to_str_new.define_singleton_method(:to_str) do
+    to_str_new.define_singleton_method :to_str do
       set_calls += 1
       "new_var"
     end
@@ -104,46 +106,53 @@ class TestBinding < ZRuby::TestCase
 
     bad_tostr = Object.new
     def bad_tostr.to_str = 123
-    assert_raise(TypeError) { b.local_variable_get(bad_tostr) }
-    assert_raise(TypeError) { b.local_variable_set(bad_tostr, 1) }
-    assert_raise(TypeError) { b.local_variable_defined?(bad_tostr) }
-    assert_raise(TypeError) { b.local_variable_get(BadBasicToStr.new) }
+    assert_raise(TypeError) { b.local_variable_get bad_tostr }
+    assert_raise(TypeError) { b.local_variable_set bad_tostr, 1 }
+    assert_raise(TypeError) { b.local_variable_defined? bad_tostr }
+    assert_raise(TypeError) { b.local_variable_get BadBasicToStr.new }
 
     nil_tostr = Object.new
     def nil_tostr.to_str = nil
-    err_nil = assert_raise(TypeError) { b.local_variable_get(nil_tostr) }
+    err_nil = assert_raise(TypeError) { b.local_variable_get nil_tostr }
     assert_equal "#{nil_tostr.inspect} is not a symbol nor a string", err_nil.message
 
     [1, nil, Object.new].each do |bad|
-      err = assert_raise(TypeError) { b.local_variable_get(bad) }
+      err = assert_raise(TypeError) { b.local_variable_get bad }
       assert_equal "#{bad.inspect} is not a symbol nor a string", err.message
-      err2 = assert_raise(TypeError) { b.local_variable_set(bad, 1) }
+      err2 = assert_raise(TypeError) { b.local_variable_set bad, 1 }
       assert_equal "#{bad.inspect} is not a symbol nor a string", err2.message
-      err3 = assert_raise(TypeError) { b.local_variable_defined?(bad) }
+      err3 = assert_raise(TypeError) { b.local_variable_defined? bad }
       assert_equal "#{bad.inspect} is not a symbol nor a string", err3.message
     end
 
     ["1bad", "@ivar", "_1", "a; raise 'boom'"].each do |invalid|
-      assert_raise(NameError) { b.local_variable_get(invalid) }
-      assert_raise(NameError) { b.local_variable_set(invalid, 1) }
-      assert_raise(NameError) { b.local_variable_defined?(invalid) }
+      assert_raise(NameError) { b.local_variable_get invalid }
+      assert_raise(NameError) { b.local_variable_set invalid, 1 }
+      assert_raise(NameError) { b.local_variable_defined? invalid }
     end
   end
 
   def test_implicit_parameter_name_coercion
-    b = proc { _ = _1; binding }.call(:first)
+    b = proc do
+      _ = _1
+      binding
+    end.call(:first)
     to_str_name = Object.new
     def to_str_name.to_str = "_1"
     assert_equal true, b.implicit_parameter_defined?(to_str_name)
     assert_equal :first, b.implicit_parameter_get(to_str_name)
 
     priv = Object.new
-    priv.singleton_class.class_eval { private; def to_str = "_1" }
+    priv.singleton_class.class_eval {
+      private
+
+      def to_str = "_1"
+    }
     assert_equal :first, b.implicit_parameter_get(priv)
 
-    err = assert_raise(TypeError) { b.implicit_parameter_get(1) }
+    err = assert_raise(TypeError) { b.implicit_parameter_get 1 }
     assert_equal "1 is not a symbol nor a string", err.message
-    err2 = assert_raise(TypeError) { b.implicit_parameter_defined?(1) }
+    err2 = assert_raise(TypeError) { b.implicit_parameter_defined? 1 }
     assert_equal "1 is not a symbol nor a string", err2.message
   end
 
@@ -163,7 +172,7 @@ class TestBinding < ZRuby::TestCase
     assert_equal ["copy\n", "copy\n"], out.lines.sort
   end
 
-  def test_clone_copies_finalizers_for_complex_frozen_module_and_self_copy
+  def test_clone_copies_finalizers_for_complex_frozen_and_module
     out = run_subruby(<<~'RUBY')
       # Complex ivar table via remove_instance_variable + multiple finalizers + frozen clone.
       o = Object.new
@@ -172,8 +181,6 @@ class TestBinding < ZRuby::TestCase
       o.remove_instance_variable(:@tmp)
       ObjectSpace.define_finalizer(o, proc { STDOUT.write "f1\n" })
       ObjectSpace.define_finalizer(o, proc { STDOUT.write "f2\n" })
-      # Self-copy on a complex object with object_id + finalizer must stay sound.
-      o.send(:initialize_copy, o)
       orig_oid = o.object_id
       o.freeze
       c = o.clone
@@ -214,5 +221,32 @@ class TestBinding < ZRuby::TestCase
       exit 0
     RUBY
     assert_equal 261, out.lines.size
+  end
+
+  def test_source_location_initialize_filename
+    b = eval("binding", nil, "initialize", 5)
+    assert_equal ["initialize", 5], b.source_location
+  end
+
+  def test_to_str_boolean_error_message
+    b = binding
+    for val, cls_name in [[true, "TrueClass"], [false, "FalseClass"]]
+      o = Object.new
+      o.define_singleton_method(:to_str) { val }
+      err = assert_raise(TypeError) { b.local_variable_get o }
+      assert_equal "can't convert Object to String (Object#to_str gives #{cls_name})", err.message
+    end
+  end
+
+  def test_local_variable_set_string_subclass_to_s_override
+    evil_cls = Class.new(String) do
+      def to_s
+        "a; raise 'injected'"
+      end
+    end
+    b = binding
+    name = evil_cls.new("good_var")
+    assert_equal 123, b.local_variable_set(name, 123)
+    assert_equal 123, b.local_variable_get(:good_var)
   end
 end

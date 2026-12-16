@@ -1348,9 +1348,7 @@ pub fn builtinIsHeapObject(_: *Runtime, v: Value) Error!Value {
     return Value.fromBool(v.isHeapObject());
 }
 
-pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
-    if (!orig_val.isHeapObject() or !dest_val.isHeapObject()) return dest_val;
-    if (dest_val == orig_val) return dest_val;
+fn copyObjectFields(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
     // An exception's message and backtrace live beside its ivars.
     if (orig_val.header().bits.layout == .exception and dest_val.header().bits.layout == .exception) {
         const o = orig_val.cast(RException);
@@ -1360,8 +1358,6 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
         rt.heap.writeRef(dest_val, &dest_val.cast(RException).backtrace_locations, o.backtrace_locations);
         rt.heap.writeRef(dest_val, &dest_val.cast(RException).cause, o.cause);
     }
-    var dest_out = dest_val;
-    var orig_out = orig_val;
     const orig_shape = orig_val.header().shape();
     if (orig_shape.complex) {
         const scope = rt.newScope();
@@ -1381,48 +1377,49 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
         word.complex = true;
         word.layout = .side_table;
         h.setShape(word);
-        dest_out = dest.get();
-        orig_out = orig.get();
-    } else {
-        const count = rt.shared.shapes.at(orig_shape.id).fieldCount();
-        if (count == 0) {
-            // Bound types and declarations are on the shape too.
-            const h = dest_val.header();
-            h.setShape(h.shape().withId(orig_shape.id));
+        return dest.get();
+    }
+    const count = rt.shared.shapes.at(orig_shape.id).fieldCount();
+    if (count == 0) {
+        // Bound types and declarations are on the shape too.
+        const h = dest_val.header();
+        h.setShape(h.shape().withId(orig_shape.id));
+        return dest_val;
+    }
+    const scope = rt.newScope();
+    defer scope.release();
+    const dest = scope.hold(ObjectHeader, dest_val);
+    const orig = scope.hold(ObjectHeader, orig_val);
+
+    try dest.ptr().prepareFields(rt);
+    try ensureFields(rt, dest, count - 1);
+
+    const id_slot: ?u8 = if (orig_shape.has_object_id) rt.shared.shapes.indexOf(orig_shape.id, .object_id).? else null;
+    for (0..count) |i| {
+        if (id_slot != null and i == id_slot.?) {
+            dest.ptr().fieldsBase()[i] = Value.qundef;
         } else {
-            const scope = rt.newScope();
-            defer scope.release();
-            const dest = scope.hold(ObjectHeader, dest_val);
-            const orig = scope.hold(ObjectHeader, orig_val);
-
-            try dest.ptr().prepareFields(rt);
-            try ensureFields(rt, dest, count - 1);
-
-            for (0..count) |i| {
-                const v = orig.ptr().fieldsBase()[i];
-                rt.heap.writeRef(dest.ptr().fieldsOwner(), &dest.ptr().fieldsBase()[i], v);
-            }
-            if (orig_shape.has_object_id) {
-                const id_slot = rt.shared.shapes.indexOf(orig_shape.id, .object_id).?;
-                dest.ptr().fieldsBase()[id_slot] = Value.qundef;
-            }
-
-            var word = dest.ptr().shape();
-            word.id = orig_shape.id;
-            dest.ptr().setShape(word);
-            dest_out = dest.get();
-            orig_out = orig.get();
+            const v = orig.ptr().fieldsBase()[i];
+            rt.heap.writeRef(dest.ptr().fieldsOwner(), &dest.ptr().fieldsBase()[i], v);
         }
     }
 
-    if (hasFinalizer(orig_out) and !(dest_out.isClass() and dest_out.cast(class.RClass).attached != Value.absent)) {
-        const scope = rt.newScope();
-        defer scope.release();
-        const d = scope.holdRef(dest_out);
-        try rt.copyFinalizer(d.get(), orig_out);
-        return d.get();
+    var word = dest.ptr().shape();
+    word.id = orig_shape.id;
+    dest.ptr().setShape(word);
+    return dest.get();
+}
+
+pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
+    if (!orig_val.isHeapObject() or !dest_val.isHeapObject()) return dest_val;
+    const scope = rt.newScope();
+    defer scope.release();
+    const orig = scope.holdRef(orig_val);
+    const dest = scope.holdRef(try copyObjectFields(rt, dest_val, orig_val));
+    if (hasFinalizer(orig.get())) {
+        try rt.copyFinalizer(dest.get(), orig.get());
     }
-    return dest_out;
+    return dest.get();
 }
 
 /// Direct C-level clone (equivalent to CRuby's `rb_obj_clone`), bypassing any
@@ -1453,7 +1450,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
     const dest = scope.holdRef(dest_val);
     const om = scope.hold(class.RClass, orig_meta);
     const dest_meta = scope.hold(class.RClass, try rt.singletonClassOf(dest.get()));
-    _ = try objInitCopy(rt, dest_meta.get(), om.get());
+    _ = try copyObjectFields(rt, dest_meta.get(), om.get());
 
     if (om.ptr().methodTable().isHeapObject()) {
         const mt = try om.ptr().methodTable().cast(IdTable).copyTo(rt, dest_meta.get());

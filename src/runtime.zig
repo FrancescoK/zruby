@@ -3556,21 +3556,31 @@ pub const Runtime = struct {
             entry.ptr().pushPresized(self.heap, obj_id.get());
             entry.ptr().pushPresized(self.heap, callables.get());
 
-            if (free_idx) |idx| {
-                self.heap.writeRef(self.finalizer_targets, &self.finalizer_targets.cast(WeakList).slots()[idx], obj.get());
-                _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(idx)), entry.get());
-            } else {
-                self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, obj.get());
-                errdefer self.finalizer_targets.cast(WeakList).len -= 1;
-                try self.finalizer_entries.cast(RArray).push(self, entry.get());
-            }
-            object.setHasFinalizer(obj.get());
+            try self.installFinalizerEntry(obj.get(), entry.get(), free_idx);
         }
 
         const ret = scope.hold(RArray, try RArray.init(self, 2, self.cArray));
         ret.ptr().pushPresized(self.heap, Value.fromInt(0));
         ret.ptr().pushPresized(self.heap, chosen.get());
         return ret.get();
+    }
+
+    /// Installs `entry_in` for `target_in` in `finalizer_targets`/`finalizer_entries`,
+    /// reusing `free_idx` when available, and marks `target_in` as finalized.
+    fn installFinalizerEntry(self: *Runtime, target_in: Value, entry_in: Value, free_idx: ?usize) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+        const target = scope.holdRef(target_in);
+        const entry = scope.holdRef(entry_in);
+        if (free_idx) |idx| {
+            self.finalizer_targets.cast(WeakList).setSlot(self, idx, target.get());
+            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(idx)), entry.get());
+        } else {
+            self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, target.get());
+            errdefer self.finalizer_targets.cast(WeakList).pop();
+            try self.finalizer_entries.cast(RArray).push(self, entry.get());
+        }
+        object.setHasFinalizer(target.get());
     }
 
     pub fn undefineFinalizer(self: *Runtime, obj_in: Value) Error!Value {
@@ -3583,9 +3593,10 @@ pub const Runtime = struct {
             const scope = self.newScope();
             defer scope.release();
             const obj = scope.holdRef(obj_in);
-            for (self.finalizer_targets.cast(WeakList).slots(), 0..) |*slot, i| {
-                if (slot.* == obj.get()) {
-                    slot.* = Value.qnil;
+            const targets = self.finalizer_targets.cast(WeakList);
+            for (targets.slots(), 0..) |slot, i| {
+                if (slot == obj.get()) {
+                    targets.clearSlot(i);
                     _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(i)), Value.qnil);
                     break;
                 }
@@ -3598,10 +3609,11 @@ pub const Runtime = struct {
     /// Copies finalizers registered on `orig_in` onto `dest_in` (used by `objInitCopy`),
     /// giving `dest_in` its own `object_id` and independent callable list.
     pub fn copyFinalizer(self: *Runtime, dest_in: Value, orig_in: Value) Error!void {
-        if (dest_in == orig_in) return;
+        std.debug.assert(dest_in != orig_in);
+        std.debug.assert(dest_in.isHeapObject() and !dest_in.isBignum() and !dest_in.isFloat());
+        std.debug.assert(object.hasFinalizer(orig_in));
+        // A shareable frozen object finalized in another Ractor has no table entry here.
         if (!self.finalizer_targets.isHeapObject()) return;
-        if (!dest_in.isHeapObject() or dest_in.isBignum() or dest_in.isFloat()) return;
-        if (!object.hasFinalizer(orig_in)) return;
 
         var orig_idx: ?usize = null;
         for (self.finalizer_targets.cast(WeakList).slots(), 0..) |slot, i| {
@@ -3612,7 +3624,7 @@ pub const Runtime = struct {
         }
         const idx = orig_idx orelse return;
         const orig_entry = self.finalizer_entries.cast(RArray).slice()[idx];
-        if (!orig_entry.isArray()) return;
+        std.debug.assert(orig_entry.isArray());
 
         const scope = self.newScope();
         defer scope.release();
@@ -3643,15 +3655,10 @@ pub const Runtime = struct {
 
         if (dest_idx) |di| {
             _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(di)), entry.get());
-        } else if (free_idx) |fi| {
-            self.heap.writeRef(self.finalizer_targets, &self.finalizer_targets.cast(WeakList).slots()[fi], dest.get());
-            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(fi)), entry.get());
+            object.setHasFinalizer(dest.get());
         } else {
-            self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, dest.get());
-            errdefer self.finalizer_targets.cast(WeakList).len -= 1;
-            try self.finalizer_entries.cast(RArray).push(self, entry.get());
+            try self.installFinalizerEntry(dest.get(), entry.get(), free_idx);
         }
-        object.setHasFinalizer(dest.get());
     }
 
     fn invokeFinalizerEntry(self: *Runtime, entry_in: Value) void {
