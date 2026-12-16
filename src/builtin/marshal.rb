@@ -17,11 +17,9 @@ module Marshal
     Primitive.rb_marshal_load(source, proc, freeze)
   end
 
-  # @frozen
-  #: (untyped, ?untyped, ?freeze: boolish) -> untyped
-  def restore source, proc = nil, freeze: false
-    Primitive.rb_marshal_load(source, proc, freeze)
-  end
+  module_function :dump, :load
 
-  module_function :dump, :load, :restore
+  class << self
+    alias_method :restore, :load
+  end
 end

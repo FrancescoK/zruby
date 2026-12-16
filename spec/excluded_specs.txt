@@ -9,8 +9,6 @@ load_error	spec/ruby/core/kernel/eval_spec.rb
 timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
-load_error	spec/ruby/core/marshal/dump_spec.rb
-load_error	spec/ruby/core/marshal/load_spec.rb
 timeout	spec/ruby/core/math/sqrt_spec.rb
 load_error	spec/ruby/core/method/parameters_spec.rb
 timeout	spec/ruby/core/module/alias_method_spec.rb

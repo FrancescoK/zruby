@@ -12,7 +12,7 @@ const hash_mod = @import("hash.zig");
 const RHash = hash_mod.RHash;
 const RSet = hash_mod.RSet;
 const IdentityHash = hash_mod.IdentityHash;
-const SymbolIdHash = hash_mod.SymbolIdHash;
+const IdTable = @import("id_table.zig").IdTable;
 const RClass = @import("class.zig").RClass;
 const RBignum = @import("bignum.zig").RBignum;
 const RNumeric = @import("numeric.zig").RNumeric;
@@ -215,7 +215,7 @@ const Dumper = struct {
         var klass = klass_arg;
         if (check and klass.cast(RClass).attached != Value.absent) {
             const m_tbl = klass.cast(RClass).methodTable();
-            const has_methods = m_tbl.isHeapObject() and m_tbl.cast(SymbolIdHash).size() > 0;
+            const has_methods = m_tbl.isHeapObject() and m_tbl.cast(IdTable).len > 0;
             const has_ivars = (try shapeIvarCount(self.rt, klass)) > 0;
             if (has_methods or has_ivars) {
                 return self.rt.raiseWith(self.rt.eTypeError, "singleton can't be dumped");
