@@ -1,5 +1,12 @@
 # frozen_string_literal: true
 
+# Adapted for ZRuby from the getoptlong gem (0.2.1).
+#
+# Copyright (C) 1998, 1999, 2000  Motoyuki Kasahara.
+#
+# You may redistribute and/or modify this library under the same license
+# terms as Ruby.
+
 class GetoptLong
   VERSION = "0.2.1"
 
