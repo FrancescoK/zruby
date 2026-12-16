@@ -74,7 +74,7 @@ class TestObserver < ZRuby::TestCase
     assert_equal 3, pub.count_observers
 
     pub.changed
-    pub.notify_observers("a", "b")
+    pub.notify_observers "a", "b"
 
     assert_equal [[:custom, ["a", "b"]]], obs1.events
     assert_equal [[:custom, ["a", "b"]]], obs2.events
@@ -85,22 +85,22 @@ class TestObserver < ZRuby::TestCase
     pub = Publisher.new
     obs = Recorder.new
 
-    pub.add_observer(obs, :update)
-    pub.add_observer(obs, :custom)
+    pub.add_observer obs, :update
+    pub.add_observer obs, :custom
     assert_equal 1, pub.count_observers
 
     pub.changed
-    pub.notify_observers(:x)
+    pub.notify_observers :x
     assert_equal [[:custom, [:x]]], obs.events
   end
 
   def test_add_observer_missing_or_private_method_raises
     pub = Publisher.new
     obj = Object.new
-    err = assert_raise(NoMethodError) { pub.add_observer(obj) }
+    err = assert_raise(NoMethodError) { pub.add_observer obj }
     assert_equal "observer does not respond to `update'", err.message
 
-    err2 = assert_raise(NoMethodError) { pub.add_observer(obj, :missing) }
+    err2 = assert_raise(NoMethodError) { pub.add_observer obj, :missing }
     assert_equal "observer does not respond to `missing'", err2.message
 
     priv = Class.new do
@@ -108,20 +108,20 @@ class TestObserver < ZRuby::TestCase
 
       def update(*) = nil
     end.new
-    assert_raise(NoMethodError) { pub.add_observer(priv) }
+    assert_raise(NoMethodError) { pub.add_observer priv }
 
     prot = Class.new do
       protected
 
       def update(*) = nil
     end.new
-    assert_raise(NoMethodError) { pub.add_observer(prot) }
+    assert_raise(NoMethodError) { pub.add_observer prot }
     assert_equal 0, pub.count_observers
     # Failed add_observer still initializes @observer_peers (matching CRuby)
     assert_equal({}, pub.delete_observers)
 
-    assert_raise(TypeError) { pub.add_observer(obj, 123) }
-    assert_raise(TypeError) { pub.add_observer(obj, nil) }
+    assert_raise(TypeError) { pub.add_observer obj, 123 }
+    assert_raise(TypeError) { pub.add_observer obj, nil }
   end
 
   def test_to_str_callback_name
@@ -132,20 +132,20 @@ class TestObserver < ZRuby::TestCase
 
     assert_equal name, pub.add_observer(obs, name)
     pub.changed
-    pub.notify_observers(:via_to_str)
+    pub.notify_observers :via_to_str
     assert_equal [[:custom, [:via_to_str]]], obs.events
   end
 
   def test_notify_observers_with_keyword_args
     pub = Publisher.new
     obs = Recorder.new
-    pub.add_observer(obs)
+    pub.add_observer obs
 
     pub.changed
-    pub.notify_observers(a: 1)
+    pub.notify_observers a: 1
     pub.changed
-    pub.notify_observers(1, b: 2)
-    assert_equal [[:update, [{ a: 1 }]], [:update, [1, { b: 2 }]]], obs.events
+    pub.notify_observers 1, b: 2
+    assert_equal [[:update, [{a: 1}]], [:update, [1, {b: 2}]]], obs.events
   end
 
   def test_frozen_uninitialized_observable_read_only_methods
@@ -167,19 +167,19 @@ class TestObserver < ZRuby::TestCase
 
     self_del_calls = 0
     self_del = Class.new do
-      define_method(:update) do |v|
+      define_method :update do |v|
         self_del_calls += 1
-        pub.delete_observer(self) if v == :drop
+        pub.delete_observer self if v == :drop
       end
     end.new
 
-    pub.add_observer(dyn, :on_event)
-    pub.add_observer(self_del)
+    pub.add_observer dyn, :on_event
+    pub.add_observer self_del
 
     pub.changed
-    pub.notify_observers(:drop)
+    pub.notify_observers :drop
     pub.changed
-    pub.notify_observers(:again)
+    pub.notify_observers :again
 
     assert_equal [[:on_event, [:drop]], [:on_event, [:again]]], dynamic_events
     assert_equal 1, self_del_calls
@@ -191,14 +191,14 @@ class TestObserver < ZRuby::TestCase
     obs1 = Recorder.new
     obs2 = Recorder.new
 
-    pub.add_observer(obs1, :update)
-    pub.add_observer(obs2, :custom)
+    pub.add_observer obs1, :update
+    pub.add_observer obs2, :custom
     assert_equal :update, pub.delete_observer(obs1)
     assert_nil pub.delete_observer(obs1)
     assert_equal 1, pub.count_observers
 
     pub.changed
-    pub.notify_observers(:only_obs2)
+    pub.notify_observers :only_obs2
     assert_equal [], obs1.events
     assert_equal [[:custom, [:only_obs2]]], obs2.events
 
@@ -212,7 +212,7 @@ class TestObserver < ZRuby::TestCase
   def test_changed_state_values
     pub = Publisher.new
     obs = Recorder.new
-    pub.add_observer(obs)
+    pub.add_observer obs
 
     assert_equal 42, pub.changed(42)
     assert_equal true, pub.changed?
@@ -246,9 +246,9 @@ class TestObserver < ZRuby::TestCase
       define_method(:update) { |v| received = v }
     end.new
 
-    pub.add_observer(obs)
+    pub.add_observer obs
     pub.changed
-    pub.notify_observers(:ok)
+    pub.notify_observers :ok
     assert_equal :ok, received
   end
 
@@ -257,20 +257,20 @@ class TestObserver < ZRuby::TestCase
     boom = Class.new do
       def update(*) = raise "boom"
     end.new
-    pub.add_observer(boom)
+    pub.add_observer boom
     pub.changed
 
-    assert_raise(RuntimeError) { pub.notify_observers(:x) }
+    assert_raise(RuntimeError) { pub.notify_observers :x }
     assert_equal true, pub.changed?
   end
 
   def test_extend_on_singleton
     obj = Object.new
-    obj.extend(Observable)
+    obj.extend Observable
     obs = Recorder.new
-    obj.add_observer(obs)
+    obj.add_observer obs
     obj.changed
-    obj.notify_observers(:extended)
+    obj.notify_observers :extended
     assert_equal [[:update, [:extended]]], obs.events
   end
 end

@@ -45,7 +45,7 @@ module Observable
     end
   end
 
-  #: (*untyped) -> bool?
+  #: (*untyped) -> false?
   def notify_observers *arg
     if defined?(@observer_state) && @observer_state
       if defined? @observer_peers
