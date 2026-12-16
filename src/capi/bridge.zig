@@ -124,27 +124,23 @@ inline fn toGlobalC(rt: *Runtime, val: Value) usize {
     return rt.shared.c_handles.toGlobalCValue(rt, val) catch raiseErr(rt, error.OutOfMemory);
 }
 
-inline fn markDirtyStrings(rt: *Runtime) HandlePool.DirtyMark {
-    const ec = rt.ec();
-    return .{ .epoch = ec.c_dirty_epoch, .len = ec.c_dirty_strings.items.len };
+inline fn markDirtyStrings(rt: *Runtime) usize {
+    return rt.ec().c_dirty_strings.items.len;
 }
 
-inline fn flushDirtyStringsSince(rt: *Runtime, mark: HandlePool.DirtyMark) void {
-    const ec = rt.ec();
-    rt.shared.c_handles.flushDirtySince(&ec.c_dirty_strings, &ec.c_dirty_epoch, mark);
+inline fn flushDirtyStringsSince(rt: *Runtime, mark: usize) void {
+    rt.shared.c_handles.flushDirtySince(&rt.ec().c_dirty_strings, mark);
 }
 
 inline fn syncStringRead(rt: *Runtime, c_val: usize) void {
     if (rt.ec().c_dirty_strings.items.len != 0) {
-        rt.shared.c_handles.syncStringPtrRead(c_val);
+        rt.shared.c_handles.syncStringPtr(c_val, null);
     }
 }
 
-inline fn flushAllDirtyStrings(rt: *Runtime) void {
-    const ec = rt.ec();
-    if (ec.c_dirty_strings.items.len != 0) {
-        rt.shared.c_handles.flushAllDirty(&ec.c_dirty_strings, &ec.c_dirty_epoch);
-    }
+inline fn syncAllDirtyStrings(rt: *Runtime) void {
+    const dirty = rt.ec().c_dirty_strings.items;
+    if (dirty.len != 0) rt.shared.c_handles.syncDirty(dirty);
 }
 
 // Exported global variables for C extensions
@@ -1648,7 +1644,7 @@ pub export fn rb_str_set_len(c_str: usize, len: c_long) callconv(.c) void {
     if (ulen > val.cast(RString).capacity()) {
         raiseErr(rt, rt.raiseWith(rt.eArgumentError, "string size too big"));
     }
-    rt.shared.c_handles.flushStringPtr(c_str, ulen);
+    rt.shared.c_handles.syncStringPtr(c_str, ulen);
     unwrapVoid(rt, RString.setLen(rt, val, ulen));
 }
 
@@ -2390,7 +2386,7 @@ pub const RbHashUpdateFunc = *const fn (usize, usize, usize) callconv(.c) usize;
 
 pub export fn rb_hash_update_by(c_hash1: usize, c_hash2: usize, func: ?RbHashUpdateFunc) callconv(.c) usize {
     const rt = getActiveRuntime();
-    flushAllDirtyStrings(rt);
+    syncAllDirtyStrings(rt);
     const scope = rt.newScope();
     defer scope.release();
     const h1 = scope.holdRef(toVal(rt, c_hash1));
@@ -3108,7 +3104,7 @@ pub export fn rb_io_extract_modeenc(
     var has_enc_in_mode = false;
 
     if (opthash.isHash()) {
-        flushAllDirtyStrings(rt);
+        syncAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
         const sym_mode = Value.fromSymbolId(rt.intern("mode") catch |err| raiseErr(rt, err));
         if (h.get(rt, sym_mode) catch |err| raiseErr(rt, err)) |opt_mode| {
@@ -3147,7 +3143,7 @@ pub export fn rb_io_extract_modeenc(
             }
         }
         if (mode_val.isString()) {
-            flushAllDirtyStrings(rt);
+            syncAllDirtyStrings(rt);
             const s = mode_val.cast(RString).slice();
             var cbuf: [128]u8 = undefined;
             if (s.len >= cbuf.len) raiseErr(rt, rt.raisef(rt.eArgumentError, "invalid access mode {s}", .{s}));
@@ -3166,7 +3162,7 @@ pub export fn rb_io_extract_modeenc(
     }
 
     if (opthash.isHash()) {
-        flushAllDirtyStrings(rt);
+        syncAllDirtyStrings(rt);
         const h = opthash.cast(RHash);
         const sym_binmode = Value.fromSymbolId(rt.intern("binmode") catch |err| raiseErr(rt, err));
         const sym_textmode = Value.fromSymbolId(rt.intern("textmode") catch |err| raiseErr(rt, err));
@@ -4112,8 +4108,7 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
         }
 
         fn allocDirty(_: usize) callconv(.c) usize {
-            // Dirty a string inside a C allocator (non-callCExt entry point),
-            // also trigger a nested Ruby call so `c_dirty_epoch` bumps, then dirty another.
+            // Dirty strings inside a C allocator (non-callCExt entry point) around a nested Ruby call.
             const s1 = rb_str_new_cstr("abc");
             const p1 = rb_rstring_ptr(s1) orelse return Value.qnil.raw();
             p1[0] = 'X';
@@ -4124,11 +4119,9 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             return s2;
         }
 
-        fn nestedAllocEpochCheck(_: usize, c_cls: usize) callconv(.c) usize {
-            // Dirty 2 strings in this outer C frame (`dirty_mark.len == 2`), then
-            // enter `cextAllocAdapter` -> `allocDirty`, which triggers a Ruby call
-            // (bumping `c_dirty_epoch`, resetting len to 0) and dirties 1 string `s2`
-            // (`len == 1 < 2`). `cextAllocAdapter` exit must still flush `s2`!
+        fn nestedAllocFlush(_: usize, c_cls: usize) callconv(.c) usize {
+            // Dirty 2 strings in this frame, then enter `cextAllocAdapter` -> `allocDirty`,
+            // which runs Ruby and dirties `s2`. `cextAllocAdapter` exit must flush `s2`.
             const a1 = rb_str_new_cstr("one");
             const a2 = rb_str_new_cstr("two");
             const p1 = rb_rstring_ptr(a1) orelse return Value.qfalse.raw();
@@ -4153,6 +4146,24 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
             return rb_block_call(c_ary, rb_intern("map"), 0, null, &blockDirty, Value.qnil.raw());
         }
 
+        fn writeAcrossYield(_: usize, c_str: usize) callconv(.c) usize {
+            const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
+            p[0] = 'A';
+            _ = rb_yield(Value.qnil.raw());
+            p[1] = 'B';
+            return c_str;
+        }
+
+        fn fillWithSetLen(_: usize) callconv(.c) usize {
+            const s = rb_str_buf_new(16);
+            const p = rb_rstring_ptr(s) orelse return Value.qnil.raw();
+            @memcpy(p[0..2], "ab");
+            rb_str_set_len(s, 2);
+            @memcpy(p[2..4], "cd");
+            rb_str_set_len(s, 4);
+            return s;
+        }
+
         fn ractorMutate(_: usize, c_str: usize) callconv(.c) usize {
             const p = rb_rstring_ptr(c_str) orelse return Value.qnil.raw();
             p[0] = 'R';
@@ -4172,7 +4183,9 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
     rb_define_method(rb_cObject, "c_set_len_overflow", @ptrCast(&Helper.setLenOverflow), 0);
     rb_define_method(rb_cObject, "c_direct_consumers", @ptrCast(&Helper.directConsumers), 0);
     rb_define_method(rb_cObject, "c_frozen_ptr_stability", @ptrCast(&Helper.frozenPtrStability), 1);
-    rb_define_method(rb_cObject, "c_nested_alloc_epoch", @ptrCast(&Helper.nestedAllocEpochCheck), 1);
+    rb_define_method(rb_cObject, "c_nested_alloc_flush", @ptrCast(&Helper.nestedAllocFlush), 1);
+    rb_define_method(rb_cObject, "c_write_across_yield", @ptrCast(&Helper.writeAcrossYield), 1);
+    rb_define_method(rb_cObject, "c_fill_with_set_len", @ptrCast(&Helper.fillWithSetLen), 0);
     rb_define_method(rb_cObject, "c_run_block_call", @ptrCast(&Helper.runBlockCall), 1);
     rb_define_method(rb_cObject, "c_ractor_mutate", @ptrCast(&Helper.ractorMutate), 1);
     const alloc_cls = rb_define_class("ZRubyCAllocDirty", rb_cObject);
@@ -4191,14 +4204,17 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
         \\overflow_err = begin; c_set_len_overflow; :no_err; rescue ArgumentError; :arg_err; end
         \\f = c_direct_consumers
         \\frozen_ok = c_frozen_ptr_stability(SHARED_FROZEN)
-        \\alloc_res = c_nested_alloc_epoch(ZRubyCAllocDirty)
+        \\alloc_res = c_nested_alloc_flush(ZRubyCAllocDirty)
         \\blk_res = c_run_block_call([+"abc", +"def"])
         \\r1 = Ractor.new { [50.times.all? { c_frozen_ptr_stability(SHARED_FROZEN) }, c_ractor_mutate(+"aaa")] }
         \\r2 = Ractor.new { [50.times.all? { c_frozen_ptr_stability(SHARED_FROZEN) }, c_ractor_mutate(+"bbb")] }
-        \\[a, b, c, d, seen, e, e.frozen?, e.ascii_only?, e.length, overflow_err, f, frozen_ok, alloc_res, blk_res, r1.value, r2.value].inspect
+        \\held = +"xyz"
+        \\c_write_across_yield(held) { held.setbyte(2, 90) }
+        \\filled = c_fill_with_set_len
+        \\[a, b, c, d, seen, e, e.frozen?, e.ascii_only?, e.length, overflow_err, f, frozen_ok, alloc_res, blk_res, r1.value, r2.value, held, filled].inspect
     );
     try testing.expectEqualStrings(
-        "[\"0123456789abcdefghijklmnopqrstuvwxyzABCD\", \"tail123\", \"foofoobar\", \"world\", \"Hi!\", \"é!\", true, false, 2, :arg_err, \"é\", true, \"Yef\", [\"Zbc\", \"Zef\"], [true, \"Raa\"], [true, \"Rbb\"]]",
+        "[\"0123456789abcdefghijklmnopqrstuvwxyzABCD\", \"tail123\", \"foofoobar\", \"world\", \"Hi!\", \"é!\", true, false, 2, :arg_err, \"é\", true, \"Yef\", [\"Zbc\", \"Zef\"], [true, \"Raa\"], [true, \"Rbb\"], \"ABZ\", \"abcd\"]",
         res.cast(RString).slice(),
     );
 }

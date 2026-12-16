@@ -162,10 +162,9 @@ pub const ExecutionContext = struct {
     /// is gone.
     svars: std.ArrayList(Svar) = .empty,
     catch_tags: std.ArrayList(CatchTag) = .empty,
-    /// Handle indices with active mutable `RSTRING_PTR` shadow copies in this fiber.
+    /// Handles whose `RSTRING_PTR` buffers C code in this fiber may still write
+    /// to, oldest first. Each C frame flushes and drops the ones it added.
     c_dirty_strings: std.ArrayList(HandlePool.DirtyString) = .empty,
-    /// Incremented whenever `c_dirty_strings` is flushed to 0 before Ruby re-entry.
-    c_dirty_epoch: u64 = 0,
     /// The exception in flight, or nil.
     errinfo: Value = .qnil,
     skip_backtrace_frame: bool = false,
@@ -4285,9 +4284,9 @@ pub const VM = struct {
 
     /// Invoke a block/`Proc` from native code
     pub fn callBlock(self: *VM, blk: Value, args: []const Value) RtError!Value {
-        if (self.ec.c_dirty_strings.items.len != 0) {
-            self.rt.shared.c_handles.flushAllDirty(&self.ec.c_dirty_strings, &self.ec.c_dirty_epoch);
-        }
+        const c_dirty = self.ec.c_dirty_strings.items.len != 0;
+        if (c_dirty) self.rt.shared.c_handles.syncDirty(self.ec.c_dirty_strings.items);
+        defer if (c_dirty) self.rt.shared.c_handles.refreshDirty(self.ec.c_dirty_strings.items);
         const b = blk.cast(RBlock);
         return self.callISeqMethodWithBlock(blk, b.self, args, .qnil);
     }

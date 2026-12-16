@@ -70,11 +70,6 @@ pub const HandlePool = struct {
         gen: u16,
     };
 
-    pub const DirtyMark = struct {
-        epoch: u64,
-        len: usize,
-    };
-
     allocator: std.mem.Allocator,
     lock: std.atomic.Mutex = .unlocked,
     slabs: std.ArrayList([]HandleSlot) = .empty,
@@ -179,33 +174,52 @@ pub const HandlePool = struct {
         }
     }
 
-    /// Flush and clear `FLAG_RSTRING_PTR` for handles dirtied by the current
-    /// `ExecutionContext` since `mark`. If a full flush occurred in between
-    /// (`epoch.* != mark.epoch`), flushes from index `0` so newly dirtied strings
-    /// are never skipped.
-    pub fn flushDirtySince(self: *HandlePool, dirty: *std.ArrayList(DirtyString), epoch: *const u64, mark: DirtyMark) void {
-        const from = if (epoch.* == mark.epoch) mark.len else 0;
-        self.flushDirtyRange(dirty, from);
+    /// Copy Ruby's bytes back into a live `RSTRING_PTR` buffer after Ruby code ran,
+    /// so pointers C still holds see Ruby's changes and later C writes still flush.
+    fn refreshSlotUnlocked(slot: *HandleSlot) void {
+        if (slot.slot_flags & (FLAG_IN_USE | FLAG_RSTRING_PTR) != (FLAG_IN_USE | FLAG_RSTRING_PTR)) return;
+        if (slot.cstr_buf == 0 or !slot.value.isString()) return;
+        const slice = slot.value.cast(RString).slice();
+        if (slice.len > slot.cstr_len) {
+            // Outgrew the buffer: drop it, like a realloc would. The next RSTRING_PTR makes a new one.
+            slot.slot_flags &= ~FLAG_RSTRING_PTR;
+            return;
+        }
+        @memcpy(@as([*]u8, @ptrFromInt(slot.cstr_buf))[0..slice.len], slice);
     }
 
-    /// Flush every dirty string in the current `ExecutionContext` and bump `epoch`
-    /// so enclosing C frames know the list was reset to `0`.
-    pub fn flushAllDirty(self: *HandlePool, dirty: *std.ArrayList(DirtyString), epoch: *u64) void {
-        if (dirty.items.len == 0) return;
-        self.flushDirtyRange(dirty, 0);
-        epoch.* +%= 1;
+    fn liveDirtySlot(self: *HandlePool, entry: DirtyString) ?*HandleSlot {
+        if (entry.idx >= self.slabs.items.len << SLAB_SHIFT) return null;
+        const slot = self.slotAt(entry.idx);
+        if (@as(u16, @truncate(slot.slot_flags >> GEN_SHIFT)) != entry.gen) return null;
+        return slot;
     }
 
-    fn flushDirtyRange(self: *HandlePool, dirty: *std.ArrayList(DirtyString), from: usize) void {
+    /// Before Ruby code runs: copy C's writes into the strings, keeping the buffers live.
+    pub fn syncDirty(self: *HandlePool, dirty: []const DirtyString) void {
+        self.acquireLock();
+        defer self.releaseLock();
+        for (dirty) |entry| {
+            if (self.liveDirtySlot(entry)) |slot| flushSlotUnlocked(slot, null, false);
+        }
+    }
+
+    /// After Ruby code returns: copy Ruby's changes back into the buffers C holds.
+    pub fn refreshDirty(self: *HandlePool, dirty: []const DirtyString) void {
+        self.acquireLock();
+        defer self.releaseLock();
+        for (dirty) |entry| {
+            if (self.liveDirtySlot(entry)) |slot| refreshSlotUnlocked(slot);
+        }
+    }
+
+    /// On C frame exit: flush the buffers taken since `from` and stop tracking them.
+    pub fn flushDirtySince(self: *HandlePool, dirty: *std.ArrayList(DirtyString), from: usize) void {
         if (dirty.items.len <= from) return;
         self.acquireLock();
         defer self.releaseLock();
-        const total = self.slabs.items.len << SLAB_SHIFT;
         for (dirty.items[from..]) |entry| {
-            if (entry.idx >= total) continue;
-            const slot = self.slotAt(entry.idx);
-            if (@as(u16, @truncate(slot.slot_flags >> GEN_SHIFT)) != entry.gen) continue;
-            flushSlotUnlocked(slot, null, true);
+            if (self.liveDirtySlot(entry)) |slot| flushSlotUnlocked(slot, null, true);
         }
         dirty.shrinkRetainingCapacity(from);
     }
@@ -220,13 +234,13 @@ pub const HandlePool = struct {
         flushSlotUnlocked(slot, len_override, true);
     }
 
-    /// Sync in-place C writes for `c_str` into the live `RString` before a C-API
-    /// read without invalidating `FLAG_RSTRING_PTR`.
-    pub fn syncStringPtrRead(self: *HandlePool, c_str: usize) void {
+    /// Copy in-place C writes for `c_str` into the live `RString`, keeping the
+    /// `RSTRING_PTR` buffer live.
+    pub fn syncStringPtr(self: *HandlePool, c_str: usize, len_override: ?usize) void {
         self.acquireLock();
         defer self.releaseLock();
         const slot = self.getSlot(c_str) orelse return;
-        flushSlotUnlocked(slot, null, false);
+        flushSlotUnlocked(slot, len_override, false);
     }
 
     pub fn rstringPtr(self: *HandlePool, rt: *Runtime, c_val: usize, val: Value) !?[*]u8 {

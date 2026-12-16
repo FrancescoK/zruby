@@ -2954,9 +2954,9 @@ pub const Runtime = struct {
     }
 
     pub fn dispatchEntryWithBlock(self: *Runtime, entry: Value, id: SymbolId, recv: Value, args: []const Value, blk: Value) Error!Value {
-        if (self.ec().c_dirty_strings.items.len != 0) {
-            self.shared.c_handles.flushAllDirty(&self.ec().c_dirty_strings, &self.ec().c_dirty_epoch);
-        }
+        const c_dirty = self.ec().c_dirty_strings.items.len != 0;
+        if (c_dirty) self.shared.c_handles.syncDirty(self.ec().c_dirty_strings.items);
+        defer if (c_dirty) self.shared.c_handles.refreshDirty(self.ec().c_dirty_strings.items);
         const mv = self.resolveZSuper(self.classOf(recv), entry) orelse return self.raiseNoMethod(recv, id);
         const def = mv.cast(RMethod).body();
         const ar = def.arity();
