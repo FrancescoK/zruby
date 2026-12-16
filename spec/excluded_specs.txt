@@ -184,16 +184,6 @@ load_error	spec/ruby/library/datetime/zone_spec.rb
 load_error	spec/ruby/library/drb/start_service_spec.rb
 load_error	spec/ruby/library/expect/expect_spec.rb
 load_error	spec/ruby/library/fiddle/handle/initialize_spec.rb
-load_error	spec/ruby/library/getoptlong/each_option_spec.rb
-load_error	spec/ruby/library/getoptlong/each_spec.rb
-load_error	spec/ruby/library/getoptlong/error_message_spec.rb
-load_error	spec/ruby/library/getoptlong/get_option_spec.rb
-load_error	spec/ruby/library/getoptlong/get_spec.rb
-load_error	spec/ruby/library/getoptlong/initialize_spec.rb
-load_error	spec/ruby/library/getoptlong/ordering_spec.rb
-load_error	spec/ruby/library/getoptlong/set_options_spec.rb
-load_error	spec/ruby/library/getoptlong/terminate_spec.rb
-load_error	spec/ruby/library/getoptlong/terminated_spec.rb
 load_error	spec/ruby/library/logger/device/close_spec.rb
 load_error	spec/ruby/library/logger/device/new_spec.rb
 load_error	spec/ruby/library/logger/device/write_spec.rb
