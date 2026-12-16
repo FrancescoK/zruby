@@ -801,6 +801,66 @@ pub const RNumeric = struct {
         return newFloat(rt, @log2(realToF64(f)));
     }
 
+    /// `Math.<name>(f)`: the C library's function of that name, as CRuby calls it.
+    pub fn builtinMathLibm(comptime name: []const u8) fn (*Runtime, Value) Error!Value {
+        const f = @extern(*const fn (f64) callconv(.c) f64, .{ .name = name });
+        return struct {
+            fn call(rt: *Runtime, x: Value) Error!Value {
+                return newFloat(rt, f(realToF64(x)));
+            }
+        }.call;
+    }
+
+    /// glibc's `cbrt` can be an ulp off, so CRuby takes a Newton step after it there.
+    pub fn builtinMathCbrt(rt: *Runtime, x: Value) Error!Value {
+        const cbrt = @extern(*const fn (f64) callconv(.c) f64, .{ .name = "cbrt" });
+        const f = realToF64(x);
+        var r = cbrt(f);
+        if (comptime builtin.os.tag == .linux and builtin.abi.isGnu()) {
+            if (std.math.isFinite(r) and !(f == 0.0 and r == 0.0)) r = (2.0 * r + (f / r / r)) / 3.0;
+        }
+        return newFloat(rt, r);
+    }
+
+    pub fn builtinMathHypot(rt: *Runtime, x: Value, y: Value) Error!Value {
+        const hypot = @extern(*const fn (f64, f64) callconv(.c) f64, .{ .name = "hypot" });
+        return newFloat(rt, hypot(realToF64(x), realToF64(y)));
+    }
+
+    /// `Math.frexp`: `[fraction, exponent]`.
+    pub fn builtinMathFrexp(rt: *Runtime, x: Value) Error!Value {
+        const frexp = @extern(*const fn (f64, *c_int) callconv(.c) f64, .{ .name = "frexp" });
+        var exp: c_int = 0;
+        const frac = frexp(realToF64(x), &exp);
+        return floatIntPair(rt, frac, exp);
+    }
+
+    /// `Math.lgamma`: `[log(|gamma(x)|), sign of gamma(x)]`.
+    pub fn builtinMathLgamma(rt: *Runtime, x: Value) Error!Value {
+        const d = realToF64(x);
+        if (comptime builtin.os.tag == .windows) {
+            // The UCRT has no `lgamma_r`. Gamma is negative only below zero, between
+            // an odd floor and the even integer above it.
+            const lgamma = @extern(*const fn (f64) callconv(.c) f64, .{ .name = "lgamma" });
+            const negative = d < 0 and @mod(@floor(d), 2.0) != 0;
+            return floatIntPair(rt, lgamma(d), if (negative) -1 else 1);
+        }
+        const lgamma_r = @extern(*const fn (f64, *c_int) callconv(.c) f64, .{ .name = "lgamma_r" });
+        var sign: c_int = 1;
+        const v = lgamma_r(d, &sign);
+        return floatIntPair(rt, v, if (sign < 0) -1 else 1);
+    }
+
+    fn floatIntPair(rt: *Runtime, f: f64, i: c_int) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const held = scope.holdRef(try newFloat(rt, f));
+        const out = try RArray.init(rt, 2, rt.cArray);
+        out.cast(RArray).pushPresized(rt.heap, held.get());
+        out.cast(RArray).pushPresized(rt.heap, Value.fromInt(i));
+        return out;
+    }
+
     fn newPair(rt: *Runtime, class: Value, comptime a_name: []const u8, a: Value, comptime b_name: []const u8, b: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();

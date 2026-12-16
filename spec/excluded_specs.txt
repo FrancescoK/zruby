@@ -8,7 +8,6 @@ load_error	spec/ruby/core/kernel/eval_spec.rb
 timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
-timeout	spec/ruby/core/math/sqrt_spec.rb
 load_error	spec/ruby/core/method/parameters_spec.rb
 timeout	spec/ruby/core/module/alias_method_spec.rb
 timeout	spec/ruby/core/numeric/comparison_spec.rb
@@ -365,7 +364,6 @@ load_error	spec/ruby/library/yaml/unsafe_load_spec.rb
 no_finish ()	spec/ruby/core/kernel/exit_spec.rb
 no_finish ()	spec/ruby/core/kernel/printf_spec.rb
 no_finish ()	spec/ruby/core/kernel/require_spec.rb
-no_finish ()	spec/ruby/core/math/sqrt_spec.rb
 no_finish ()	spec/ruby/core/module/alias_method_spec.rb
 no_finish ()	spec/ruby/core/numeric/comparison_spec.rb
 no_finish ()	spec/ruby/core/process/exit_spec.rb
