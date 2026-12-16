@@ -36,12 +36,14 @@ class RubyVM::FrozenCore
     end
   end
 
+  COERCE_SENTINEL = ::Object.new.freeze
+  private_constant :COERCE_SENTINEL
+
   # @frozen
   #: (untyped) -> String
   def coerce_to_str obj
-    sentinel = Object.new
-    res = Primitive.rb_check_funcall(obj, :to_str, sentinel)
-    if sentinel.equal?(res)
+    res = Primitive.rb_check_funcall(obj, :to_str, COERCE_SENTINEL)
+    if COERCE_SENTINEL.equal?(res)
       desc = nil.equal?(obj) || true.equal?(obj) || false.equal?(obj) ? obj.inspect : ::Kernel.instance_method(:class).bind_call(obj)
       raise TypeError, "no implicit conversion of #{desc} into String"
     end

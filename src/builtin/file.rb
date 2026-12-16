@@ -164,20 +164,14 @@ class File < IO
     # @frozen
     #: (untyped) -> File::Stat
     def stat_for(file)
-      raw = Primitive.rb_file_stat(stat_target(file), true, true)
-      st = Stat.allocate
-      Primitive.send(st, :load, raw)
-      st
+      Primitive.send ::File::Stat, :from_raw, Primitive.rb_file_stat(stat_target(file), true, true)
     end
 
     # @frozen
     #: (untyped) -> File::Stat?
     def stat_or_nil(file)
       raw = Primitive.rb_file_stat(stat_target(file), true, false)
-      return nil if raw.nil?
-      st = Stat.allocate
-      Primitive.send(st, :load, raw)
-      st
+      raw.nil? ? nil : Primitive.send(::File::Stat, :from_raw, raw)
     end
   end
 
@@ -221,10 +215,7 @@ class File < IO
   # @frozen
   #: (untyped) -> File::Stat
   def self.lstat path
-    raw = Primitive.rb_file_stat(path_of(path), false, true)
-    st = Stat.allocate
-    Primitive.send(st, :load, raw)
-    st
+    Primitive.send ::File::Stat, :from_raw, Primitive.rb_file_stat(path_of(path), false, true)
   end
 
   # @frozen
@@ -542,10 +533,22 @@ class File < IO
     S_IFSOCK = 0o140000
     S_IXUGO = 0o111
 
+    class << self
+      private
+
+      # @frozen
+      #: (Array[Integer?]) -> File::Stat
+      def from_raw raw
+        st = allocate
+        Primitive.send st, :load, raw
+        st
+      end
+    end
+
     # @frozen
     #: (untyped) -> void
     def initialize path
-      load Primitive.rb_file_stat(File.path(path), true, true)
+      load Primitive.rb_file_stat(::File.path(path), true, true)
     end
 
     # `attr_reader` leaves no `def` for the annotation scanner to attach to, so the
@@ -879,16 +882,13 @@ module Kernel
       return false if raw1.nil?
       raw2 = Primitive.rb_file_stat(f2, true, false)
       return false if raw2.nil?
-      if c == "-"
-        raw1[0] == raw2[0] && raw1[1] == raw2[1]
-      else
-        cmp = raw1[12] <=> raw2[12]
-        cmp = raw1[13] <=> raw2[13] if cmp == 0
-        case c
-        when "=" then cmp == 0
-        when "<" then cmp < 0
-        when ">" then cmp > 0
-        end
+      s1 = Primitive.send(::File::Stat, :from_raw, raw1)
+      s2 = Primitive.send(::File::Stat, :from_raw, raw2)
+      case c
+      when "-" then s1.dev == s2.dev && s1.ino == s2.ino
+      when "=" then (s1 <=> s2) == 0
+      when "<" then (s1 <=> s2) < 0
+      when ">" then (s1 <=> s2) > 0
       end
     else
       raise ArgumentError, "wrong number of arguments (given 3, expected 2)" unless no_file2
@@ -920,18 +920,17 @@ module Kernel
         f1 = ::IO === file1 ? file1 : ::File.path(file1)
         raw = Primitive.rb_file_stat(f1, true, false)
         return c == "s" ? nil : false if raw.nil?
+        st = Primitive.send(::File::Stat, :from_raw, raw)
         case c
-        when "z" then raw[7] == 0
-        when "s" then raw[7] == 0 ? nil : raw[7]
-        when "o" then raw[4] == Primitive.rb_process_ids[1]
-        when "O" then raw[4] == Primitive.rb_process_ids[0]
-        when "G" then Primitive.rb_group_member(raw[5])
+        when "z" then st.zero?
+        when "s" then st.size?
+        when "o" then st.owned?
+        when "O" then st.uid == ::Process.uid
+        when "G" then st.grpowned?
         end
       when "A", "C", "M"
         f1 = ::IO === file1 ? file1 : ::File.path(file1)
-        raw = Primitive.rb_file_stat(f1, true, true)
-        st = ::File::Stat.allocate
-        Primitive.send(st, :load, raw)
+        st = Primitive.send(::File::Stat, :from_raw, Primitive.rb_file_stat(f1, true, true))
         case c
         when "A" then st.atime
         when "C" then st.ctime
