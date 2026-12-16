@@ -3877,3 +3877,56 @@ test "C-API exceptions unwind the active fiber when interleaved fibers yield ins
         res.cast(RString).slice(),
     );
 }
+
+test "GC scans C stacks of suspended fibers and keeps their C handles alive" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        fn allocYieldRead(recv: usize) callconv(.c) usize {
+            // Keep both a fresh handle (whose only root is this C stack), the shared
+            // receiver `recv`, and a global handle (`rb_cString`) live across yield.
+            const c_str = rb_str_new_cstr("kept_on_suspended_fiber_cstack");
+            const c_cls = rb_cString;
+            _ = rb_yield(Value.qnil.raw());
+            if (rb_obj_is_kind_of(c_str, c_cls) != Value.qtrue.raw()) return Value.qfalse.raw();
+            if (rb_obj_is_kind_of(recv, rb_cObject) != Value.qtrue.raw()) return Value.qfalse.raw();
+            return rb_str_dup(c_str);
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_alloc_yield_read", @ptrCast(&Helper.allocYieldRead), 0);
+
+    const res = try vm.evalString(mem,
+        \\# Two concurrently suspended fibers sharing `self` (c_recv) and `rb_cString`
+        \\# across repeated collections (also exercises `-Dgc-verify-barriers`).
+        \\f1 = Fiber.new { c_alloc_yield_read { Fiber.yield(:f1_suspended) } }
+        \\f2 = Fiber.new { c_alloc_yield_read { Fiber.yield(:f2_suspended) } }
+        \\a = f1.resume
+        \\b = f2.resume
+        \\GC.start
+        \\GC.start
+        \\c = f1.resume
+        \\d = f2.resume
+        \\
+        \\# Intermediate suspended fiber (outer -> C -> inner -> GC.start -> outer).
+        \\inner = Fiber.new { GC.start; GC.start; :inner_done }
+        \\outer = Fiber.new { c_alloc_yield_read { inner.resume } }
+        \\e = outer.resume
+        \\
+        \\# Abandoned suspended fiber collects cleanly without crashing or leaking.
+        \\abandoned = Fiber.new { c_alloc_yield_read { Fiber.yield(:bye) } }
+        \\abandoned.resume
+        \\abandoned = nil
+        \\GC.start
+        \\[a, b, c, d, e].inspect
+    );
+    try testing.expectEqualStrings(
+        "[:f1_suspended, :f2_suspended, \"kept_on_suspended_fiber_cstack\", \"kept_on_suspended_fiber_cstack\", \"kept_on_suspended_fiber_cstack\"]",
+        res.cast(RString).slice(),
+    );
+}

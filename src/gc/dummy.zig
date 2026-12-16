@@ -641,7 +641,7 @@ pub const Gc = struct {
     fn verifyEdges(self: *Gc, parent: Value) void {
         const Ctx = struct { gc: *Gc, parent: Value };
         var ctx = Ctx{ .gc = self, .parent = parent };
-        object.forEachReference(parent, &ctx, struct {
+        object.forEachBarrierReference(parent, &ctx, struct {
             fn f(c: *Ctx, slot: *Value) void {
                 c.gc.verifyEdge(c.parent, slot);
             }
@@ -692,7 +692,7 @@ pub const Gc = struct {
     fn reseedSpace(self: *Gc, space: *const Space, comptime adopt: fn (*Gc, *Value) void) void {
         var i = space.starts.next(0, space.hp);
         while (i < space.hp) : (i = space.starts.next(i + 1, space.hp)) {
-            object.forEachReference(space.cell(i), self, adopt);
+            object.forEachBarrierReference(space.cell(i), self, adopt);
         }
     }
 
