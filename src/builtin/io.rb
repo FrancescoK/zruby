@@ -93,6 +93,28 @@ class IO
   }.freeze
   private_constant :WAIT_MODES
 
+  SHELL_KEYWORDS = %w[
+    ! . : break case continue do done elif else esac eval exec exit export
+    fi for if in readonly return set shift then times trap until unset while
+  ].freeze
+  private_constant :SHELL_KEYWORDS
+
+  # @frozen
+  #: (String) -> Array[untyped]?
+  def self.__shell_command cmd
+    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    argv = cmd.b.split(/[ \t]+/n)
+    argv.shift if argv[0] == ""
+    return nil if argv.empty?
+    if argv[0].include?("=") || SHELL_KEYWORDS.include?(argv[0])
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    [nil, argv]
+  end
+  private_class_method :__shell_command
+
   # `wait(events, timeout)` returns the ready events. The older forms, with mode
   # symbols or only a timeout, return the IO.
   # @frozen
@@ -1511,7 +1533,7 @@ module Kernel
   #: (untyped) -> String
   def ` cmd
     cmd = Primitive.coerce_to(cmd, :str)
-    pair = __shell_command(cmd)
+    pair = IO.__send__(:__shell_command, cmd)
     raise Errno::ENOENT, cmd unless pair
     exe = pair[0]
     argv = pair[1]
@@ -1526,24 +1548,6 @@ module Kernel
   end
 
   module_function :`
-
-  # @frozen
-  #: (String) -> Array[untyped]?
-  def __shell_command cmd
-    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-      return ["/bin/sh", ["sh", "-c", cmd]]
-    end
-    argv = cmd.b.split(/[ \t]+/n)
-    argv.shift if argv[0] == ""
-    return nil if argv.empty?
-    if argv[0].include?("=") || %w[
-      ! . : break case continue do done elif else esac eval exec exit export
-      fi for if in readonly return set shift then times trap until unset while
-    ].include?(argv[0])
-      return ["/bin/sh", ["sh", "-c", cmd]]
-    end
-    [nil, argv]
-  end
 
   # @frozen
   #: (*untyped, ?exception: untyped, **untyped) -> bool?
@@ -1589,7 +1593,7 @@ module Kernel
       if !args.empty?
         argv = [cmd]
       else
-        pair = __shell_command(cmd)
+        pair = IO.__send__(:__shell_command, cmd)
         unless pair
           raise Errno::ENOENT, cmd if exception
           return nil
@@ -1759,7 +1763,7 @@ module Kernel
   end
 
   module_function :open, :system, :exec, :spawn
-  private :__shell_command, :__run_command, :__spawn_redirect, :__spawn_redirect_fd, :__spawn_redirect_source
+  private :__run_command, :__spawn_redirect, :__spawn_redirect_fd, :__spawn_redirect_source
 end
 
 STDERR.sync = true

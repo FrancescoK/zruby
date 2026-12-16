@@ -27,8 +27,11 @@ module Signal
     signo = Primitive.rb_signal_number(sig)
 
     kind = :ruby
-    command = command.to_s if command.is_a?(Symbol)
-    command = String.try_convert(command) || command unless command.nil? || Primitive.rb_builtin_is_string(command)
+    if command.is_a?(Symbol)
+      command = command.to_s
+    elsif !command.nil? && !Primitive.rb_builtin_is_string(command)
+      command = String.try_convert(command) || command
+    end
     if command.nil?
       # Ignored, like "IGNORE", but the next `trap` answers nil rather than a name.
       kind = :ignore_nil
@@ -77,6 +80,8 @@ module Process
       if Primitive.rb_builtin_is_string(sig) && sig.start_with?("-")
         negative = true
         sig = sig[1..]
+        # Reject a second leading `-` (e.g. `"--HUP"`) as unsupported here rather
+        # than letting `rb_signal_number` report `"negative signal name"`.
         raise ArgumentError, "unsupported signal 'SIG#{sig}'" if sig.start_with?("-")
       end
     end

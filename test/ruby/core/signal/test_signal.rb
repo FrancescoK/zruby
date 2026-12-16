@@ -82,4 +82,11 @@ class TestSignal < ZRuby::TestCase
     err = assert_raise(ArgumentError) { Signal.trap :PROF, "DEFAULT" }
     assert_equal "can't trap reserved signal: SIGPROF", err.message
   end
+
+  def test_io_popen_direct_exec_and_empty_command
+    assert_raise(Errno::ENOENT) { IO.popen("") {} }
+    assert_raise(Errno::ENOENT) { IO.popen("   ") {} }
+    assert_equal "hello\n", IO.popen("echo hello", &:read)
+    assert_equal "hi\n", IO.popen("echo hi | cat", &:read)
+  end
 end
