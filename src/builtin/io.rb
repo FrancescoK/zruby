@@ -475,7 +475,12 @@ class IO
       end
     end
 
-    argv ||= ["/bin/sh", "-c", cmd_str]
+    unless argv
+      pair = __shell_command(cmd_str)
+      raise Errno::ENOENT, cmd_str unless pair
+      exe = pair[0]
+      argv = pair[1]
+    end
     env_pairs = nil
     if env
       env_pairs = []
@@ -1506,22 +1511,10 @@ module Kernel
   #: (untyped) -> String
   def ` cmd
     cmd = Primitive.coerce_to(cmd, :str)
-    exe = nil
-    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-      exe = "/bin/sh"
-      argv = ["sh", "-c", cmd]
-    else
-      argv = cmd.b.split(/[ \t]+/n)
-      argv.shift if argv[0] == ""
-      raise Errno::ENOENT, cmd if argv.empty?
-      if argv[0].include?("=") || %w[
-        ! . : break case continue do done elif else esac eval exec exit export
-        fi for if in readonly return set shift then times trap until unset while
-      ].include?(argv[0])
-        exe = "/bin/sh"
-        argv = ["sh", "-c", cmd]
-      end
-    end
+    pair = __shell_command(cmd)
+    raise Errno::ENOENT, cmd unless pair
+    exe = pair[0]
+    argv = pair[1]
     $stdout.flush
     $stderr.flush
     io = Primitive.rb_builtin_io_popen(IO, argv, exe, nil, "r", nil, false, false)
@@ -1533,6 +1526,24 @@ module Kernel
   end
 
   module_function :`
+
+  # @frozen
+  #: (String) -> Array[untyped]?
+  def __shell_command cmd
+    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    argv = cmd.b.split(/[ \t]+/n)
+    argv.shift if argv[0] == ""
+    return nil if argv.empty?
+    if argv[0].include?("=") || %w[
+      ! . : break case continue do done elif else esac eval exec exit export
+      fi for if in readonly return set shift then times trap until unset while
+    ].include?(argv[0])
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    [nil, argv]
+  end
 
   # @frozen
   #: (*untyped, ?exception: untyped, **untyped) -> bool?
@@ -1577,23 +1588,14 @@ module Kernel
       name = cmd
       if !args.empty?
         argv = [cmd]
-      elsif cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-        exe = "/bin/sh"
-        argv = ["sh", "-c", cmd]
       else
-        argv = cmd.b.split(/[ \t]+/n)
-        argv.shift if argv[0] == ""
-        if argv.empty?
+        pair = __shell_command(cmd)
+        unless pair
           raise Errno::ENOENT, cmd if exception
           return nil
         end
-        if argv[0].include?("=") || %w[
-          ! . : break case continue do done elif else esac eval exec exit export
-          fi for if in readonly return set shift then times trap until unset while
-        ].include?(argv[0])
-          exe = "/bin/sh"
-          argv = ["sh", "-c", cmd]
-        end
+        exe = pair[0]
+        argv = pair[1]
       end
     end
     args.each { |a| argv << Primitive.coerce_to(a, :str) }
@@ -1757,7 +1759,7 @@ module Kernel
   end
 
   module_function :open, :system, :exec, :spawn
-  private :__run_command, :__spawn_redirect, :__spawn_redirect_fd, :__spawn_redirect_source
+  private :__shell_command, :__run_command, :__spawn_redirect, :__spawn_redirect_fd, :__spawn_redirect_source
 end
 
 STDERR.sync = true
