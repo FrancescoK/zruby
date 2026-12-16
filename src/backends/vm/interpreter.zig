@@ -2298,7 +2298,10 @@ pub const VM = struct {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
-                self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const aliased = self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                aliased catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -2886,7 +2889,10 @@ pub const VM = struct {
                 const x: InvokeBuiltin = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
                 self.ec.fp = fp;
-                const result = primitive.table[x.index].func(self.rt, regs[0..x.argc]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const called = primitive.table[x.index].func(self.rt, regs[0..x.argc]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                const result = called catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3484,7 +3490,10 @@ pub const VM = struct {
                 // Through `intoHandler`, not a bare `try`: defining on a frozen class
                 // raises, and a raise that skips the rescue table is uncatchable.
                 const cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3497,7 +3506,10 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 // Defines on `recv`'s singleton class; `cref` is the method body's
                 // lexical scope. Both read before the allocating call.
-                self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };

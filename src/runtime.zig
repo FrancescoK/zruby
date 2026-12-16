@@ -1596,8 +1596,15 @@ pub const Runtime = struct {
             .string => if (!v.isNil() and !v.isString()) {
                 return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
             },
-            .string_or_regexp => if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
-                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+            .string_or_regexp => {
+                if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
+                    return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
+                }
+                if (!v.isNil()) {
+                    const msg = try std.fmt.allocPrint(self.mem, "non-nil '{s}' is deprecated", .{display_name});
+                    defer self.mem.free(msg);
+                    try self.warnCategory("deprecated", msg);
+                }
             },
             .writer => {
                 if (!try RObject.respondTo(self, held.get(), Value.fromSymbolId(.write), false)) {
@@ -2038,7 +2045,24 @@ pub const Runtime = struct {
         // change's entry only points at the method above.
         if (cls.get().cast(RClass).final and spec != .zsuper and !self.relaxed) entry.get().cast(RMethod).lock = .final;
 
+        const warn_perf_redef = !self.booting and self.relaxed and switch (spec) {
+            .zsuper, .native, .cext, .frame_special => false,
+            else => if (self.findInstanceMethod(cls.get(), id)) |existing| blk: {
+                const m = existing.cast(RMethod);
+                break :blk m.owner == cls.get() and m.lock != .none;
+            } else false,
+        };
+
         try self.methodTableSet(cls.get(), id, entry.get());
+
+        if (warn_perf_redef) {
+            var obuf: [128]u8 = undefined;
+            const owner_name = cls.get().cast(RClass).class2name(&obuf);
+            const method_name = self.id2name(id);
+            const msg = try std.fmt.allocPrint(self.mem, "Redefining '{s}#{s}' disables interpreter and JIT optimizations", .{ owner_name, method_name });
+            defer self.mem.free(msg);
+            try self.warnCategory("performance", msg);
+        }
 
         // A final method can't land above something that already overrides it.
         const made = entry.get().cast(RMethod);
@@ -3741,6 +3765,32 @@ pub const Runtime = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.NotImplemented => {},
         };
+    }
+
+    /// Emits a categorized warning through `Warning.emit_category` with the first
+    /// non-internal Ruby caller frame's location, honoring `$VERBOSE` and `Warning[category]`.
+    pub fn warnCategory(self: *Runtime, category: []const u8, message: []const u8) Error!void {
+        if (self.booting or self.mWarning == Value.absent) return;
+        if (self.globalGet(.@"$VERBOSE") == Value.qnil) return;
+
+        const scope = self.newScope();
+        defer scope.release();
+
+        const cat_sym = Value.fromSymbolId(try self.intern(category));
+        if (!(try self.callRuby(self.mWarning, "[]", &.{cat_sym})).isTruthy()) return;
+
+        const infos = try interp.resolveStack(self.mem, self.ec());
+        defer self.mem.free(infos);
+        const at: ?interp.FrameInfo = for (infos) |info| {
+            const p = info.path orelse continue;
+            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
+        } else null;
+
+        const msg_val = scope.holdRef(try self.newString(message));
+        const path_val = scope.holdRef(if (at) |a| try self.newString(self.id2name(a.path.?)) else Value.qnil);
+        const line_val = if (at) |a| if (a.line) |l| Value.fromInt(@intCast(l)) else Value.qnil else Value.qnil;
+        const method_id = try self.intern("emit_category");
+        _ = try self.dispatch(method_id, self.mWarning, &.{ cat_sym, msg_val.get(), path_val.get(), line_val });
     }
 
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {
