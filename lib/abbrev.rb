@@ -1,9 +1,16 @@
 # frozen_string_literal: true
 
+# Adapted for ZRuby from the abbrev gem (0.1.2).
+#
+# Copyright (c) 2001,2003 Akinori MUSHA <knu@iDaemons.org>
+#
+# All rights reserved.  You can redistribute and/or modify it under
+# the same terms as Ruby.
+
 module Abbrev
   VERSION = "0.1.2"
 
-  #: (untyped, ?untyped) -> Hash[String, String]
+  #: (untyped, ?untyped) -> Hash[untyped, untyped]
   def abbrev words, pattern = nil
     table = {}
     seen = Hash.new(0)
@@ -14,11 +21,8 @@ module Abbrev
 
     words.each do |word|
       next if word.empty?
-      len = word.size
-      while len > 0
+      word.size.downto(1) do |len|
         abbrev = word[0, len]
-        len -= 1
-
         next if pattern && pattern !~ abbrev
 
         case seen[abbrev] += 1
@@ -45,7 +49,7 @@ module Abbrev
 end
 
 class Array
-  #: (?untyped) -> Hash[String, String]
+  #: (?untyped) -> Hash[untyped, untyped]
   def abbrev pattern = nil
     Abbrev.abbrev self, pattern
   end
