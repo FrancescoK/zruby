@@ -2,6 +2,7 @@
 
 require_relative "../../helper"
 require "csv"
+require "pathname"
 require "tempfile"
 
 class TestCSV < ZRuby::TestCase
@@ -302,5 +303,278 @@ class TestCSV < ZRuby::TestCase
     buf = +""
     CSV(buf) { |csv| csv << ["k", "v"] }
     assert_equal "k,v\n", buf
+  end
+
+  def test_pathname_and_path_like_open
+    Tempfile.create(["zruby_csv_pn", ".csv"]) do |f|
+      f.write "name,val\nx,10\ny,20\n"
+      f.close
+
+      pn = Pathname.new(f.path)
+      assert_equal [["name", "val"], ["x", "10"], ["y", "20"]], CSV.read(pn)
+      assert_equal [10, 20], CSV.table(pn)[:val]
+      rows = []
+      CSV.foreach(pn, headers: true, converters: :integer) { |r| rows << r.to_h }
+      assert_equal [{"name" => "x", "val" => 10}, {"name" => "y", "val" => 20}], rows
+      CSV.open(pn, "r") { |csv| assert_equal ["name", "val"], csv.shift }
+
+      path_like = Object.new
+      target_path = f.path
+      path_like.define_singleton_method(:to_path) { target_path }
+      path_like.define_singleton_method(:read) { raise "should open via to_path, not read" }
+      assert_equal [["name", "val"], ["x", "10"], ["y", "20"]], CSV.read(path_like)
+    end
+  end
+
+  def test_encoding_options_and_csv_encoding
+    c_bin = CSV.new("a,b\n", encoding: "ASCII-8BIT")
+    assert_equal Encoding::BINARY, c_bin.encoding
+    assert_equal [Encoding::BINARY, Encoding::BINARY], c_bin.shift.map(&:encoding)
+
+    c_enc_obj = CSV.new("a,b\n", encoding: Encoding::BINARY)
+    assert_equal Encoding::BINARY, c_enc_obj.encoding
+
+    c_pair = CSV.new("a,b\n", encoding: "ASCII-8BIT:UTF-8")
+    assert_equal Encoding::UTF_8, c_pair.encoding
+
+    c_ext_int = CSV.new("a,b\n", external_encoding: "ASCII-8BIT", internal_encoding: "UTF-8")
+    assert_equal Encoding::UTF_8, c_ext_int.encoding
+    assert_equal Encoding::BINARY, CSV.new(Object.new, internal_encoding: "ASCII-8BIT").encoding
+
+    gen_bin = CSV.generate(encoding: "ASCII-8BIT") { |c| c << ["a", "b"] }
+    assert_equal "a,b\n", gen_bin
+    assert_equal Encoding::BINARY, gen_bin.encoding
+
+    gen_buf = +""
+    CSV.generate(gen_buf, encoding: "ASCII-8BIT") { |c| c << ["a", "b"] }
+    assert_equal Encoding::BINARY, gen_buf.encoding
+
+    line_bin = CSV.generate_line(["a", "b"], encoding: "ASCII-8BIT")
+    assert_equal Encoding::BINARY, line_bin.encoding
+
+    bin_field = +"a"
+    bin_field.force_encoding "ASCII-8BIT"
+    assert_equal Encoding::BINARY, CSV.generate_line([bin_field, "b"]).encoding
+
+    # CSV#encoding prefers @io.internal_encoding over @io.external_encoding
+    io_both = Object.new
+    io_both.define_singleton_method(:internal_encoding) { Encoding::UTF_8 }
+    io_both.define_singleton_method(:external_encoding) { Encoding::BINARY }
+    assert_equal Encoding::UTF_8, CSV.new(io_both).encoding
+
+    io_ext = Object.new
+    io_ext.define_singleton_method(:internal_encoding) { nil }
+    io_ext.define_singleton_method(:external_encoding) { Encoding::BINARY }
+    assert_equal Encoding::BINARY, CSV.new(io_ext).encoding
+  end
+
+  def test_strip_validation_and_multibyte_delimiters
+    err = assert_raise(ArgumentError) { CSV.new "", strip: "" }
+    assert_equal ":strip must not be an empty String", err.message
+
+    assert_raise(ArgumentError) { CSV.new "", strip: "ab" }
+    [" ", "  ", ", ", "\t", "\v", "\f", " \t"].each do |sep|
+      assert_raise(ArgumentError) { CSV.new "", strip: true, col_sep: sep }
+    end
+    assert_raise(ArgumentError) { CSV.new "", strip: "_", col_sep: ",_" }
+
+    assert_equal [["a", "b"]], CSV.parse("\va\v,\fb\f\n", strip: true)
+    assert_equal [["a\0", "b"]], CSV.parse(" a\0 , b \n", strip: true)
+    assert_equal [["あ", "い、う"]], CSV.parse("　あ　、　§い、う§　\n", col_sep: "、", quote_char: "§", strip: "　")
+    assert_equal [['"a"b', "c"]], CSV.parse(' "a" b , c ', strip: true, liberal_parsing: true)
+  end
+
+  def test_skip_lines_match_only_and_field_size_before_substitution
+    matcher = Object.new
+    matcher.define_singleton_method(:match) { |line| line.start_with? "#" }
+    assert_equal [["a", "b"]], CSV.parse("#comment\na,b\n", skip_lines: matcher)
+
+    # String skip_lines uses literal substring match, not Regexp
+    assert_equal "^#", CSV.new("", skip_lines: "^#").skip_lines
+    assert_equal [["#comment"], ["a", "b"]], CSV.parse("#comment\na,b\n", skip_lines: "^#")
+    assert_equal [["a", "b"]], CSV.parse("[header]\na,b\n", skip_lines: "[")
+    assert_equal [], CSV.parse("a,b\n", skip_lines: "")
+
+    assert_equal [["12345"]], CSV.parse('""', empty_value: "12345", max_field_size: 2)
+    assert_equal [["12345", "12345"]], CSV.parse(",", nil_value: "12345", max_field_size: 2)
+    assert_raise(CSV::MalformedCSVError) { CSV.parse '"123"', max_field_size: 2 }
+    assert_raise(CSV::MalformedCSVError) { CSV.parse "  abc  ", strip: true, field_size_limit: 3 }
+  end
+
+  def test_converters_header_converters_and_write_converters
+    # convert / header_convert return internal array
+    csv = CSV.new("")
+    c1 = csv.convert(:integer)
+    c2 = csv.convert(:float)
+    assert_same c1, c2
+    assert_equal 2, c1.length
+
+    hc1 = csv.header_convert(:downcase)
+    hc2 = csv.header_convert(:symbol)
+    assert_same hc1, hc2
+    assert_equal 2, hc1.length
+
+    # convert_headers stops when value becomes non-String
+    seen_hdr = []
+    tbl = CSV.parse("A,B\n1,2\n", headers: true, header_converters: [:symbol, ->(h) {
+      seen_hdr << h
+      h.to_s.upcase
+    }])
+    assert_equal %i[a b], tbl.headers
+    assert_equal [], seen_hdr
+
+    # write_converters run AFTER write_nil_value / write_empty_value and pass FieldInfo for arity != 1
+    log = []
+    out = CSV.generate_line([nil, "", "X"],
+      write_nil_value: "NIL",
+      write_empty_value: "EMP",
+      write_converters: ->(f, info) {
+        log << [f, info.index, info.line, info.header, info.quoted?]
+        f.downcase
+      })
+    assert_equal "nil,emp,x\n", out
+    assert_equal [["NIL", 0, 1, nil, false], ["EMP", 1, 1, nil, false], ["X", 2, 1, nil, false]], log
+
+    # auto-written headers skip write_converters; data row starts at line 2
+    hdr_log = []
+    hdr_out = CSV.generate(headers: %w[H1 H2], write_headers: true, write_converters: ->(f, info) {
+      hdr_log << [f, info.line]
+      f.downcase
+    }) { |c| c << %w[A B] }
+    assert_equal "H1,H2\na,b\n", hdr_out
+    assert_equal [["A", 2], ["B", 2]], hdr_log
+
+    # write_converters stop chain when converter returns non-String
+    assert_equal "123\n", CSV.generate_line(["a"], write_converters: [->(_) { 123 }, ->(v) { "#{v}!" }])
+
+    # write_nil_value: "" does NOT fall through into write_empty_value
+    assert_equal "\"\",EMP\n", CSV.generate_line([nil, ""], write_nil_value: "", write_empty_value: "EMP")
+    assert_equal ",EMP\n", CSV.generate_line([nil, ""], write_nil_value: "", write_empty_value: "EMP", quote_empty: false)
+    assert_equal "\"\",\"EMP\"\n", CSV.generate_line([nil, ""], write_nil_value: "", write_empty_value: "EMP", force_quotes: true)
+  end
+
+  def test_row_table_parity_and_strict_mode_duck_types
+    # Row#fetch KeyError message matches CRuby (unquoted header)
+    row = CSV::Row.new(["a", "b", "a"], [1, 2, 3])
+    err = assert_raise(KeyError) { row.fetch "z" }
+    assert_equal "key not found: z", err.message
+    err_sym = assert_raise(KeyError) { row.fetch :z }
+    assert_equal "key not found: z", err_sym.message
+
+    # Row#to_h with block yields every entry including duplicate headers
+    yielded = []
+    mapped = row.to_h do |k, v|
+      yielded << [k, v]
+      ["#{k}_#{yielded.size}", v]
+    end
+    assert_equal [["a", 1], ["b", 2], ["a", 1]], yielded
+    assert_equal({"a_1" => 1, "b_2" => 2, "a_3" => 1}, mapped)
+    assert_raise(TypeError) { row.to_h { 123 } }
+    assert_raise(ArgumentError) { row.to_h { [:only_one] } }
+
+    # Table#length always returns @table.length; headers: false -> []
+    t2 = CSV::Table.new([CSV::Row.new(["a", "b", "c"], [1, 2, 3]), CSV::Row.new(["a", "b", "c"], [4, 5, 6])])
+    assert_equal 2, t2.length
+    assert_equal 2, t2.by_col.length
+    assert_equal 2, t2.by_col.size
+    assert_equal 2, t2.by_row.length
+    assert_equal 0, CSV::Table.new([], headers: true).by_col.length
+    assert_equal [], CSV::Table.new([], headers: false).headers
+
+    # Table#to_csv(limit:) and Table#inspect(limit: 5)
+    t_many = CSV::Table.new((1..7).map { |i| CSV::Row.new(["a"], [i]) })
+    assert_equal "a\n1\n2\n", t_many.to_csv(limit: 2)
+    assert_equal "1\n2\n", t_many.to_csv(write_headers: false, limit: 2)
+    assert_equal "a\n", t_many.to_csv(limit: 0)
+    assert_equal "a\n1\n2\n3\n4\n5\n6\n", t_many.to_csv(limit: -2)
+    assert_equal "a\n", t_many.to_csv(limit: -100)
+    assert_equal "#<CSV::Table mode:col_or_row row_count:8>\na\n1\n2\n3\n4\n5\n", t_many.inspect
+
+    # Strict-mode duck-typed inputs without checkdecl failure
+    custom_row = Object.new
+    custom_row.define_singleton_method(:to_a) { [1, 2] }
+    buf = +""
+    CSV.new(buf) << custom_row
+    assert_equal "1,2\n", buf
+
+    duck_rows = Object.new
+    duck_rows.define_singleton_method(:first) { nil }
+    duck_rows.define_singleton_method(:values_at) { |*_| :custom_vals }
+    duck_rows.define_singleton_method(:==) { |_| :custom_eq }
+    duck_rows.define_singleton_method(:empty?) { :custom_empty }
+    duck_rows.define_singleton_method(:length) { :custom_len }
+    duck_tbl = CSV::Table.new(duck_rows).by_row!
+    assert_equal :custom_vals, duck_tbl.values_at(0)
+    assert_equal :custom_eq, duck_tbl == []
+    assert_equal :custom_empty, duck_tbl.empty?
+    assert_equal :custom_len, duck_tbl.length
+  end
+
+  def test_streaming_pipe_and_incremental_pos
+    # Open IO.pipe: shift returns complete records immediately without waiting for writer EOF,
+    # and passes an explicit "\n" separator to gets (never relying on global $/)
+    r, w = IO.pipe
+    w.sync = true
+    gets_args = []
+    spy_io = Object.new
+    spy_io.define_singleton_method :gets do |*args|
+      gets_args << args
+      r.gets(*args)
+    end
+    begin
+      csv = CSV.new(spy_io)
+      w.write "a,b\n"
+      assert_equal ["a", "b"], csv.shift
+      assert_equal [["\n"]], gets_args
+      assert_equal false, csv.eof?
+
+      w.write "\"c\nd\",e\n"
+      assert_equal ["c\nd", "e"], csv.shift
+      assert_equal false, csv.eof?
+
+      w.close
+      assert_nil csv.shift
+      assert_equal true, csv.eof?
+    ensure
+      r.close
+    end
+
+    # detect_row_sep respects pos= on String-backed CSV
+    c_sep = CSV.new("a,b\nc,d\r\n")
+    c_sep.pos = 4
+    assert_equal "\r\n", c_sep.row_sep
+
+    # CR-only File with multiple records and multiline quoted fields (read-ahead + sync_io_pos)
+    Tempfile.create(["zruby_csv_cr", ".csv"]) do |f|
+      path = f.path
+      f.close
+
+      File.write path, "a,b\rc,d\r"
+      assert_equal [["a", "b"], ["c", "d"]], CSV.read(path)
+
+      File.write path, "a,b\r\"c\nd\",e\r"
+      assert_equal [["a", "b"], ["c\nd", "e"]], CSV.read(path)
+    end
+
+    # Tempfile.new eof? after reading final row
+    tf = Tempfile.new(["zruby_csv_tf", ".csv"])
+    begin
+      tf.write "a,b\n"
+      tf.rewind
+      tf_csv = CSV.new(tf)
+      assert_equal ["a", "b"], tf_csv.shift
+      assert_equal true, tf_csv.eof?
+    ensure
+      tf.close!
+    end
+
+    # Incremental byte_pos accuracy across skip_lines, skip_blanks, UTF-8, and quoted fields
+    data = "#skip\nあ,b\n\n\"c\nd\",e\n"
+    c = CSV.new(data, skip_lines: /\A#/, skip_blanks: true)
+    assert_equal ["あ", "b"], c.shift
+    assert_equal "#skip\nあ,b\n".bytesize, c.pos
+    assert_equal ["c\nd", "e"], c.shift
+    assert_equal data.bytesize, c.pos
+    assert_equal true, c.eof?
   end
 end

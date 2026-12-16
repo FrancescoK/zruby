@@ -52,7 +52,7 @@ class CSV
       elsif block_given?
         yield header
       elsif varargs.empty?
-        raise KeyError, "key not found: #{header.inspect}"
+        raise KeyError, "key not found: #{header}"
       else
         varargs.first
       end
@@ -177,10 +177,25 @@ class CSV
     end
 
     #: () ?{ (untyped, untyped) -> untyped } -> Hash[untyped, untyped]
-    def to_h &block
+    def to_h
       hash = {}
-      each { |key, value| hash[key] = value unless hash.key?(key) }
-      block ? hash.to_h(&block) : hash
+      if block_given?
+        each do |key, _value|
+          result = yield(key, self[key])
+          result_array = Array.try_convert(result)
+          raise TypeError, "wrong element type #{result.class} (expected array)" if result_array.nil?
+          raise ArgumentError, "wrong array length (expected 2, was #{result_array.size})" unless result_array.size == 2
+
+          k, v = result_array
+          next if hash.key?(k)
+
+          k.freeze if k.is_a?(String) && !k.frozen?
+          hash[k] = v
+        end
+      else
+        each { |key, value| hash[key] = value unless hash.key?(key) }
+      end
+      hash
     end
 
     alias to_hash to_h

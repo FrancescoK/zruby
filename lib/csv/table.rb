@@ -10,7 +10,7 @@ class CSV
     def initialize array_of_rows, headers: nil
       @table = array_of_rows
       @mode = :col_or_row
-      @headers = headers.nil? ? (@table.first ? @table.first.headers : []) : headers
+      @headers = headers || (@table.first ? @table.first.headers : [])
     end
 
     attr_reader :mode
@@ -149,7 +149,7 @@ class CSV
       self
     end
 
-    #: (*untyped) -> Array[untyped]
+    #: (*untyped) -> untyped
     def values_at *indices_or_headers
       if @mode == :row || (@mode == :col_or_row && indices_or_headers.all? { |i| i.is_a?(Integer) || i.is_a?(Range) })
         @table.values_at(*indices_or_headers)
@@ -169,7 +169,7 @@ class CSV
       self
     end
 
-    #: (untyped) -> bool
+    #: (untyped) -> untyped
     def == other
       return @table == other.table if other.is_a?(CSV::Table)
       @table == other
@@ -184,13 +184,20 @@ class CSV
       array
     end
 
-    #: (?write_headers: untyped, **untyped) -> String
-    def to_csv write_headers: true, **options
-      array = write_headers ? [headers.to_csv(**options)] : []
-      @table.each do |row|
-        array << row.fields.to_csv(**options) unless row.header_row?
+    #: (?write_headers: untyped, ?limit: untyped, **untyped) -> String
+    def to_csv write_headers: true, limit: nil, **options
+      CSV.generate(**options) do |csv|
+        csv << headers if write_headers
+        rows = if limit.nil?
+          @table
+        else
+          n = (limit < 0) ? @table.size + 1 + limit : limit
+          (n > 0) ? @table.first(n) : []
+        end
+        rows.each do |row|
+          csv << row.fields unless row.header_row?
+        end
       end
-      array.join
     end
 
     alias to_s to_csv
@@ -208,21 +215,25 @@ class CSV
       end
     end
 
-    #: () -> bool
+    #: () -> untyped
     def empty?
       @table.empty?
     end
 
-    #: () -> Integer
+    #: () -> untyped
     def length
-      (@mode == :col) ? headers.length : @table.length
+      @table.length
     end
 
     alias size length
 
     #: () -> String
     def inspect
-      "#<#{self.class} mode:#{@mode} row_count:#{to_a.size}>\n#{to_csv}"
+      row_count = 1 + @table.count { |row| !row.header_row? }
+      inspected = +"#<#{self.class} mode:#{@mode} row_count:#{row_count}>"
+      summary = to_csv(limit: 5)
+      inspected << "\n" << summary if summary.encoding.ascii_compatible?
+      inspected
     end
   end
 end
