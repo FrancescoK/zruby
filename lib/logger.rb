@@ -2,7 +2,6 @@
 
 require "fiber"
 require "monitor"
-require "rbconfig"
 
 require_relative "logger/version"
 require_relative "logger/formatter"
@@ -15,7 +14,7 @@ class Logger
 
   include Severity
 
-  #: () -> Integer?
+  #: () -> untyped
   def level
     level_override[level_key] || @level
   end

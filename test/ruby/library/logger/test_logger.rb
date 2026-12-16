@@ -321,4 +321,18 @@ class TestLogger < ZRuby::TestCase
       refute rotated.empty?
     end
   end
+
+  def test_subclass_custom_non_integer_level
+    silent_cls = Class.new(Logger) do
+      def initialize io
+        super
+        @level = Float::INFINITY
+      end
+    end
+    io = StringIO.new
+    logger = silent_cls.new(io)
+    assert_equal Float::INFINITY, logger.level
+    assert_equal true, logger.fatal("silenced")
+    assert_equal "", io.string
+  end
 end

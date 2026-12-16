@@ -147,7 +147,7 @@ class Logger
 
     def add_log_header file
       if file.size == 0
-        file.write "# Logfile created on %s by %s\n" % [Time.now.to_s, Logger::ProgName]
+        file.write "# Logfile created on #{Time.now} by #{Logger::ProgName}\n"
       end
     end
 
