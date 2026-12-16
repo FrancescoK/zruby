@@ -14,8 +14,10 @@ module Abbrev
 
     words.each do |word|
       next if word.empty?
-      word.size.downto 1 do |len|
-        abbrev = word[0...len]
+      len = word.size
+      while len > 0
+        abbrev = word[0, len]
+        len -= 1
 
         next if pattern && pattern !~ abbrev
 

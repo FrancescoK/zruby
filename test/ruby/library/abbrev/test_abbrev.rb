@@ -115,10 +115,11 @@ class TestAbbrev < ZRuby::TestCase
   end
 
   def test_pattern_edge_cases_and_three_way_collision
-    # "abc", "abd", "abe" all share "ab" and "a" (seen reaches 3)
+    # "abc", "abd", "abe" all share "ab" and "a" (seen reaches 3);
+    # trailing "xyz" verifies `break` exits only the inner prefix loop
     assert_equal(
-      {"abc" => "abc", "abd" => "abd", "abe" => "abe"},
-      Abbrev.abbrev(%w[abc abd abe])
+      {"abc" => "abc", "abd" => "abd", "abe" => "abe", "xyz" => "xyz", "xy" => "xyz", "x" => "xyz"},
+      Abbrev.abbrev(%w[abc abd abe xyz])
     )
     assert_equal(
       {"abc" => "abc", "abd" => "abd", "abe" => "abe"},
