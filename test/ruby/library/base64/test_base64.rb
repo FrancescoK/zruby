@@ -16,7 +16,7 @@ class TestBase64 < ZRuby::TestCase
 
     klass = Class.new { include Base64 }
     inst = klass.new
-    assert_raise(NoMethodError) { inst.strict_encode64("HI") }
+    assert_raise(NoMethodError) { inst.strict_encode64 "HI" }
     assert_equal "SEk=", inst.send(:strict_encode64, "HI")
     assert_equal "HI", inst.send(:strict_decode64, "SEk=")
     assert_equal "MQ", inst.send(:urlsafe_encode64, "1", padding: false)
@@ -48,8 +48,8 @@ class TestBase64 < ZRuby::TestCase
     to_str = Object.new
     def to_str.to_str = "HI"
     assert_equal "SEk=\n", Base64.encode64(to_str)
-    assert_raise(TypeError) { Base64.encode64(123) }
-    assert_raise(NoMethodError) { Base64.decode64(123) }
+    assert_raise(TypeError) { Base64.encode64 123 }
+    assert_raise(NoMethodError) { Base64.decode64 123 }
   end
 
   def test_strict_encode64_and_decode64
@@ -69,11 +69,11 @@ class TestBase64 < ZRuby::TestCase
     all_bytes = (0..255).to_a.pack("C*")
     assert_equal all_bytes, Base64.strict_decode64(Base64.strict_encode64(all_bytes))
 
-    assert_raise(ArgumentError) { Base64.strict_decode64("SEk=\n") }
-    assert_raise(ArgumentError) { Base64.strict_decode64("SEk=\r") }
-    assert_raise(ArgumentError) { Base64.strict_decode64("%3D") }
-    assert_raise(ArgumentError) { Base64.strict_decode64("MR==") }
-    assert_raise(ArgumentError) { Base64.strict_decode64("====") }
+    assert_raise(ArgumentError) { Base64.strict_decode64 "SEk=\n" }
+    assert_raise(ArgumentError) { Base64.strict_decode64 "SEk=\r" }
+    assert_raise(ArgumentError) { Base64.strict_decode64 "%3D" }
+    assert_raise(ArgumentError) { Base64.strict_decode64 "MR==" }
+    assert_raise(ArgumentError) { Base64.strict_decode64 "====" }
   end
 
   def test_urlsafe_encode64_and_decode64
@@ -110,7 +110,7 @@ class TestBase64 < ZRuby::TestCase
     assert_equal "1", Base64.urlsafe_decode64("MQ==")
     assert_equal "12", Base64.urlsafe_decode64("MTI")
     assert_equal "", Base64.urlsafe_decode64("")
-    assert_raise(ArgumentError) { Base64.urlsafe_encode64("1", bad: true) }
+    assert_raise(ArgumentError) { Base64.urlsafe_encode64 "1", bad: true }
 
     # CRuby base64 0.3.0 translates -_ -> +/ without rejecting existing + /
     assert_equal "\xFB\xEF\xBE".b, Base64.urlsafe_decode64("++++")
@@ -120,18 +120,55 @@ class TestBase64 < ZRuby::TestCase
     assert_equal "\xFB\xEF\xBE".b, Base64.urlsafe_decode64("--++")
 
     # Invalid length, bad padding, non-zero unused bits, non-ASCII, non-String
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("+") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("/") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("M") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("MQ=") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("MQ===") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("MR") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("MTJ") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("a-b=") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("MQ==\n") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("====") }
-    assert_raise(ArgumentError) { Base64.urlsafe_decode64("\xFF".b) }
-    assert_raise(NoMethodError) { Base64.urlsafe_decode64(123) }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "+" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "/" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "M" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "MQ=" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "MQ===" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "MR" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "MTJ" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "a-b=" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "MQ==\n" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "====" }
+    assert_raise(ArgumentError) { Base64.urlsafe_decode64 "\xFF".b }
+    assert_raise(NoMethodError) { Base64.urlsafe_decode64 123 }
+  end
+
+  def test_strict_mode_duck_typing_and_subclass_overrides
+    duck = Object.new
+    def duck.unpack1(fmt) = [:unpacked, fmt]
+    assert_equal [:unpacked, "m"], Base64.decode64(duck)
+    assert_equal [:unpacked, "m0"], Base64.strict_decode64(duck)
+
+    calls = []
+    custom_encoded = Object.new
+    custom_encoded.define_singleton_method :chomp! do |suffix|
+      calls << [:chomp!, suffix]
+      nil
+    end
+    custom_encoded.define_singleton_method :tr! do |from, to|
+      calls << [:tr!, from, to]
+      nil
+    end
+
+    klass = Class.new do
+      include Base64
+
+      define_method(:strict_encode64) { |_bin| custom_encoded }
+      define_method(:strict_decode64) { |str| [:decoded, str] }
+    end
+    inst = klass.new
+
+    assert_same custom_encoded, inst.send(:urlsafe_encode64, "1", padding: false)
+    assert_equal [[:chomp!, "=="], [:chomp!, "="], [:tr!, "+/", "-_"]], calls
+    calls.clear
+
+    assert_same custom_encoded, inst.send(:urlsafe_encode64, "1", padding: true)
+    assert_equal [[:tr!, "+/", "-_"]], calls
+
+    assert_equal [:decoded, "MQ=="], inst.send(:urlsafe_decode64, "MQ")
+    assert_equal [:decoded, "MQ=="], inst.send(:urlsafe_decode64, "MQ==")
+    assert_equal [:decoded, "a+A="], inst.send(:urlsafe_decode64, "a-A=")
   end
 
   def test_ractor
