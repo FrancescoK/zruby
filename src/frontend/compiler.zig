@@ -7832,14 +7832,14 @@ test "instructions sharing an expression share one interned origin" {
     // node, so wrapper nodes like the program and its statements get their own rows
     // even when no surviving instruction points at them.)
     var insns: usize = 0;
-    var seen = std.AutoHashMap(source.OriginId, void).init(testing.allocator);
-    defer seen.deinit();
+    var seen: std.hash_map.Auto(source.OriginId, void) = .empty;
+    defer seen.deinit(testing.allocator);
     for (cfg.blocks) |bb| {
         var it = bb.instructionIter(.{});
         while (it.next()) |insn| {
             if (insn.alias == null and !insn.origin.isNone()) {
                 insns += 1;
-                try seen.put(insn.origin, {});
+                try seen.put(testing.allocator, insn.origin, {});
             }
         }
     }

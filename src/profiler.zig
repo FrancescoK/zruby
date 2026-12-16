@@ -95,7 +95,7 @@ pub const Profiler = struct {
     funcs: Interned(Func) = .{},
     frames: Interned(Frame) = .{},
     stacks: Interned(Stack) = .{},
-    threads: std.AutoArrayHashMapUnmanaged(u32, ThreadSamples) = .empty,
+    threads: std.array_hash_map.Auto(u32, ThreadSamples) = .empty,
     /// When a sample found a collection running and walked nothing.
     gc_time_ns: std.ArrayList(u64) = .empty,
     gc_log: sampler.GcLog,

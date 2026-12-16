@@ -584,7 +584,8 @@ pub fn encodingComment(t: *Tree) void {
         }
         var lower: [128]u8 = undefined;
         if (x.text.len > lower.len) continue;
-        const l = std.ascii.lowerString(&lower, x.text);
+        const l = lower[0..x.text.len];
+        std.ascii.lowerString(l, x.text);
         const at = std.mem.indexOf(u8, l, "coding") orelse continue;
         var rest = std.mem.trimStart(u8, l[at + 6 ..], " ");
         if (rest.len == 0 or (rest[0] != ':' and rest[0] != '=')) continue;

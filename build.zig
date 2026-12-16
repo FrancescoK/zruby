@@ -1,4 +1,5 @@
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 /// Run a git command at configure time and return its trimmed output, or
 /// "unknown" if git is missing, errors, or this is not a checkout (e.g. a source
@@ -498,8 +499,9 @@ fn addOnigmoDir(b: *std.Build, mod: *std.Build.Module, dir: []const u8) void {
 fn rbsSignatures(b: *std.Build, prism_gen: std.Build.LazyPath, prism_src: []const u8) std.Build.LazyPath {
     const host = b.graph.host;
 
-    const translate_prism = b.addTranslateC(.{
-        .root_source_file = b.path("src/frontend/prism_c.h"),
+    const translate_prism = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
+        .c_source_file = b.path("src/frontend/prism_c.h"),
+        .default_init = true,
         .target = host,
         .optimize = .Debug,
     });
@@ -507,8 +509,9 @@ fn rbsSignatures(b: *std.Build, prism_gen: std.Build.LazyPath, prism_src: []cons
     translate_prism.addIncludePath(b.path("prism/include"));
     translate_prism.defineCMacro("_FORTIFY_SOURCE", "0");
 
-    const translate_rbs = b.addTranslateC(.{
-        .root_source_file = b.path("rbs/include/rbs.h"),
+    const translate_rbs = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
+        .c_source_file = b.path("rbs/include/rbs.h"),
+        .default_init = true,
         .target = host,
         .optimize = .Debug,
     });
@@ -521,8 +524,8 @@ fn rbsSignatures(b: *std.Build, prism_gen: std.Build.LazyPath, prism_src: []cons
         .optimize = .Debug,
         .link_libc = true,
         .imports = &.{
-            .{ .name = "prism_c", .module = translate_prism.createModule() },
-            .{ .name = "rbs_c", .module = translate_rbs.createModule() },
+            .{ .name = "prism_c", .module = translate_prism.mod },
+            .{ .name = "rbs_c", .module = translate_rbs.mod },
         },
     });
     addPrismGenerated(b, mod, prism_gen);
@@ -549,7 +552,7 @@ fn transcodeDataSource(b: *std.Build) std.Build.LazyPath {
     const io = b.graph.io;
     for ([_][]const u8{ "enc/trans", "enc/trans/JIS", "enc/trans/GB", "enc/trans/CP", "enc/trans/EMOJI", "enc/trans/ucm" }) |sub| {
         const rel = b.pathJoin(&.{ "test/cruby", sub });
-        const abs = b.root.joinString(b.allocator, rel) catch @panic("OOM");
+        const abs = b.root().joinString(b.allocator, rel) catch @panic("OOM");
         var dir = std.Io.Dir.cwd().openDir(io, abs, .{ .iterate = true }) catch |err|
             std.debug.panic("cannot read {s} (run `git submodule update --init test/cruby`): {t}", .{ rel, err });
         defer dir.close(io);
@@ -627,7 +630,7 @@ fn addRbsSource(b: *std.Build, mod: *std.Build.Module) void {
     for ([_][]const u8{ "rbs/src", "rbs/src/util" }) |rel| {
         const io = b.graph.io;
         // Resolved against the build root for the reason `addPrismSource` gives.
-        const abs = b.root.joinString(b.allocator, rel) catch @panic("OOM");
+        const abs = b.root().joinString(b.allocator, rel) catch @panic("OOM");
         var dir = std.Io.Dir.cwd().openDir(io, abs, .{ .iterate = true }) catch |err|
             std.debug.panic("cannot read {s} (run `git submodule update --init rbs`): {t}", .{ rel, err });
         defer dir.close(io);
@@ -660,7 +663,7 @@ fn collectRubySources(b: *std.Build, out: *std.ArrayList([]const u8), rel: []con
     const io = b.graph.io;
     // Resolved against the build root, not the cwd: a cwd-relative scan finds
     // nothing from a subdirectory, and finds it silently. See `addPrismSource`.
-    const abs = b.root.joinString(b.allocator, rel) catch @panic("OOM");
+    const abs = b.root().joinString(b.allocator, rel) catch @panic("OOM");
     var dir = std.Io.Dir.cwd().openDir(io, abs, .{ .iterate = true }) catch |err|
         std.debug.panic("cannot read {s}: {t}", .{ rel, err });
     defer dir.close(io);
@@ -714,7 +717,7 @@ pub fn build(b: *std.Build) void {
     // directory. The result was a link failure with undefined `pm_*` symbols pointing
     // nowhere near the cause, and a cache entry recording "no C sources" that broke the
     // next build from the root too.
-    const prism_src = b.root.joinString(b.allocator, "prism/src") catch @panic("OOM");
+    const prism_src = b.root().joinString(b.allocator, "prism/src") catch @panic("OOM");
 
     // GC backend selection. The default is the in-Zig mark-sweep collector, so
     // the ordinary `zig build test` loop needs no Rust/cargo toolchain and the
@@ -768,8 +771,9 @@ pub fn build(b: *std.Build) void {
     // the frontend needs it.
     const rbs_signatures_mod = b.createModule(.{ .root_source_file = rbsSignatures(b, prism_gen, prism_src) });
 
-    const translate_prism = b.addTranslateC(.{
-        .root_source_file = b.path("src/frontend/prism_c.h"),
+    const translate_prism = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
+        .c_source_file = b.path("src/frontend/prism_c.h"),
+        .default_init = true,
         .target = target,
         .optimize = optimize,
     });
@@ -781,26 +785,28 @@ pub fn build(b: *std.Build) void {
     // runtime arg-count checks, so turning it off for header translation is harmless.
     // A no-op on libcs that ship no fortify wrappers (e.g. macOS).
     translate_prism.defineCMacro("_FORTIFY_SOURCE", "0");
-    const prism_c = translate_prism.addModule("prism_c");
+    const prism_c = translate_prism.addModule(b, "prism_c");
 
-    const translate_onigmo = b.addTranslateC(.{
-        .root_source_file = b.path("onigmo/onigmo.h"),
+    const translate_onigmo = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
+        .c_source_file = b.path("onigmo/onigmo.h"),
+        .default_init = true,
         .target = target,
         .optimize = optimize,
     });
     translate_onigmo.defineCMacro("_FORTIFY_SOURCE", "0");
     for (onigmo_defines) |d| translate_onigmo.defineCMacro(d, null);
-    const onigmo_c = translate_onigmo.addModule("onigmo_c");
+    const onigmo_c = translate_onigmo.addModule(b, "onigmo_c");
 
     // The compiler reads RBS annotations on user methods.
-    const translate_rbs = b.addTranslateC(.{
-        .root_source_file = b.path("rbs/include/rbs.h"),
+    const translate_rbs = Translator.init(b, b.dependency("translate_c", .{ .optimize = .ReleaseFast }), .{
+        .c_source_file = b.path("rbs/include/rbs.h"),
+        .default_init = true,
         .target = target,
         .optimize = optimize,
     });
     translate_rbs.addIncludePath(b.path("rbs/include"));
     translate_rbs.defineCMacro("_FORTIFY_SOURCE", "0");
-    const rbs_c = translate_rbs.addModule("rbs_c");
+    const rbs_c = translate_rbs.addModule(b, "rbs_c");
 
     const transcode_data_mod = b.createModule(.{ .root_source_file = transcodeDataSource(b) });
 
@@ -1007,16 +1013,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_exe_unit_tests.step);
 
-    // Upstream clap 0.12 still spells `std.ArrayList` as `std.ArrayListUnmanaged`,
-    // which Zig 0.18 removed.
-    const clap_dep = b.dependency("clap", .{});
-    const clap_path = clap_dep.builder.root.joinString(b.allocator, "clap.zig") catch @panic("OOM");
-    const clap_src = std.Io.Dir.cwd().readFileAlloc(b.graph.io, clap_path, b.allocator, .limited(1 << 20)) catch @panic("cannot read clap.zig");
-    const clap_patched = std.mem.replaceOwned(u8, b.allocator, clap_src, "ArrayListUnmanaged", "ArrayList") catch @panic("OOM");
-    const clap_wf = b.addWriteFiles();
-    const clap_root = clap_wf.add("clap.zig", clap_patched);
-    _ = clap_wf.addCopyDirectory(clap_dep.path("clap"), "clap", .{});
-    const clap_mod = b.createModule(.{ .root_source_file = clap_root });
+    const clap_mod = b.dependency("clap", .{}).module("clap");
     exe.root_module.addImport("clap", clap_mod);
     exe_test_mod.addImport("clap", clap_mod);
 

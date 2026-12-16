@@ -517,10 +517,10 @@ test "well-known SymbolIds occupy fixed prefix of builtin_preset with no duplica
     }
 
     // Verify no duplicate names in builtin_preset (deduplication against builtin_symbols.txt).
-    var seen = std.StringHashMap(void).init(testing.allocator);
-    defer seen.deinit();
+    var seen: std.hash_map.String(void) = .empty;
+    defer seen.deinit(testing.allocator);
     for (builtin_preset.names) |name| {
-        const gop = try seen.getOrPut(name);
+        const gop = try seen.getOrPut(testing.allocator, name);
         try testing.expect(!gop.found_existing);
     }
 
