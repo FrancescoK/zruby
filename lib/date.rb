@@ -284,17 +284,33 @@ class Date
       !resolve_ordinal_jd(y, d, new_sg(sg)).nil?
     end
 
-    #: (untyped, untyped, untyped, ?Numeric) -> bool
+    #: (untyped, untyped, untyped, ?untyped) -> bool
     def valid_commercial? y, w, d, sg = ITALY
       return false unless y.is_a?(Integer) && w.is_a?(Integer) && d.is_a?(Integer)
       !resolve_commercial_jd(y, w, d, new_sg(sg)).nil?
     end
 
-    #: (Numeric) -> Numeric
+    #: (untyped) -> Numeric
     def new_sg sg
-      return sg if sg == JULIAN || sg == GREGORIAN
-      sg = sg.to_i if sg.respond_to?(:to_i)
-      sg
+      return sg if sg.is_a?(Integer)
+      if sg.is_a?(Float)
+        f = sg
+      elsif sg.nil?
+        raise TypeError, "no implicit conversion to float from nil"
+      elsif sg.equal?(true)
+        raise TypeError, "no implicit conversion to float from true"
+      elsif sg.equal?(false)
+        raise TypeError, "no implicit conversion to float from false"
+      elsif sg.is_a?(String)
+        raise TypeError, "no implicit conversion to float from string"
+      else
+        raise TypeError, "can't convert #{sg.class} into Float" unless sg.respond_to?(:to_f, true)
+        f = sg.__send__(:to_f)
+        raise TypeError, "can't convert #{sg.class} to Float (#{sg.class}#to_f gives #{f.class})" unless f.is_a?(Float)
+      end
+      return f if f == JULIAN || f == GREGORIAN
+      return ITALY if f.nan?
+      f.to_i
     end
 
     #: (?Integer, ?Numeric) -> Date
@@ -321,7 +337,7 @@ class Date
       new!(j, 0, sg)
     end
 
-    #: (?Integer, ?Integer, ?Integer, ?Numeric) -> Date
+    #: (?Integer, ?Integer, ?Integer, ?untyped) -> Date
     def commercial y = -4712, w = 1, d = 1, sg = ITALY
       sg = new_sg(sg)
       j = resolve_commercial_jd(y, w, d, sg)
@@ -570,7 +586,7 @@ class Date
         h[:mon] = ABBR_MONTH_MAP[$3.downcase]
         y_str = $4
         y = y_str.to_i
-        y += y < 50 ? 2000 : 1900 if y_str.length < 4
+        y += (y < 50) ? 2000 : 1900 if y_str.length < 4
         h[:year] = y
         h[:hour] = $5.to_i
         h[:min] = $6.to_i
@@ -623,15 +639,15 @@ class Date
     def _jisx0301 str, limit: 128
       return {} if str.nil?
       s = prepare_parse_str(str, limit)
-      h = {}
       if s =~ /\A([MTSHR])(\d{2})\.(\d{2})\.(\d{2})(?:[Tt](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?\z/i
-        base = case $1.upcase
-               when "M" then 1867
-               when "T" then 1911
-               when "S" then 1925
-               when "H" then 1988
-               when "R" then 2018
-               end
+        h = {}
+        base = case $1
+        when "M", "m" then 1867
+        when "T", "t" then 1911
+        when "S", "s" then 1925
+        when "H", "h" then 1988
+        else 2018
+        end
         h[:year] = base + $2.to_i
         h[:mon] = $3.to_i
         h[:mday] = $4.to_i
@@ -641,72 +657,104 @@ class Date
       _iso8601_stripped(s)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> Date
+    #: (?untyped, ?untyped, ?limit: untyped) -> Date
     def iso8601 str = "-4712-01-01", sg = ITALY, limit: 128
       elem = _iso8601(str, limit: limit)
       new_by_frags(elem, sg)
     end
     alias xmlschema iso8601
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> Date
+    #: (?untyped, ?untyped, ?limit: untyped) -> Date
     def rfc3339 str = "-4712-01-01T00:00:00+00:00", sg = ITALY, limit: 128
       elem = _rfc3339(str, limit: limit)
       new_by_frags(elem, sg)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> Date
+    #: (?untyped, ?untyped, ?limit: untyped) -> Date
     def rfc2822 str = "Mon, 1 Jan -4712 00:00:00 +0000", sg = ITALY, limit: 128
       elem = _rfc2822(str, limit: limit)
       new_by_frags(elem, sg)
     end
     alias rfc822 rfc2822
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> Date
+    #: (?untyped, ?untyped, ?limit: untyped) -> Date
     def httpdate str = "Mon, 01 Jan -4712 00:00:00 GMT", sg = ITALY, limit: 128
       elem = _httpdate(str, limit: limit)
       new_by_frags(elem, sg)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> Date
+    #: (?untyped, ?untyped, ?limit: untyped) -> Date
     def jisx0301 str = "-4712-01-01", sg = ITALY, limit: 128
       elem = _jisx0301(str, limit: limit)
       new_by_frags(elem, sg)
     end
 
+    private
+
     #: (String) -> Integer?
     def zone_to_diff str
       return 0 if str == "Z" || str == "z"
+      return nil if str.empty?
       s = str
-      if s =~ /\A(?:GMT|UTC)([+-].+)\z/i
+      last = s.getbyte(-1)
+      if last == 32 || (last >= 9 && last <= 13)
+        trim_end = s.bytesize - 1
+        while trim_end > 0
+          b = s.getbyte(trim_end - 1)
+          break unless b == 32 || (b >= 9 && b <= 13)
+          trim_end -= 1
+        end
+        return nil if trim_end == 0
+        s = s.byteslice(0, trim_end)
+      end
+      b0 = s.getbyte(0)
+      if s.bytesize > 3 && (b0 == 71 || b0 == 103 || b0 == 85 || b0 == 117) && s =~ /\A(?:GMT|UTC)([+-].+)\z/i
         s = $1
+        b0 = s.getbyte(0)
       end
-      if s =~ /\A([+-])(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\z/
-        sign = $1 == "-" ? -1 : 1
-        hr = $2.to_i
-        mn = $3 ? $3.to_i : 0
-        sc = $4 ? $4.to_i : 0
-        return nil if hr >= 24 || mn >= 60 || sc >= 60
-        return sign * (hr * 3600 + mn * 60 + sc)
-      elsif s =~ /\A([+-])(\d{2})(\d{2})(\d{2})?\z/
-        sign = $1 == "-" ? -1 : 1
-        hr = $2.to_i
-        mn = $3.to_i
-        sc = $4 ? $4.to_i : 0
-        return nil if hr >= 24 || mn >= 60 || sc >= 60
-        return sign * (hr * 3600 + mn * 60 + sc)
-      elsif s =~ /\A([+-])(\d{1,2})[.,](\d{1,3})\z/
-        sign = $1 == "-" ? -1 : 1
-        hr = $2.to_i
-        return nil if hr >= 24
-        frac = Rational($3.to_i, 10 ** $3.length)
-        sec = ((hr + frac) * 3600).round
-        return nil if sec >= SECONDS_IN_DAY
-        return sign * sec
+      if b0 == 43 || b0 == 45
+        if s =~ /\A([+-])(\d{1,2})(?::(\d{1,2})(?::(\d{1,2}))?(?:[.,]\d+)?)?\z/
+          sign = ($1 == "-") ? -1 : 1
+          hr = $2.to_i
+          if $3
+            mn = $3.to_i
+            sc = ($4) ? $4.to_i : 0
+            return nil if hr >= 24 || mn >= 60 || sc >= 60
+            return sign * (hr * 3600 + mn * 60 + sc)
+          end
+          return nil if hr > 24
+          return sign * hr * 3600
+        elsif s =~ /\A([+-])(\d{1,2})(\d{2})(\d{2})?\z/
+          sign = ($1 == "-") ? -1 : 1
+          hr = $2.to_i
+          mn = $3.to_i
+          sc = ($4) ? $4.to_i : 0
+          return nil if hr >= 24 || mn >= 60 || sc >= 60
+          return sign * (hr * 3600 + mn * 60 + sc)
+        elsif s =~ /\A([+-])(\d{1,2})[.,](\d+)\z/
+          sign = ($1 == "-") ? -1 : 1
+          hr = $2.to_i
+          return nil if hr >= 24
+          frac_str = $3
+          frac_len = frac_str.length
+          frac_len -= 1 while frac_len > 0 && frac_str.getbyte(frac_len - 1) == 48
+          return nil if frac_len > 4
+          if frac_len == 0
+            sec = hr * 3600
+          else
+            frac_digits = (frac_len == frac_str.length) ? frac_str : frac_str.byteslice(0, frac_len)
+            denom = 10**frac_len
+            num = frac_digits.to_i * 3600
+            return nil unless num % denom == 0
+            sec = hr * 3600 + num / denom
+          end
+          return nil if sec >= SECONDS_IN_DAY
+          return sign * sec
+        end
+        return nil
       end
-      ZONE_OFFSETS[str.upcase]
+      ZONE_OFFSETS[s] || ZONE_OFFSETS[s.upcase]
     end
-
-    private
 
     #: (Integer, Integer, Numeric) -> Integer
     def first_day_of_month_jd y, m, sg
@@ -757,21 +805,28 @@ class Date
     #: (untyped, untyped) -> String
     def prepare_parse_str str, limit
       s = coerce_str(str)
+      len = s.bytesize
       unless limit.nil?
-        unless limit.is_a?(Integer)
-          if limit.respond_to?(:to_int)
-            res = limit.to_int
-            raise TypeError, "can't convert #{limit.class} to Integer (#{limit.class}#to_int gives #{res.class})" unless res.is_a?(Integer)
-            limit = res
-          else
-            raise TypeError, "no implicit conversion of #{limit.class} into Integer"
-          end
-        end
-        if limit >= 0 && s.bytesize > limit
-          raise ArgumentError, "string length (#{s.bytesize}) exceeds the limit #{limit}"
+        limit = coerce_int(limit)
+        if limit >= 0 && len > limit
+          raise ArgumentError, "string length (#{len}) exceeds the limit #{limit}"
         end
       end
-      s.sub(/\A[ \t\n\v\f\r]+/, "").sub(/[ \t\n\v\f\r]+\z/, "")
+      return s if len == 0
+      start_idx = 0
+      while start_idx < len
+        b = s.getbyte(start_idx)
+        break unless b == 32 || (b >= 9 && b <= 13)
+        start_idx += 1
+      end
+      return "" if start_idx == len
+      end_idx = len
+      while end_idx > start_idx
+        b = s.getbyte(end_idx - 1)
+        break unless b == 32 || (b >= 9 && b <= 13)
+        end_idx -= 1
+      end
+      (start_idx == 0 && end_idx == len) ? s : s.byteslice(start_idx, end_idx - start_idx)
     end
 
     #: (String) -> Hash[Symbol, untyped]
@@ -842,6 +897,21 @@ class Date
       res = String.try_convert(val)
       raise TypeError, "no implicit conversion of #{val.class} into String" if res.nil?
       res
+    end
+
+    #: (untyped) -> Integer
+    def coerce_int val
+      res = Integer.try_convert(val)
+      return res unless res.nil?
+      if val.nil?
+        raise TypeError, "no implicit conversion from nil to integer"
+      elsif val.equal?(true)
+        raise TypeError, "no implicit conversion of true into Integer"
+      elsif val.equal?(false)
+        raise TypeError, "no implicit conversion of false into Integer"
+      else
+        raise TypeError, "no implicit conversion of #{val.class} into Integer"
+      end
     end
 
     #: (String, Integer, String, Hash[Symbol, untyped]) -> Integer?
@@ -1116,7 +1186,7 @@ class Date
       raise Date::Error, "invalid date"
     end
 
-    #: (Hash[Symbol, untyped], Numeric) -> Date
+    #: (Hash[Symbol, untyped], untyped) -> Date
     def new_by_frags elem, sg
       sg = new_sg(sg)
       j = frags_to_jd(elem, sg)
@@ -1533,17 +1603,22 @@ class Date
   def jisx0301
     return strftime("%F") if @jd < 2405160
     y, m, d = self.class.jd_to_civil(@jd, @sg)
-    era, base = if @jd >= 2458605
-                  ["R", 2018]
-                elsif @jd >= 2447535
-                  ["H", 1988]
-                elsif @jd >= 2424875
-                  ["S", 1925]
-                elsif @jd >= 2419614
-                  ["T", 1911]
-                else
-                  ["M", 1867]
-                end
+    if @jd >= 2458605
+      era = "R"
+      base = 2018
+    elsif @jd >= 2447535
+      era = "H"
+      base = 1988
+    elsif @jd >= 2424875
+      era = "S"
+      base = 1925
+    elsif @jd >= 2419614
+      era = "T"
+      base = 1911
+    else
+      era = "M"
+      base = 1867
+    end
     format("%s%02d.%02d.%02d", era, y - base, m, d)
   end
 
@@ -1790,39 +1865,63 @@ class DateTime < Date
   private_constant :OMITTED
 
   class << self
-    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?Numeric) -> DateTime
+    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped) -> DateTime
     def civil y = -4712, m = 1, d = 1, h = OMITTED, min = OMITTED, s = OMITTED, of = 0, sg = Date::ITALY
       sg = new_sg(sg)
       y_int = coerce_year_int(y)
       m_int = coerce_num_int(m)
-      d_int, d_frac, d_float = split_num_frac(d)
+      if d.is_a?(Integer)
+        d_int = d
+        d_frac = 0
+        d_float = false
+      else
+        d_int, d_frac, d_float = split_non_int_frac(d)
+      end
       j = resolve_civil_jd(y_int, m_int, d_int, sg)
       build_datetime(j, d_frac, d_float, h, min, s, of, sg)
     end
     alias new civil
 
-    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?Numeric) -> DateTime
+    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped) -> DateTime
     def jd jd = 0, h = OMITTED, min = OMITTED, s = OMITTED, of = 0, sg = Date::ITALY
       sg = new_sg(sg)
-      jd_int, jd_frac, jd_float = split_num_frac(jd)
+      if jd.is_a?(Integer)
+        jd_int = jd
+        jd_frac = 0
+        jd_float = false
+      else
+        jd_int, jd_frac, jd_float = split_non_int_frac(jd)
+      end
       build_datetime(jd_int, jd_frac, jd_float, h, min, s, of, sg)
     end
 
-    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?Numeric) -> DateTime
+    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped) -> DateTime
     def ordinal y = -4712, d = 1, h = OMITTED, min = OMITTED, s = OMITTED, of = 0, sg = Date::ITALY
       sg = new_sg(sg)
       y_int = coerce_year_int(y)
-      d_int, d_frac, d_float = split_num_frac(d)
+      if d.is_a?(Integer)
+        d_int = d
+        d_frac = 0
+        d_float = false
+      else
+        d_int, d_frac, d_float = split_non_int_frac(d)
+      end
       j = resolve_ordinal_jd(y_int, d_int, sg)
       build_datetime(j, d_frac, d_float, h, min, s, of, sg)
     end
 
-    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?Numeric) -> DateTime
+    #: (?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped, ?untyped) -> DateTime
     def commercial y = -4712, w = 1, d = 1, h = OMITTED, min = OMITTED, s = OMITTED, of = 0, sg = Date::ITALY
       sg = new_sg(sg)
       y_int = coerce_year_int(y)
       w_int = coerce_num_int(w)
-      d_int, d_frac, d_float = split_num_frac(d)
+      if d.is_a?(Integer)
+        d_int = d
+        d_frac = 0
+        d_float = false
+      else
+        d_int, d_frac, d_float = split_non_int_frac(d)
+      end
       j = resolve_commercial_jd(y_int, w_int, d_int, sg)
       build_datetime(j, d_frac, d_float, h, min, s, of, sg)
     end
@@ -1852,33 +1951,33 @@ class DateTime < Date
       dt_from_frags(elem, sg)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> DateTime
+    #: (?untyped, ?untyped, ?limit: untyped) -> DateTime
     def iso8601 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY, limit: 128
       elem = _iso8601(str, limit: limit)
       dt_from_frags(elem, sg)
     end
     alias xmlschema iso8601
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> DateTime
+    #: (?untyped, ?untyped, ?limit: untyped) -> DateTime
     def rfc3339 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY, limit: 128
       elem = _rfc3339(str, limit: limit)
       dt_from_frags(elem, sg)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> DateTime
+    #: (?untyped, ?untyped, ?limit: untyped) -> DateTime
     def rfc2822 str = "Mon, 1 Jan -4712 00:00:00 +0000", sg = Date::ITALY, limit: 128
       elem = _rfc2822(str, limit: limit)
       dt_from_frags(elem, sg)
     end
     alias rfc822 rfc2822
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> DateTime
+    #: (?untyped, ?untyped, ?limit: untyped) -> DateTime
     def httpdate str = "Mon, 01 Jan -4712 00:00:00 GMT", sg = Date::ITALY, limit: 128
       elem = _httpdate(str, limit: limit)
       dt_from_frags(elem, sg)
     end
 
-    #: (?untyped, ?Numeric, ?limit: untyped) -> DateTime
+    #: (?untyped, ?untyped, ?limit: untyped) -> DateTime
     def jisx0301 str = "-4712-01-01T00:00:00+00:00", sg = Date::ITALY, limit: 128
       elem = _jisx0301(str, limit: limit)
       dt_from_frags(elem, sg)
@@ -1901,53 +2000,59 @@ class DateTime < Date
     end
 
     #: (untyped, ?String) -> [Integer, Numeric, bool]
-    def split_num_frac val, label = "numeric"
+    def split_non_int_frac val, label = "numeric"
       raise TypeError, "invalid #{label} (not numeric)" unless val.is_a?(Numeric)
-      return [val, 0, false] if val.is_a?(Integer)
       q, rem = val.divmod(1)
       [q, rem, val.is_a?(Float)]
     end
 
     #: (Numeric, bool, Integer) -> Numeric
     def scale_frac frac, is_float, scale
-      return 0 if frac == 0
       return Rational((frac * scale * 1_000_000_000).round, 1_000_000_000) if is_float
       frac * scale
     end
 
-    #: (Integer?, Numeric, bool, untyped, untyped, untyped, untyped, Numeric) -> DateTime
+    #: (Integer?, Numeric, bool, untyped, untyped, untyped, untyped, untyped) -> DateTime
     def build_datetime base_jd, d_frac, d_float, h, min, s, of, sg
       of_sec = normalize_offset(of)
       has_h = !h.equal?(OMITTED)
       has_min = !min.equal?(OMITTED)
       has_s = !s.equal?(OMITTED)
 
-      if has_h
-        h_int, h_frac, h_float = split_num_frac(h, "hour")
-      else
+      h_frac = 0
+      h_float = false
+      if !has_h
         h_int = 0
-        h_frac = 0
-        h_float = false
-      end
-      if has_min
-        min_int, min_frac, min_float = split_num_frac(min, "minute")
+      elsif h.is_a?(Integer)
+        h_int = h
       else
-        min_int = 0
-        min_frac = 0
-        min_float = false
-      end
-      if has_s
-        s_int, s_frac, s_float = split_num_frac(s, "second")
-      else
-        s_int = 0
-        s_frac = 0
-        s_float = false
+        h_int, h_frac, h_float = split_non_int_frac(h, "hour")
       end
 
-      raise Date::Error, "invalid date" unless base_jd
+      min_frac = 0
+      min_float = false
+      if !has_min
+        min_int = 0
+      elsif min.is_a?(Integer)
+        min_int = min
+      else
+        min_int, min_frac, min_float = split_non_int_frac(min, "minute")
+      end
+
+      s_frac = 0
+      s_float = false
+      if !has_s
+        s_int = 0
+      elsif s.is_a?(Integer)
+        s_int = s
+      else
+        s_int, s_frac, s_float = split_non_int_frac(s, "second")
+      end
+
       raise Date::Error, "invalid fraction" if d_frac != 0 && (has_h || has_min || has_s)
       raise Date::Error, "invalid fraction" if h_frac != 0 && (has_min || has_s)
       raise Date::Error, "invalid fraction" if min_frac != 0 && has_s
+      raise Date::Error, "invalid date" unless base_jd
 
       if d_frac != 0
         df = scale_frac(d_frac, d_float, Date::SECONDS_IN_DAY)
@@ -1958,17 +2063,21 @@ class DateTime < Date
         raise Date::Error, "invalid date" if h_int < 0 || h_int > 24 || min_int < 0 || min_int >= 60 || s_int < 0 || s_int >= 60
         raise Date::Error, "invalid date" if h_int == 24 && (min_int != 0 || s_int != 0)
 
-        df = h_int * 3600 + min_int * 60 + s_int +
-             scale_frac(h_frac, h_float, 3600) +
-             scale_frac(min_frac, min_float, 60) +
-             scale_frac(s_frac, s_float, 1)
+        df = h_int * 3600 + min_int * 60 + s_int
+        df += scale_frac(h_frac, h_float, 3600) if h_frac != 0
+        df += scale_frac(min_frac, min_float, 60) if min_frac != 0
+        df += scale_frac(s_frac, s_float, 1) if s_frac != 0
       end
 
-      jd_adj, df_adj = df.divmod(Date::SECONDS_IN_DAY)
-      new!(base_jd + jd_adj, df_adj, sg, of_sec)
+      if df >= 0 && df < Date::SECONDS_IN_DAY
+        new!(base_jd, df, sg, of_sec)
+      else
+        jd_adj, df_adj = df.divmod(Date::SECONDS_IN_DAY)
+        new!(base_jd + jd_adj, df_adj, sg, of_sec)
+      end
     end
 
-    #: (Hash[Symbol, untyped], Numeric) -> DateTime
+    #: (Hash[Symbol, untyped], untyped) -> DateTime
     def dt_from_frags elem, sg
       sg = new_sg(sg)
       if (sec = elem[:seconds])
@@ -1994,15 +2103,15 @@ class DateTime < Date
       case of
       when String
         d = zone_to_diff(of)
-        (d.nil? || d.abs >= Date::SECONDS_IN_DAY) ? 0 : d
+        (d.nil? || d.abs > Date::SECONDS_IN_DAY) ? 0 : d
       when Integer
-        of.abs > 1 ? 0 : of * Date::SECONDS_IN_DAY
+        (of.abs > 1) ? 0 : of * Date::SECONDS_IN_DAY
       when Float
         return 0 unless of >= -1 && of <= 1
         (of * Date::SECONDS_IN_DAY).round
       when Numeric
         sec = (of.to_r * Date::SECONDS_IN_DAY).round
-        sec.abs > Date::SECONDS_IN_DAY ? 0 : sec
+        (sec.abs > Date::SECONDS_IN_DAY) ? 0 : sec
       else
         raise TypeError, "expected numeric or string"
       end
@@ -2106,7 +2215,7 @@ class DateTime < Date
 
   #: (?untyped) -> String
   def iso8601 n = 0
-    n = coerce_frac_digits(n)
+    n = self.class.send(:coerce_int, n) unless n.is_a?(Integer)
     if n > 0
       strftime("%FT%T.%#{n}N%:z")
     else
@@ -2118,7 +2227,7 @@ class DateTime < Date
 
   #: (?untyped) -> String
   def jisx0301 n = 0
-    n = coerce_frac_digits(n)
+    n = self.class.send(:coerce_int, n) unless n.is_a?(Integer)
     date_part = super()
     if n > 0
       "#{date_part}#{strftime("T%T.%#{n}N%:z")}"
@@ -2144,17 +2253,6 @@ class DateTime < Date
   end
 
   private
-
-  #: (untyped) -> Integer
-  def coerce_frac_digits n
-    return n if n.is_a?(Integer)
-    if n.respond_to?(:to_int)
-      res = n.to_int
-      return res if res.is_a?(Integer)
-      raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{res.class})"
-    end
-    raise TypeError, "no implicit conversion of #{n.nil? ? 'nil' : n.class} into Integer"
-  end
 
   #: () -> Integer
   def hour_val; hour; end

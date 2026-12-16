@@ -34,22 +34,37 @@ class TestDateTime < ZRuby::TestCase
     assert_equal "2020-01-01T02:00:00+00:00", DateTime.civil(2020, 1, 1, Rational(2, 1), 0, 0).iso8601
 
     # Non-zero fraction with finer args raises Date::Error
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1.5, 0) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 1.5, 0) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 0, 5.5, 0) }
-    assert_raise(Date::Error) { DateTime.jd(2458850.5, 0) }
-    assert_raise(Date::Error) { DateTime.ordinal(2020, 1.5, 0) }
-    assert_raise(Date::Error) { DateTime.commercial(2020, 1, 1.5, 0) }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1.5, 0 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 1.5, 0 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 0, 5.5, 0 }
+    assert_raise(Date::Error) { DateTime.jd 2458850.5, 0 }
+    assert_raise(Date::Error) { DateTime.ordinal 2020, 1.5, 0 }
+    assert_raise(Date::Error) { DateTime.commercial 2020, 1, 1.5, 0 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 1e-12, 0 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1 + 1e-12, 0 }
+    e = assert_raise(Date::Error) { DateTime.civil 2020, 1, 1 - 1e-12, 0 }
+    assert_equal "invalid fraction", e.message
+    e = assert_raise(Date::Error) { DateTime.civil 2020, 1, 0.5, 0 }
+    assert_equal "invalid fraction", e.message
+    e = assert_raise(Date::Error) { DateTime.civil 2020, 2, 30.5, 0 }
+    assert_equal "invalid fraction", e.message
+    e = assert_raise(Date::Error) { DateTime.civil 2020, 2, 30, 1.5, 0 }
+    assert_equal "invalid fraction", e.message
+    assert_equal "2020-01-02T00:00:30+00:00", DateTime.civil(2020, 1, 1, 24, 0.5).iso8601
+    assert_equal "2020-01-02T00:00:00+00:00", DateTime.civil(2020, 1, 1, 24, -60).iso8601
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 24, 0, -0.5 }
+    assert_equal "2020-01-01T00:00:00.000000000+00:00", DateTime.civil(2020, 1, 1, 0, 0, 1e-12).iso8601(9)
+    assert_equal "2020-01-01T00:01:00.000000000+00:00", DateTime.civil(2020, 1, 1, 0, 0, -1e-12).iso8601(9)
 
     # Out-of-range h, min, s
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, -25) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, -24.5) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 25) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 24, 1) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 24, -1) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 0, -61) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 0, 60) }
-    assert_raise(Date::Error) { DateTime.civil(2020, 1, 1, 0, 0, -60.5) }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, -25 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, -24.5 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 25 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 24, 1 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 24, -1 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 0, -61 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 0, 60 }
+    assert_raise(Date::Error) { DateTime.civil 2020, 1, 1, 0, 0, -60.5 }
     # Float nanosecond rounding & carry-over parity with CRuby
     assert_equal Rational(123456789, 1_000_000_000), DateTime.civil(2020, 1, 1, 0, 0, 0.123456789).sec_fraction
     assert_equal 123456789, DateTime.new(2020, 1, 1, 0, 0, 0.123456789, "+03:00").to_time.nsec
@@ -70,14 +85,15 @@ class TestDateTime < ZRuby::TestCase
     assert_equal "2019-12-30T00:00:00+00:00", DateTime.commercial(2020.0, 1.0, 1).iso8601
     assert_equal "-0003-12-31T00:00:00+00:00", DateTime.commercial(-1.5, 1, 1).iso8601
     assert_equal "2020-12-28T00:00:00+00:00", DateTime.commercial(2020, -1.5, 1).iso8601
-    assert_raise(NoMethodError) { DateTime.civil(Complex(2020, 0), 1, 1) }
-    assert_raise(NoMethodError) { DateTime.civil(2020, 1, 1, Complex(1, 0)) }
-    assert_raise(TypeError) { DateTime.civil(2020, 1, 1.5, nil) }
-    assert_raise(TypeError) { DateTime.civil(2020, 1, 1, 1.5, nil) }
-    assert_raise(TypeError) { DateTime.civil(2020, 1, 1, 0, 1.5, nil) }
-    assert_raise(TypeError) { DateTime.civil(2020, 2, 30, nil) }
-    assert_raise(TypeError) { DateTime.civil(2020, 2, 30, 0, 0, 0, nil) }
-    assert_raise(TypeError) { DateTime.new.deconstruct_keys(1) }
+    assert_raise(NoMethodError) { DateTime.civil Complex(2020, 0), 1, 1 }
+    assert_raise(NoMethodError) { DateTime.civil 2020, 1, 1, Complex(1, 0) }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1.5, nil }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 1.5, nil }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 1.5, nil }
+    assert_raise(TypeError) { DateTime.civil 2020, 2, 30, nil }
+    assert_raise(TypeError) { DateTime.civil 2020, 2, 30, 0, 0, 0, nil }
+    assert_raise(TypeError) { DateTime.new.deconstruct_keys 1 }
+    assert_raise(TypeError) { Date.new.deconstruct_keys 1 }
   end
 
   def test_sec_fraction_is_rational
@@ -108,8 +124,8 @@ class TestDateTime < ZRuby::TestCase
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, Float::INFINITY).offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, Float::NAN).offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, Complex(0, 0)).offset
-    assert_raise(RangeError) { DateTime.new(2020, 1, 1, 0, 0, 0, Complex(0, 1)) }
-    assert_raise(TypeError) { DateTime.new(2020, 1, 1, 0, 0, 0, nil) }
+    assert_raise(RangeError) { DateTime.new 2020, 1, 1, 0, 0, 0, Complex(0, 1) }
+    assert_raise(TypeError) { DateTime.new 2020, 1, 1, 0, 0, 0, nil }
     assert_equal Rational(86399, 86400), DateTime.new(2020, 1, 1, 0, 0, 0, "+23:59:59").offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+24:00").offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "bogus").offset
@@ -124,10 +140,37 @@ class TestDateTime < ZRuby::TestCase
     assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "+09,5").offset
     assert_equal Rational(73, 192), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.125").offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.1234").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.001").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+23.999").offset
+    assert_equal Rational(1801, 4800), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.005").offset
+    assert_equal Rational(3601, 9600), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.0025").offset
+    assert_equal Rational(4799, 4800), DateTime.new(2020, 1, 1, 0, 0, 0, "+23.995").offset
+    assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "+09.0000").offset
+    assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:0").offset
+    assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:00:0").offset
+    assert_equal Rational(6541, 17280), DateTime.new(2020, 1, 1, 0, 0, 0, "+9:5:5").offset
+    assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "+930").offset
+    assert_equal Rational(-19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "-930").offset
+    assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "+93000").offset
+    assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "GMT+930").offset
+    assert_equal Rational(1, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+24").offset
+    assert_equal Rational(-1, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "-24").offset
+    assert_equal Rational(1, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "GMT+24").offset
+    assert_equal Rational(-1, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "UTC-24").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+2400").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+24.0").offset
+    assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:30.5").offset
+    assert_equal Rational(19, 48), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:30,5").offset
+    assert_equal Rational(1141, 2880), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:30:30.5").offset
+    assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:00 ").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, " +09:00").offset
+    assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "JST ").offset
+    assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, " JST").offset
     assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "GMT+09:00").offset
     assert_equal Rational(3, 8), DateTime.new(2020, 1, 1, 0, 0, 0, "UTC+9").offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+0930:00").offset
     assert_equal Rational(0, 1), DateTime.new(2020, 1, 1, 0, 0, 0, "+09:3000").offset
+    refute Date.respond_to?(:zone_to_diff)
 
     dt = DateTime.new(2020, 1, 1, 12, 0, 0, "+03:00")
     assert_equal "2020-01-01T09:00:00+00:00", dt.new_offset.iso8601
@@ -167,17 +210,17 @@ class TestDateTime < ZRuby::TestCase
     bad_off = Date._rfc2822("Sat, 3 Feb 2001 04:05:06 +2400")
     assert bad_off.key?(:offset)
     assert_nil bad_off[:offset]
-    assert_raise(ArgumentError) { Date._rfc2822("x" * 200) }
+    assert_raise(ArgumentError) { Date._rfc2822 "x" * 200 }
     assert_equal 2001, Date._rfc2822("Sat, 3 Feb 2001 04:05:06 +0700", limit: -1)[:year]
     assert_equal({}, Date._rfc2822("x" * 200, limit: -1))
     assert_equal 2001, Date._rfc2822("Sat, 3 Feb 2001 04:05:06 +0700", limit: 128.5)[:year]
-    assert_raise(ArgumentError) { Date._rfc2822("a", limit: 0) }
-    assert_raise(TypeError) { Date._rfc2822("Sat, 3 Feb 2001 04:05:06 +0700", limit: "bad") }
+    assert_raise(ArgumentError) { Date._rfc2822 "a", limit: 0 }
+    assert_raise(TypeError) { Date._rfc2822 "Sat, 3 Feb 2001 04:05:06 +0700", limit: "bad" }
     assert_equal({}, Date._rfc2822(nil))
     assert_equal({}, Date._rfc2822("2001-02-03"))
-    assert_raise(Date::Error) { DateTime.rfc2822(nil) }
-    assert_raise(Date::Error) { DateTime.rfc2822("2001-02-03") }
-    assert_raise(Date::Error) { Date.rfc2822(nil) }
+    assert_raise(Date::Error) { DateTime.rfc2822 nil }
+    assert_raise(Date::Error) { DateTime.rfc2822 "2001-02-03" }
+    assert_raise(Date::Error) { Date.rfc2822 nil }
 
     # HTTP-date (IMF-fixdate, RFC 850, asctime)
     assert_equal "2001-02-03T04:05:06+00:00", DateTime.httpdate("Sat, 03 Feb 2001 04:05:06 GMT").iso8601
@@ -189,8 +232,8 @@ class TestDateTime < ZRuby::TestCase
     assert_equal({}, Date._httpdate("Sat Feb  3 04:05:06 +2001"))
     assert_equal({}, Date._httpdate(nil))
     assert_equal({}, Date._httpdate("2001-02-03"))
-    assert_raise(Date::Error) { DateTime.httpdate(nil) }
-    assert_raise(Date::Error) { DateTime.httpdate("2001-02-03") }
+    assert_raise(Date::Error) { DateTime.httpdate nil }
+    assert_raise(Date::Error) { DateTime.httpdate "2001-02-03" }
 
     # JIS X 0301 parsing and formatting
     assert_equal "2001-02-03T04:05:06+09:00", DateTime.jisx0301("H13.02.03T04:05:06+09:00").iso8601
@@ -198,8 +241,8 @@ class TestDateTime < ZRuby::TestCase
     assert_equal "2019-05-01T00:00:00+00:00", DateTime.jisx0301("R01.05.01").iso8601
     assert_equal "2001-02-03T04:05:06+09:00", DateTime.jisx0301("2001-02-03T04:05:06+09:00").iso8601
     assert_equal({}, Date._jisx0301(nil))
-    assert_raise(Date::Error) { DateTime.jisx0301(nil) }
-    assert_raise(Date::Error) { DateTime.jisx0301("not a date") }
+    assert_raise(Date::Error) { DateTime.jisx0301 nil }
+    assert_raise(Date::Error) { DateTime.jisx0301 "not a date" }
 
     assert_equal "1872-12-31", Date.new(1872, 12, 31).jisx0301
     assert_equal "M06.01.01", Date.new(1873, 1, 1).jisx0301
@@ -216,10 +259,94 @@ class TestDateTime < ZRuby::TestCase
     assert_equal "H13.02.03T04:05:06.000+09:00", dt.jisx0301(3)
     assert_equal "H13.02.03T04:05:06.000+09:00", dt.jisx0301(3.5)
     assert_equal "H13.02.03T04:05:06+09:00", dt.jisx0301(-1)
-    assert_raise(TypeError) { dt.jisx0301(nil) }
+    assert_raise(TypeError) { dt.jisx0301 nil }
+    assert_equal "2001-02-03T04:05:06.000+09:00", dt.iso8601(3.5)
+    n_duck = Object.new
+    def n_duck.to_int
+      2
+    end
+    assert_equal "2001-02-03T04:05:06.00+09:00", dt.iso8601(n_duck)
+    assert_raise(TypeError) { dt.iso8601 nil }
+    assert_equal({year: 2020, mon: 1, mday: 1}, Date._iso8601(" \t2020-01-01\r\n "))
+    assert_equal({}, Date._iso8601("2020-01-01\0"))
+    assert_equal({}, Date._iso8601("2020-01-01\0 "))
     assert_equal "R01.05.01T04:05:06+09:00", DateTime.new(2019, 5, 1, 4, 5, 6, "+09:00", Date::JULIAN).jisx0301
     assert_equal "1872-12-31T04:05:06+09:00", DateTime.new(1872, 12, 31, 4, 5, 6, "+09:00").jisx0301
     assert_equal "Fri, 02 Feb 2001 19:05:06 GMT", dt.httpdate
     assert_equal "Sat, 3 Feb 2001 04:05:06 +0900", dt.rfc2822
+  end
+
+  def test_sg_coercion_and_strict_mode_errors
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, nil }
+    assert_raise(TypeError) { DateTime.jd 2458850, 0, 0, 0, 0, nil }
+    assert_raise(TypeError) { DateTime.ordinal 2020, 1, 0, 0, 0, 0, nil }
+    assert_raise(TypeError) { DateTime.commercial 2020, 1, 1, 0, 0, 0, 0, nil }
+    assert_raise(TypeError) { DateTime.iso8601 "2020-01-01T00:00:00+00:00", nil }
+    assert_raise(TypeError) { DateTime.rfc3339 "2020-01-01T00:00:00+00:00", nil }
+    assert_raise(TypeError) { DateTime.rfc2822 "Sat, 3 Feb 2001 04:05:06 +0700", nil }
+    assert_raise(TypeError) { DateTime.httpdate "Sat, 03 Feb 2001 04:05:06 GMT", nil }
+    assert_raise(TypeError) { DateTime.jisx0301 "H13.02.03T04:05:06+09:00", nil }
+    assert_raise(TypeError) { Date.iso8601 "2020-01-01", nil }
+    assert_raise(TypeError) { Date.rfc3339 "2020-01-01T00:00:00+00:00", nil }
+    assert_raise(TypeError) { Date.rfc2822 "Sat, 3 Feb 2001 04:05:06 +0700", nil }
+    assert_raise(TypeError) { Date.httpdate "Sat, 03 Feb 2001 04:05:06 GMT", nil }
+    assert_raise(TypeError) { Date.jisx0301 "H13.02.03", nil }
+    assert_raise(TypeError) { Date.valid_commercial? 2020, 1, 1, nil }
+    assert_raise(TypeError) { Date.commercial 2020, 1, 1, nil }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, "2299161" }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, Object.new }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, true }
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, false }
+
+    sg_england = Object.new
+    def sg_england.to_f
+      Date::ENGLAND.to_f
+    end
+    assert_equal Date::ENGLAND, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, sg_england).start
+    assert_equal Date::ENGLAND, DateTime.iso8601("2020-01-01T00:00:00+00:00", sg_england).start
+    assert_equal Date::ENGLAND, Date.iso8601("2020-01-01", sg_england).start
+
+    sg_eq = Object.new
+    def sg_eq.== _other
+      true
+    end
+
+    def sg_eq.to_f
+      Date::ENGLAND.to_f
+    end
+    assert_equal Date::ENGLAND, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, sg_eq).start
+
+    sg_priv = Object.new
+    sg_priv.singleton_class.class_eval do
+      private
+
+      def to_f
+        Date::ENGLAND.to_f
+      end
+    end
+    assert_equal Date::ENGLAND, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, sg_priv).start
+
+    sg_julian = Object.new
+    def sg_julian.to_f
+      Float::INFINITY
+    end
+    assert_equal Date::JULIAN, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, sg_julian).start
+
+    sg_nan = Object.new
+    def sg_nan.to_f
+      Float::NAN
+    end
+    assert_equal Date::ITALY, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, sg_nan).start
+
+    sg_bad = Object.new
+    def sg_bad.to_f
+      "bad"
+    end
+    assert_raise(TypeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, sg_bad }
+    assert_equal Date::ITALY, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, Float::NAN).start
+    assert_equal Date::GREGORIAN, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, -Float::INFINITY).start
+    assert_equal Date::ENGLAND, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, Rational(Date::ENGLAND, 1)).start
+    assert_equal Date::ENGLAND, DateTime.civil(2020, 1, 1, 0, 0, 0, 0, Complex(Date::ENGLAND, 0)).start
+    assert_raise(RangeError) { DateTime.civil 2020, 1, 1, 0, 0, 0, 0, Complex(Date::ENGLAND, 1) }
   end
 end
