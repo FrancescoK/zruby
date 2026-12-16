@@ -10,6 +10,8 @@ const RISeq = @import("iseq.zig").RISeq;
 const RArray = @import("array.zig").RArray;
 const RClass = @import("class.zig").RClass;
 const RCRef = @import("method.zig").RCRef;
+const handle = @import("handle.zig");
+const object = @import("object.zig");
 const io = @import("io.zig");
 const encoding = @import("encoding.zig");
 
@@ -61,22 +63,13 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     }
 
     if (namesDylibFile(path)) {
-        if (wrap) |w| {
-            if (w.get().isModule() and w.get().cast(RClass).is_refinement) {
-                return rt.raiseWith(rt.eArgumentError, "refinement module is not allowed");
-            }
-        }
-        return loadCExt(rt, path_z, path);
+        return loadCExt(rt, path_z, path, wrap);
     }
 
     const src = try readFile(rt, path_z, path);
     defer rt.mem.free(src);
 
-    if (wrap) |w| {
-        if (w.get().isModule() and w.get().cast(RClass).is_refinement) {
-            return rt.raiseWith(rt.eArgumentError, "refinement module is not allowed");
-        }
-    }
+    try checkWrapArg(rt, wrap);
 
     // Held across `newFrameEntry` and wrapper setup, which allocate.
     const iseq = scope.holdRef(Compiler.compileStringWithLabel(rt.mem, rt, src, path, "<top (required)>") catch |err| switch (err) {
@@ -93,7 +86,7 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     if (wrap) |w| {
         if (w.get().isTruthy()) {
             const wrapper = scope.holdRef(if (w.get().isModule()) w.get() else try RClass.initModule(rt, .qnil, rt.cModule));
-            const new_self = scope.holdRef(try rt.funcall(rt.top_self, try rt.intern("clone"), &.{}));
+            const new_self = scope.holdRef(try object.objClone(rt, rt.top_self));
             const sclass = scope.holdRef(try rt.singletonClassOf(new_self.get()));
             try rt.includeModule(sclass.get(), wrapper.get());
             rt.scheduler.current.top_wrapper = wrapper.get();
@@ -338,9 +331,21 @@ fn namesDylibFile(feature: []const u8) bool {
         std.mem.endsWith(u8, base, ".dylib");
 }
 
-fn loadCExt(rt: *Runtime, path_z: [*:0]const u8, path: []const u8) Error!Value {
+fn checkWrapArg(rt: *Runtime, wrap: ?handle.Ref) Error!void {
+    if (wrap) |w| {
+        if (w.get().isModule() and w.get().cast(RClass).is_refinement) {
+            return rt.raiseWith(rt.eArgumentError, "refinement module is not allowed");
+        }
+    }
+}
+
+fn loadCExt(rt: *Runtime, path_z: [*:0]const u8, path: []const u8, wrap: ?handle.Ref) Error!Value {
     var lib = std.DynLib.openZ(path_z) catch |err| {
         return rt.raisef(rt.eLoadError, "cannot load {s}: {s}", .{ path, @errorName(err) });
+    };
+    checkWrapArg(rt, wrap) catch |err| {
+        lib.close();
+        return err;
     };
 
     const filename = std.fs.path.basename(path);

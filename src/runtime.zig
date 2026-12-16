@@ -16,6 +16,7 @@ const RMethodType = @import("method.zig").RMethodType;
 const RMethodObj = @import("method.zig").RMethodObj;
 const RCRef = @import("method.zig").RCRef;
 const RBlock = @import("method.zig").RBlock;
+const primitiveDefineMethod = @import("method.zig").primitiveDefineMethod;
 const RISeq = @import("iseq.zig").RISeq;
 const WeakList = @import("weak_list.zig").WeakList;
 const Arity = @import("frontend/function.zig").Arity;
@@ -128,7 +129,7 @@ fn mainPrivate(rt: *Runtime, _: Value, args: []const Value) Error!Value {
 }
 
 fn mainRuby2Keywords(rt: *Runtime, _: Value, args: []const Value) Error!Value {
-    return rt.funcall(rt.topTarget(), try rt.intern("ruby2_keywords"), args);
+    return rt.funcall(rt.topTarget(), .ruby2_keywords, args);
 }
 
 fn mainDefineMethod(rt: *Runtime, _: Value, args: []const Value) Error!Value {
@@ -145,7 +146,7 @@ fn mainDefineMethod(rt: *Runtime, _: Value, args: []const Value) Error!Value {
         if (!b.isLayout(.block)) return rt.raiseWith(rt.eArgumentError, "tried to create Proc object without a block");
         break :blk try rt.vm.reifyBlock(b);
     };
-    return @import("method.zig").primitiveDefineMethod(rt, rt.topTarget(), name.get(), body, .qnil);
+    return primitiveDefineMethod(rt, rt.topTarget(), name.get(), body, .qnil);
 }
 
 pub fn methodMissingDefault(rt: *Runtime, recv: Value, args: []const Value) Error!Value {

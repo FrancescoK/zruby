@@ -211,10 +211,11 @@ pub const IdTable = struct {
 
         const cap = old.ptr().capacity();
         for (0..cap) |idx| {
-            const key = old.ptr().keys()[idx];
+            const key = old.ptr().keyAt(@intCast(idx));
             if (key == empty_key or key == removed_key) continue;
-            const flags = old.ptr().flagBytes()[idx];
-            const val = try dup_value(rt, held_ctx.get(), old.ptr().values()[idx]);
+            const flags = @atomicLoad(u8, &old.ptr().flagBytes()[idx], .acquire);
+            const raw_val = @atomicLoad(Value, &old.ptr().values()[idx], .acquire);
+            const val = try dup_value(rt, held_ctx.get(), raw_val);
             const dst = new.ptr();
             var i = dst.home(key);
             while (dst.keys()[i] != empty_key) i = (i + 1) & dst.mask;

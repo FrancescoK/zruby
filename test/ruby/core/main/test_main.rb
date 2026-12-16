@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 require_relative "../../helper"
 require "tmpdir"
 
@@ -6,10 +8,10 @@ script_binding = binding
 class TestMain < ZRuby::TestCase
   class MyModule < Module; end
 
-  def with_file(code)
-    Dir.mktmpdir("zruby-main-test") do |dir|
+  def with_file code
+    Dir.mktmpdir "zruby-main-test" do |dir|
       path = File.join(dir, "fixture.rb")
-      File.write(path, code)
+      File.write path, code
       yield path, dir
     end
   end
@@ -40,8 +42,8 @@ class TestMain < ZRuby::TestCase
       assert Object.public_method_defined?(:zruby_main_dm_script)
       assert_equal :script, Object.new.zruby_main_dm_script
     ensure
-      Object.send(:remove_method, :zruby_main_dm_top) if Object.method_defined?(:zruby_main_dm_top) || Object.private_method_defined?(:zruby_main_dm_top)
-      Object.send(:remove_method, :zruby_main_dm_script) if Object.method_defined?(:zruby_main_dm_script) || Object.private_method_defined?(:zruby_main_dm_script)
+      Object.send :remove_method, :zruby_main_dm_top if Object.method_defined?(:zruby_main_dm_top) || Object.private_method_defined?(:zruby_main_dm_top)
+      Object.send :remove_method, :zruby_main_dm_script if Object.method_defined?(:zruby_main_dm_script) || Object.private_method_defined?(:zruby_main_dm_script)
     end
   end
 
@@ -68,34 +70,34 @@ class TestMain < ZRuby::TestCase
       assert_equal :from_tostr, Object.new.zruby_main_dm_tostr
     ensure
       %i[zruby_main_dm_cap zruby_main_dm_proc zruby_main_dm_um zruby_main_dm_tostr].each do |m|
-        Object.send(:remove_method, m) if Object.method_defined?(m) || Object.private_method_defined?(m)
+        Object.send :remove_method, m if Object.method_defined?(m) || Object.private_method_defined?(m)
       end
     end
   end
 
   def test_define_method_errors
     main = TOPLEVEL_BINDING.receiver
-    assert_raise(ArgumentError) { main.send(:define_method) }
-    assert_raise(ArgumentError) { main.send(:define_method, :zruby_unused_a, proc {}, :extra) }
-    assert_raise(ArgumentError) { main.send(:define_method, :zruby_unused_b) }
-    assert_raise(TypeError) { main.send(:define_method, :zruby_unused_c, nil) }
-    assert_raise(TypeError) { main.send(:define_method, :zruby_unused_d, 123) }
+    assert_raise(ArgumentError) { main.send :define_method }
+    assert_raise(ArgumentError) { main.send :define_method, :zruby_unused_a, proc {}, :extra }
+    assert_raise(ArgumentError) { main.send :define_method, :zruby_unused_b }
+    assert_raise(TypeError) { main.send :define_method, :zruby_unused_c, nil }
+    assert_raise(TypeError) { main.send :define_method, :zruby_unused_d, 123 }
   end
 
   def test_define_method_in_child_ractor
-    with_file("define_method(:zruby_ractor_dm) { :from_ractor }\nraise 'bad' unless zruby_ractor_dm == :from_ractor") do |path, _|
-      assert_equal true, Ractor.new(path) { |p| load(p, true) }.value
+    with_file "define_method(:zruby_ractor_dm) { :from_ractor }\nraise 'bad' unless zruby_ractor_dm == :from_ractor" do |path, _|
+      assert_equal true, Ractor.new(path) { |p| load p, true }.value
     end
   end
 
   def test_ruby2_keywords
     main = TOPLEVEL_BINDING.receiver
-    assert_raise(ArgumentError) { main.send(:ruby2_keywords) }
+    assert_raise(ArgumentError) { main.send :ruby2_keywords }
     begin
-      eval("def zruby_main_r2k(*args) = args", TOPLEVEL_BINDING)
+      eval "def zruby_main_r2k(*args) = args", TOPLEVEL_BINDING
       assert_nil main.send(:ruby2_keywords, :zruby_main_r2k)
     ensure
-      Object.send(:remove_method, :zruby_main_r2k) if Object.method_defined?(:zruby_main_r2k) || Object.private_method_defined?(:zruby_main_r2k)
+      Object.send :remove_method, :zruby_main_r2k if Object.method_defined?(:zruby_main_r2k) || Object.private_method_defined?(:zruby_main_r2k)
     end
   end
 
@@ -115,7 +117,7 @@ class TestMain < ZRuby::TestCase
     RUBY
 
     [true, 123, Class.new].each do |wrap_arg|
-      with_file(code) do |path, _|
+      with_file code do |path, _|
         $zruby_wrap_res = nil
         assert_equal true, load(path, wrap_arg)
         str_cls, nesting, top = $zruby_wrap_res
@@ -144,7 +146,7 @@ class TestMain < ZRuby::TestCase
 
   def test_wrapped_load_with_module_and_module_subclass
     inc_mod = Module.new { def from_wrapped_inc = :inc_ok }
-    Object.const_set(:ZRUBY_TEST_INC_MOD, inc_mod)
+    Object.const_set :ZRUBY_TEST_INC_MOD, inc_mod
 
     code = <<~RUBY
       $zruby_inc_ret = include Object::ZRUBY_TEST_INC_MOD
@@ -160,7 +162,7 @@ class TestMain < ZRuby::TestCase
     RUBY
 
     [Module.new, MyModule.new].each do |mod|
-      with_file(code) do |path, _|
+      with_file code do |path, _|
         assert_equal true, load(path, mod)
         assert_same mod, $zruby_inc_ret
         assert_equal :wrapped_dm_pub, $zruby_dm_ret
@@ -181,7 +183,7 @@ class TestMain < ZRuby::TestCase
         refute Object.const_defined?(:WRAPPED_CONST, false)
 
         obj = Object.new
-        obj.extend(mod)
+        obj.extend mod
         assert_equal :inc_ok, obj.from_wrapped_inc
         assert_equal :dm_pub, obj.wrapped_dm_pub
         assert_equal :dm_after_priv, obj.wrapped_dm_after_priv
@@ -190,7 +192,7 @@ class TestMain < ZRuby::TestCase
       end
     end
   ensure
-    Object.send(:remove_const, :ZRUBY_TEST_INC_MOD) if Object.const_defined?(:ZRUBY_TEST_INC_MOD, false)
+    Object.send :remove_const, :ZRUBY_TEST_INC_MOD if Object.const_defined?(:ZRUBY_TEST_INC_MOD, false)
     $zruby_inc_ret = nil
     $zruby_dm_ret = nil
   end
@@ -198,25 +200,39 @@ class TestMain < ZRuby::TestCase
   def test_wrapped_load_rejects_refinement_module_before_compile
     ref = nil
     Module.new { ref = refine(String) {} }
-    with_file("X = 1") do |path, _|
-      assert_raise(ArgumentError) { load(path, ref) }
+    with_file "X = 1" do |path, _|
+      assert_raise(ArgumentError) { load path, ref }
     end
-    with_file("def (broken syntax") do |path, _|
-      assert_raise(ArgumentError) { load(path, ref) }
+    with_file "def (broken syntax" do |path, _|
+      assert_raise(ArgumentError) { load path, ref }
     end
+    assert_raise(LoadError) { load "/nonexistent_zruby_test_ext.bundle", ref }
+    assert_raise(LoadError) { load "/nonexistent_zruby_test_ext.so", ref }
+  end
+
+  def test_wrapped_load_ignores_overridden_main_clone
+    main = TOPLEVEL_BINDING.receiver
+    main.define_singleton_method(:clone) { raise "hijacked clone" }
+    with_file "$zruby_clone_test = self.to_s" do |path, _|
+      assert_equal true, load(path, true)
+      assert_equal "main", $zruby_clone_test
+    end
+  ensure
+    main.singleton_class.send :remove_method, :clone if main.singleton_class.method_defined?(:clone, false)
+    $zruby_clone_test = nil
   end
 
   def test_nested_wrapped_load_unwrapped_load_and_require
-    Dir.mktmpdir("zruby-main-nested") do |dir|
+    Dir.mktmpdir "zruby-main-nested" do |dir|
       req_path = File.join(dir, "req.rb")
       unw_path = File.join(dir, "unw.rb")
       inw_path = File.join(dir, "inw.rb")
       out_path = File.join(dir, "out.rb")
 
-      File.write(req_path, "ZRUBY_REQ_IN_WRAP = :req; $zruby_req_nest = Module.nesting")
-      File.write(unw_path, "UNW_IN_WRAP = :unw; $zruby_unw_nest = Module.nesting; $zruby_unw_self = self")
-      File.write(inw_path, "INW_CONST = :inw; $zruby_inw_nest = Module.nesting")
-      File.write(out_path, <<~RUBY)
+      File.write req_path, "ZRUBY_REQ_IN_WRAP = :req; $zruby_req_nest = Module.nesting"
+      File.write unw_path, "UNW_IN_WRAP = :unw; $zruby_unw_nest = Module.nesting; $zruby_unw_self = self"
+      File.write inw_path, "INW_CONST = :inw; $zruby_inw_nest = Module.nesting"
+      File.write out_path, <<~RUBY
         $zruby_out_self = self
         require #{req_path.inspect}
         load #{unw_path.inspect}
@@ -226,7 +242,7 @@ class TestMain < ZRuby::TestCase
 
       mod_out = Module.new
       mod_in = Module.new
-      Object.const_set(:ZRUBY_MOD_IN, mod_in)
+      Object.const_set :ZRUBY_MOD_IN, mod_in
       begin
         assert_equal true, load(out_path, mod_out)
 
@@ -245,9 +261,9 @@ class TestMain < ZRuby::TestCase
 
         assert mod_out.const_defined?(:AFTER_NESTED, false)
       ensure
-        Object.send(:remove_const, :ZRUBY_MOD_IN) if Object.const_defined?(:ZRUBY_MOD_IN, false)
-        Object.send(:remove_const, :ZRUBY_REQ_IN_WRAP) if Object.const_defined?(:ZRUBY_REQ_IN_WRAP, false)
-        $LOADED_FEATURES.delete(File.realpath(req_path))
+        Object.send :remove_const, :ZRUBY_MOD_IN if Object.const_defined?(:ZRUBY_MOD_IN, false)
+        Object.send :remove_const, :ZRUBY_REQ_IN_WRAP if Object.const_defined?(:ZRUBY_REQ_IN_WRAP, false)
+        $LOADED_FEATURES.delete File.realpath(req_path)
         $zruby_req_nest = $zruby_unw_nest = $zruby_unw_self = $zruby_inw_nest = $zruby_out_self = nil
       end
     end
@@ -255,8 +271,8 @@ class TestMain < ZRuby::TestCase
 
   def test_wrapped_load_restores_state_on_exception
     mod = Module.new
-    with_file("raise 'boom inside wrap'") do |path, _|
-      err = assert_raise(RuntimeError) { load(path, mod) }
+    with_file "raise 'boom inside wrap'" do |path, _|
+      err = assert_raise(RuntimeError) { load path, mod }
       assert_equal "boom inside wrap", err.message
     end
     # Wrapper state must be cleared after unwind.
@@ -265,7 +281,7 @@ class TestMain < ZRuby::TestCase
       assert Object.public_method_defined?(:zruby_after_wrap_exc)
       refute mod.method_defined?(:zruby_after_wrap_exc)
     ensure
-      Object.send(:remove_method, :zruby_after_wrap_exc) if Object.method_defined?(:zruby_after_wrap_exc)
+      Object.send :remove_method, :zruby_after_wrap_exc if Object.method_defined?(:zruby_after_wrap_exc)
     end
   end
 
@@ -273,22 +289,22 @@ class TestMain < ZRuby::TestCase
     # Use an empty module so this exercises main.using's scope checks without
     # triggering the pre-existing refinement-table GC iterator bug (#204) under -Dgc-stress.
     ref_mod = Module.new
-    Object.const_set(:ZRUBY_WRAP_REF, ref_mod)
-    with_file("$zruby_ref_out = using(Object::ZRUBY_WRAP_REF).to_s") do |path, _|
+    Object.const_set :ZRUBY_WRAP_REF, ref_mod
+    with_file "$zruby_ref_out = using(Object::ZRUBY_WRAP_REF).to_s" do |path, _|
       assert_equal true, load(path, true)
       assert_equal "main", $zruby_ref_out
     end
-    with_file("class Inner; TOPLEVEL_BINDING.receiver.send(:using, Object::ZRUBY_WRAP_REF); end") do |path, _|
-      assert_raise(RuntimeError) { load(path, true) }
+    with_file "class Inner; TOPLEVEL_BINDING.receiver.send(:using, Object::ZRUBY_WRAP_REF); end" do |path, _|
+      assert_raise(RuntimeError) { load path, true }
     end
     wrap_mod = Module.new
-    Object.const_set(:ZRUBY_WRAP_USING_MOD, wrap_mod)
-    with_file("eval('Object::ZRUBY_WRAP_USING_MOD.module_eval { TOPLEVEL_BINDING.receiver.send(:using, Object::ZRUBY_WRAP_REF) }', TOPLEVEL_BINDING)") do |path, _|
-      assert_raise(RuntimeError) { load(path, wrap_mod) }
+    Object.const_set :ZRUBY_WRAP_USING_MOD, wrap_mod
+    with_file "eval('Object::ZRUBY_WRAP_USING_MOD.module_eval { TOPLEVEL_BINDING.receiver.send(:using, Object::ZRUBY_WRAP_REF) }', TOPLEVEL_BINDING)" do |path, _|
+      assert_raise(RuntimeError) { load path, wrap_mod }
     end
   ensure
-    Object.send(:remove_const, :ZRUBY_WRAP_REF) if Object.const_defined?(:ZRUBY_WRAP_REF, false)
-    Object.send(:remove_const, :ZRUBY_WRAP_USING_MOD) if Object.const_defined?(:ZRUBY_WRAP_USING_MOD, false)
+    Object.send :remove_const, :ZRUBY_WRAP_REF if Object.const_defined?(:ZRUBY_WRAP_REF, false)
+    Object.send :remove_const, :ZRUBY_WRAP_USING_MOD if Object.const_defined?(:ZRUBY_WRAP_USING_MOD, false)
     $zruby_ref_out = nil
   end
 
@@ -299,6 +315,7 @@ class TestMain < ZRuby::TestCase
     base = Class.new { def gone = :gone }
     c = Class.new(base) do
       prepend prep
+
       def foo = 1
       alias_method :foo_alias, :foo
       def prep_fn = :base
@@ -327,7 +344,7 @@ class TestMain < ZRuby::TestCase
     # (as stdlib Delegator does with Kernel.dup) without affecting the original.
     k = Kernel.dup
     assert_same k, k.instance_method(:to_s).owner
-    k.send(:undef_method, :to_s)
+    k.send :undef_method, :to_s
     refute k.method_defined?(:to_s)
     assert Kernel.method_defined?(:to_s)
   end
