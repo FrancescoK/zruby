@@ -4,6 +4,7 @@ const object = @import("object.zig");
 const ObjectHeader = object.ObjectHeader;
 const Heap = @import("heap.zig").Heap;
 const Runtime = @import("runtime.zig").Runtime;
+const RMethod = @import("method.zig").RMethod;
 const SymbolId = @import("symbol.zig").SymbolId;
 
 /// Readable from any Ractor without a lock while its one writer, the owning class's
@@ -189,6 +190,55 @@ pub const IdTable = struct {
         new.len = old.len;
         new.used = old.len;
         return new_val;
+    }
+
+    /// Allocates a copy of `self` (dropping removed slots), transforming each live
+    /// value through `dup_value(rt, ctx, value)`. Keeps `self`, the destination table,
+    /// and `ctx` (when `ctx` is a `Value`) rooted across every callback call; callers
+    /// passing a struct `ctx` with heap references must hold them as handles, and
+    /// `dup_value` must read or hold `value` before allocating.
+    pub fn cloneWith(
+        self: *IdTable,
+        rt: *Runtime,
+        ctx: anytype,
+        comptime dup_value: fn (*Runtime, @TypeOf(ctx), Value) error{OutOfMemory}!Value,
+    ) error{OutOfMemory}!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const old = scope.hold(IdTable, Value.fromHeapPtr(self));
+        const held_ctx = scope.holdIf(@TypeOf(ctx), ctx);
+        const new = scope.hold(IdTable, try init(rt, old.ptr().capacity()));
+
+        const cap = old.ptr().capacity();
+        for (0..cap) |idx| {
+            const key = old.ptr().keyAt(@intCast(idx));
+            if (key == empty_key or key == removed_key) continue;
+            const flags = @atomicLoad(u8, &old.ptr().flagBytes()[idx], .acquire);
+            const raw_val = @atomicLoad(Value, &old.ptr().values()[idx], .acquire);
+            const val = try dup_value(rt, held_ctx.get(), raw_val);
+            const dst = new.ptr();
+            var i = dst.home(key);
+            while (dst.keys()[i] != empty_key) i = (i + 1) & dst.mask;
+            dst.flagBytes()[i] = flags;
+            rt.heap.writeRef(new.get(), &dst.values()[i], val);
+            dst.keys()[i] = key;
+            dst.len += 1;
+            dst.used += 1;
+        }
+        return new.get();
+    }
+
+    /// Copies a method table for `new_owner`, cloning each `RMethod` entry so its
+    /// owner points at `new_owner` while keeping `qundef` tombstones intact.
+    pub fn copyTo(self: *IdTable, rt: *Runtime, new_owner: Value) error{OutOfMemory}!Value {
+        return self.cloneWith(rt, new_owner, cloneMethodEntry);
+    }
+
+    fn cloneMethodEntry(rt: *Runtime, new_owner: Value, val: Value) error{OutOfMemory}!Value {
+        // `undef_method` stores `qundef` in the method table to block ancestor lookup.
+        if (val == .qundef) return val;
+        std.debug.assert(val.isMethod());
+        return val.cast(RMethod).clone(rt, new_owner);
     }
 
     pub fn forEachRef(self: *IdTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
@@ -399,4 +449,90 @@ test "IdTable: a removal leaves later keys in its probe run findable, and its sl
     tbl.set(try tbl.ptr().grow(rt));
     try testing.expectEqual(3, tbl.ptr().used);
     for (same, [_]i64{ 9, 1, 2 }) |id, v| try testing.expectEqual(Value.fromInt(v), tbl.ptr().get(@fromBackingInt(id)).?);
+}
+
+test "IdTable: cloneWith transforms values, preserves flags, skips removed slots, and survives GC" {
+    const RString = @import("string.zig").RString;
+    const Ref = @import("handle.zig").Ref;
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+
+    const scope = rt.newScope();
+    defer scope.release();
+    const tbl = scope.hold(IdTable, try IdTable.init(rt, 16));
+    const prefix = scope.holdRef(try rt.newString("v:"));
+
+    const k0: SymbolId = @fromBackingInt(1);
+    const k1: SymbolId = @fromBackingInt(2);
+    const k2: SymbolId = @fromBackingInt(3);
+    const k3: SymbolId = @fromBackingInt(4);
+
+    const v0 = try rt.newString("a");
+    try tbl.ptr().put(rt.heap, k0, v0);
+    const v1 = try rt.newString("b");
+    try tbl.ptr().put(rt.heap, k1, v1);
+    try tbl.ptr().put(rt.heap, k2, Value.qundef);
+    const v3 = try rt.newString("removed");
+    try tbl.ptr().put(rt.heap, k3, v3);
+    try testing.expect(tbl.ptr().setFlags(k0, 0x5a));
+    try testing.expect(tbl.ptr().setFlags(k2, 0x03));
+    try testing.expect(tbl.ptr().remove(rt.heap, k3));
+
+    if (@import("build_options").gc_backend == .zig) rt.gc().gc_stress = true;
+
+    const Ctx = struct {
+        prefix: Ref,
+        calls: *usize,
+    };
+    var calls: usize = 0;
+    const cloned = scope.hold(IdTable, try tbl.ptr().cloneWith(rt, Ctx{ .prefix = prefix, .calls = &calls }, struct {
+        fn dup(r: *Runtime, ctx: Ctx, val: Value) error{OutOfMemory}!Value {
+            ctx.calls.* += 1;
+            if (val == .qundef) return val;
+            const s = r.newScope();
+            defer s.release();
+            const v = s.hold(RString, val);
+            var buf: [16]u8 = undefined;
+            const out = std.fmt.bufPrint(&buf, "{s}{s}", .{ ctx.prefix.get().cast(RString).slice(), v.ptr().slice() }) catch unreachable;
+            return r.newString(out);
+        }
+    }.dup));
+
+    try testing.expectEqual(@as(usize, 3), calls);
+    try testing.expectEqual(@as(u32, 3), cloned.ptr().len);
+    try testing.expectEqual(@as(u32, 3), cloned.ptr().used);
+
+    // Original table is untouched.
+    try testing.expectEqualStrings("a", tbl.ptr().get(k0).?.cast(RString).slice());
+    try testing.expectEqualStrings("b", tbl.ptr().get(k1).?.cast(RString).slice());
+
+    // Cloned table has transformed values, preserved flags, and no removed slot.
+    const e0 = cloned.ptr().getEntry(k0).?;
+    try testing.expectEqualStrings("v:a", e0.value.cast(RString).slice());
+    try testing.expectEqual(@as(u8, 0x5a), e0.flags);
+    try testing.expectEqualStrings("v:b", cloned.ptr().get(k1).?.cast(RString).slice());
+    const e2 = cloned.ptr().getEntry(k2).?;
+    try testing.expectEqual(Value.qundef, e2.value);
+    try testing.expectEqual(@as(u8, 0x03), e2.flags);
+    try testing.expectEqual(null, cloned.ptr().getEntry(k3));
+
+    // Passing a bare `Value` ctx roots it across callback allocations too.
+    const val_cloned = scope.hold(IdTable, try tbl.ptr().cloneWith(rt, prefix.get(), struct {
+        fn dup(r: *Runtime, pref: Value, val: Value) error{OutOfMemory}!Value {
+            if (val == .qundef) return val;
+            const s = r.newScope();
+            defer s.release();
+            const p = s.hold(RString, pref);
+            const v = s.hold(RString, val);
+            var buf: [16]u8 = undefined;
+            const out = std.fmt.bufPrint(&buf, "{s}{s}", .{ p.ptr().slice(), v.ptr().slice() }) catch unreachable;
+            return r.newString(out);
+        }
+    }.dup));
+    try testing.expectEqualStrings("v:a", val_cloned.ptr().get(k0).?.cast(RString).slice());
+    try testing.expectEqualStrings("v:b", val_cloned.ptr().get(k1).?.cast(RString).slice());
+    try testing.expectEqual(Value.qundef, val_cloned.ptr().get(k2).?);
+    try testing.expectEqual(null, val_cloned.ptr().getEntry(k3));
 }

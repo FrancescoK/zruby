@@ -126,6 +126,10 @@ pub const Heap = struct {
     pub fn disableGc(self: *Heap) bool {
         return self.gc.disable();
     }
+
+    pub fn gcCount(self: *const Heap) u64 {
+        return self.gc.count();
+    }
 };
 
 /// CRuby takes `full_mark:` and `immediate_sweep:` keywords; neither collector here
@@ -147,6 +151,10 @@ pub fn primGcEnable(rt: *Runtime) Error!Value {
 
 pub fn primGcDisable(rt: *Runtime) Error!Value {
     return Value.fromBool(rt.heap.disableGc());
+}
+
+pub fn primGcCount(rt: *Runtime) Error!Value {
+    return RNumeric.boxInt(rt, rt.heap.gcCount());
 }
 
 pub fn primDefineFinalizer(rt: *Runtime, obj: Value, action: Value) Error!Value {
@@ -251,4 +259,17 @@ test "GC.start reclaims what nothing references" {
     const before = gc.cellCount();
     _ = try vm.evalString(mem, "GC.start");
     try testing.expect(gc.cellCount() < before);
+}
+
+test "GC.count returns a non-negative integer that advances across a collection" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+        \\ before = GC.count
+        \\ GC.start
+        \\ after = GC.count
+        \\ before.is_a?(Integer) && before >= 0 && after > before
+    ));
 }

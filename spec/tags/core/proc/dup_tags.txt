@@ -1,2 +1,0 @@
-fails:Proc#dup copies instance variables
-fails:Proc#dup copies the finalizer

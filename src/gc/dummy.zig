@@ -200,6 +200,7 @@ pub const Gc = struct {
     /// measures the same way — its MMTk binding times the stop-the-world span in
     /// `gc/mmtk/mmtk.c` rather than asking the collector.
     total_time_ns: u64 = 0,
+    gc_count: u64 = 0,
 
     /// Check that every traced reference edge went through `Heap.writeRef`.
     /// `-Dgc-verify-barriers` flips the default. See `sanctioned`.
@@ -246,8 +247,9 @@ pub const Gc = struct {
     weak_slots: std.ArrayList(*Value) = .empty,
     /// Every cell given to `registerFinalizer` and not yet finalized.
     finalizable: std.ArrayList(Value) = .empty,
-    /// Guards `finalizable` and `pins` against Ractors registering at once. Nothing
-    /// under it allocates or reaches a safepoint, so a collection never waits on it.
+    /// Guards `finalizable`, `pins`, and `sanctioned` against Ractors updating them
+    /// at once. Nothing under it allocates on the Ruby heap or reaches a safepoint,
+    /// so a collection never waits on it.
     side_lock: std.atomic.Mutex = .unlocked,
 
     /// The cell whose references are being forwarded, for the dangling-reference
@@ -488,6 +490,8 @@ pub const Gc = struct {
         // Immediates are recorded like anything else. A slot holding one is not an
         // edge and the tracer never visits it, so the entry is inert — but recording
         // it means overwriting a reference *with* an immediate leaves no stale entry.
+        self.lockSide();
+        defer self.side_lock.unlock();
         self.sanctioned.put(self.backing, @intFromPtr(slot), value.raw()) catch @panic("GC OOM");
     }
 
@@ -502,6 +506,10 @@ pub const Gc = struct {
 
     pub fn disable(self: *Gc) bool {
         return self.gc_disabled.swap(true, .acq_rel);
+    }
+
+    pub fn count(self: *const Gc) u64 {
+        return self.gc_count;
     }
 
     /// Number of live object cells currently tracked — a cheap handle for tests
@@ -720,6 +728,7 @@ pub const Gc = struct {
 
         const started = monotonicNs();
         defer self.total_time_ns += monotonicNs() - started;
+        self.gc_count += 1;
 
         const before = self.live_cells;
         self.flip();
@@ -1434,6 +1443,31 @@ test "a stable edge validates without the barrier firing again" {
         "written once, never rewritten",
         arr.get().cast(RArray).slice()[0].cast(RString).slice(),
     );
+}
+
+test "barrier verification stays safe under concurrent Ractor writes" {
+    const proc = try Process.init(testing.allocator);
+    defer proc.deinit(testing.allocator);
+    const gc = proc.runtime().heap.gc;
+    gc.gc_verify_barriers = true;
+    gc.gc_verify_strict = true;
+
+    const res = try proc.evalString(testing.allocator,
+        \\rs = 4.times.map do |id|
+        \\  Ractor.new(id) do |n|
+        \\    a = []
+        \\    200.times do |i|
+        \\      a << [n, i.to_s]
+        \\      a[i % a.size] = [i, n.to_s]
+        \\    end
+        \\    GC.start
+        \\    a.size
+        \\  end
+        \\end
+        \\rs.map(&:value) == [200, 200, 200, 200]
+    );
+    try testing.expectEqual(Value.qtrue, res);
+    try testing.expectEqual(@as(usize, 0), gc.barrier_violations);
 }
 
 test "a module reachable only through an iclass survives a collection, splice and all" {

@@ -37,6 +37,12 @@ module GC
   def self.disable
     Primitive.rb_gc_disable
   end
+
+  # @frozen
+  #: () -> Integer
+  def self.count
+    Primitive.rb_gc_count
+  end
 end
 
 module ObjectSpace

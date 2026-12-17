@@ -1,1 +1,0 @@
-fails:Enumerator::ArithmeticSequence#first returns the first element of the sequence

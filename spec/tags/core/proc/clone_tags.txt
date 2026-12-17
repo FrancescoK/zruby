@@ -1,2 +1,0 @@
-fails:Proc#clone copies instance variables
-fails:Proc#clone copies the finalizer

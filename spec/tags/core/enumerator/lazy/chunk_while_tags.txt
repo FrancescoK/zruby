@@ -1,2 +1,0 @@
-fails:Enumerator::Lazy#chunk_while works with an infinite enumerable
-fails:Enumerator::Lazy#chunk_while should return a lazy enumerator

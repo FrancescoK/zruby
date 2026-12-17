@@ -1,1 +1,0 @@
-fails:Enumerator::ArithmeticSequence#inspect when Numeric#step is used returns '(begin.step(end{, step}))'

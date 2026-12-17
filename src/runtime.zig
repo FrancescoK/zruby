@@ -16,6 +16,7 @@ const RMethodType = @import("method.zig").RMethodType;
 const RMethodObj = @import("method.zig").RMethodObj;
 const RCRef = @import("method.zig").RCRef;
 const RBlock = @import("method.zig").RBlock;
+const primitiveDefineMethod = @import("method.zig").primitiveDefineMethod;
 const RISeq = @import("iseq.zig").RISeq;
 const WeakList = @import("weak_list.zig").WeakList;
 const Arity = @import("frontend/function.zig").Arity;
@@ -115,17 +116,37 @@ fn mainToS(rt: *Runtime, _: Value) Error!Value {
     return rt.newString("main");
 }
 
-fn mainInclude(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
-    _ = try RClass.modInclude(rt, rt.cObject, args);
-    return recv;
+fn mainInclude(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    return RClass.modInclude(rt, rt.topTarget(), args);
 }
 
 fn mainPublic(rt: *Runtime, _: Value, args: []const Value) Error!Value {
-    return RClass.modPublic(rt, rt.cObject, args);
+    return RClass.modPublic(rt, rt.topTarget(), args);
 }
 
 fn mainPrivate(rt: *Runtime, _: Value, args: []const Value) Error!Value {
-    return RClass.modPrivate(rt, rt.cObject, args);
+    return RClass.modPrivate(rt, rt.topTarget(), args);
+}
+
+fn mainRuby2Keywords(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    return rt.funcall(rt.topTarget(), .ruby2_keywords, args);
+}
+
+fn mainDefineMethod(rt: *Runtime, _: Value, args: []const Value) Error!Value {
+    if (args.len < 1 or args.len > 2) {
+        return rt.raisef(rt.eArgumentError, "wrong number of arguments (given {d}, expected 1..2)", .{args.len});
+    }
+    const scope = rt.newScope();
+    defer scope.release();
+    const name = scope.holdRef(args[0]);
+    const body = if (args.len == 2)
+        args[1]
+    else blk: {
+        const b = rt.vm.block();
+        if (!b.isLayout(.block)) return rt.raiseWith(rt.eArgumentError, "tried to create Proc object without a block");
+        break :blk try rt.vm.reifyBlock(b);
+    };
+    return primitiveDefineMethod(rt, rt.topTarget(), name.get(), body, .qnil);
 }
 
 pub fn methodMissingDefault(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -483,15 +504,14 @@ pub const Runtime = struct {
         }
     }
 
-    /// Joins `shared`'s Ractor list, running, then makes the heap, VM and main thread.
-    /// Joining comes first: it roots the class fields copied from `parent`, which
-    /// every collection from here on has to update.
+    /// Allocates the heap, joins `shared`'s Ractor list (binding the mutator under
+    /// the barrier), then creates the VM and main thread. Joining comes before the
+    /// VM so the class fields copied from `parent` are rooted before any collection.
     fn attach(self: *Runtime, parent: ?*Runtime) !void {
         self.heap = try Heap.init(self.mem, self.shared.gc, self);
         errdefer self.heap.deinit(self.mem);
         try self.shared.addRactor(self, parent);
         errdefer self.shared.removeRactor(self);
-        self.heap.bindMutator();
         self.vm = try VM.initWithEnviron(self.mem, self);
     }
 
@@ -817,6 +837,26 @@ pub const Runtime = struct {
         try self.definePrivateFrozenMethod(meta.get(), "include", mainInclude);
         try self.definePrivateFrozenMethod(meta.get(), "public", mainPublic);
         try self.definePrivateFrozenMethod(meta.get(), "private", mainPrivate);
+        try self.definePrivateFrozenMethod(meta.get(), "ruby2_keywords", mainRuby2Keywords);
+        try self.definePrivateFrozenMethod(meta.get(), "define_method", mainDefineMethod);
+    }
+
+    /// Active wrapper `Module` for the current thread's wrapped `Kernel#load`, or `nil`.
+    pub fn topWrapper(self: *const Runtime) Value {
+        return self.scheduler.current.top_wrapper;
+    }
+
+    /// Module that top-level `main` methods (`include`, `public`, `private`,
+    /// `define_method`, `ruby2_keywords`) act on: the active load wrapper or `Object`.
+    pub fn topTarget(self: *const Runtime) Value {
+        const w = self.scheduler.current.top_wrapper;
+        return if (w.isHeapObject()) w else self.cObject;
+    }
+
+    /// Top-level `self` for the current thread: the wrapped-load clone of `main`, or `main`.
+    pub fn currentTopSelf(self: *const Runtime) Value {
+        const s = self.scheduler.current.top_self;
+        return if (s.isHeapObject()) s else self.top_self;
     }
 
     fn initFileConstants(self: *Runtime) !void {
@@ -3516,13 +3556,7 @@ pub const Runtime = struct {
             entry.ptr().pushPresized(self.heap, obj_id.get());
             entry.ptr().pushPresized(self.heap, callables.get());
 
-            if (free_idx) |idx| {
-                self.heap.writeRef(self.finalizer_targets, &self.finalizer_targets.cast(WeakList).slots()[idx], obj.get());
-                _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(idx)), entry.get());
-            } else {
-                self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, obj.get());
-                try self.finalizer_entries.cast(RArray).push(self, entry.get());
-            }
+            try self.installFinalizerEntry(obj.get(), entry.get(), free_idx);
         }
 
         const ret = scope.hold(RArray, try RArray.init(self, 2, self.cArray));
@@ -3531,20 +3565,100 @@ pub const Runtime = struct {
         return ret.get();
     }
 
+    /// Installs `entry_in` for `target_in` in `finalizer_targets`/`finalizer_entries`,
+    /// reusing `free_idx` when available, and marks `target_in` as finalized.
+    fn installFinalizerEntry(self: *Runtime, target_in: Value, entry_in: Value, free_idx: ?usize) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+        const target = scope.holdRef(target_in);
+        const entry = scope.holdRef(entry_in);
+        if (free_idx) |idx| {
+            self.finalizer_targets.cast(WeakList).setSlot(self, idx, target.get());
+            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(idx)), entry.get());
+        } else {
+            self.finalizer_targets = try WeakList.push(self, self.finalizer_targets, target.get());
+            errdefer self.finalizer_targets.cast(WeakList).pop();
+            try self.finalizer_entries.cast(RArray).push(self, entry.get());
+        }
+        object.setHasFinalizer(target.get());
+    }
+
     pub fn undefineFinalizer(self: *Runtime, obj_in: Value) Error!Value {
         if (!obj_in.isHeapObject() or obj_in.isBignum() or obj_in.isFloat() or obj_in.isFrozen()) {
             return self.raiseFrozen(obj_in);
         }
+        if (!object.hasFinalizer(obj_in)) return obj_in;
+        object.clearHasFinalizer(obj_in);
         if (self.finalizer_targets.isHeapObject()) {
-            for (self.finalizer_targets.cast(WeakList).slots(), 0..) |*slot, i| {
-                if (slot.* == obj_in) {
-                    slot.* = Value.qnil;
+            const scope = self.newScope();
+            defer scope.release();
+            const obj = scope.holdRef(obj_in);
+            const targets = self.finalizer_targets.cast(WeakList);
+            for (targets.slots(), 0..) |slot, i| {
+                if (slot == obj.get()) {
+                    targets.clearSlot(i);
                     _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(i)), Value.qnil);
                     break;
                 }
             }
+            return obj.get();
         }
         return obj_in;
+    }
+
+    /// Copies finalizers registered on `orig_in` onto `dest_in` (used by `objInitCopy`),
+    /// giving `dest_in` its own `object_id` and independent callable list.
+    pub fn copyFinalizer(self: *Runtime, dest_in: Value, orig_in: Value) Error!void {
+        std.debug.assert(dest_in != orig_in);
+        std.debug.assert(dest_in.isHeapObject() and !dest_in.isBignum() and !dest_in.isFloat());
+        std.debug.assert(object.hasFinalizer(orig_in));
+        // A shareable frozen object finalized in another Ractor has no table entry here.
+        if (!self.finalizer_targets.isHeapObject()) return;
+
+        var orig_idx: ?usize = null;
+        for (self.finalizer_targets.cast(WeakList).slots(), 0..) |slot, i| {
+            if (slot == orig_in) {
+                orig_idx = i;
+                break;
+            }
+        }
+        const idx = orig_idx orelse return;
+        const orig_entry = self.finalizer_entries.cast(RArray).slice()[idx];
+        std.debug.assert(orig_entry.isArray());
+
+        const scope = self.newScope();
+        defer scope.release();
+        const dest = scope.holdRef(dest_in);
+        const orig_callables = scope.holdRef(orig_entry.cast(RArray).slice()[1]);
+
+        const obj_id = scope.holdRef(try RObject.objObjectId(self, dest.get()));
+        const len = orig_callables.get().cast(RArray).len();
+        const callables = scope.hold(RArray, try RArray.init(self, len, self.cArray));
+        for (orig_callables.get().cast(RArray).slice()) |cb| {
+            callables.ptr().pushPresized(self.heap, cb);
+        }
+        const entry = scope.hold(RArray, try RArray.init(self, 2, self.cArray));
+        entry.ptr().pushPresized(self.heap, obj_id.get());
+        entry.ptr().pushPresized(self.heap, callables.get());
+
+        var dest_idx: ?usize = null;
+        var free_idx: ?usize = null;
+        for (self.finalizer_targets.cast(WeakList).slots(), 0..) |slot, i| {
+            if (slot == dest.get()) {
+                dest_idx = i;
+                break;
+            }
+            if (free_idx == null and slot.isNil() and self.finalizer_entries.cast(RArray).slice()[i].isNil()) {
+                free_idx = i;
+            }
+        }
+
+        if (dest_idx) |di| {
+            _ = try self.finalizer_entries.cast(RArray).put(self, Value.fromInt(@intCast(di)), entry.get());
+            object.setHasFinalizer(dest.get());
+        } else {
+            try self.installFinalizerEntry(dest.get(), entry.get(), free_idx);
+        }
     }
 
     fn invokeFinalizerEntry(self: *Runtime, entry_in: Value) void {

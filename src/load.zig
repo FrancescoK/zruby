@@ -8,11 +8,29 @@ const RString = @import("string.zig").RString;
 const Compiler = @import("frontend/compiler.zig").Compiler;
 const RISeq = @import("iseq.zig").RISeq;
 const RArray = @import("array.zig").RArray;
+const RClass = @import("class.zig").RClass;
+const RCRef = @import("method.zig").RCRef;
+const handle = @import("handle.zig");
+const object = @import("object.zig");
 const io = @import("io.zig");
 const encoding = @import("encoding.zig");
 
-/// `Primitive.rb_load_file(path)`
-pub fn builtinLoadFile(rt: *Runtime, path_arg: Value) Error!Value {
+const LoadMode = union(enum) {
+    require,
+    load: Value,
+};
+
+/// `Primitive.rb_require_file(path)`
+pub fn builtinRequireFile(rt: *Runtime, path_arg: Value) Error!Value {
+    return loadFile(rt, path_arg, .require);
+}
+
+/// `Primitive.rb_load_file(path, wrap)`
+pub fn builtinLoadFile(rt: *Runtime, path_arg: Value, wrap_arg: Value) Error!Value {
+    return loadFile(rt, path_arg, .{ .load = wrap_arg });
+}
+
+fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     if (!path_arg.isString()) {
         return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(path_arg)});
     }
@@ -27,16 +45,33 @@ pub fn builtinLoadFile(rt: *Runtime, path_arg: Value) Error!Value {
     const path = pathbuf[0..path_in.len];
     const path_z: [*:0]const u8 = @ptrCast(&pathbuf);
 
+    const scope = rt.newScope();
+    defer scope.release();
+    const wrap = switch (mode) {
+        .require => null,
+        .load => |w| scope.holdRef(w),
+    };
+    const prev_wrapper = scope.holdRef(rt.scheduler.current.top_wrapper);
+    const prev_self = scope.holdRef(rt.scheduler.current.top_self);
+    defer {
+        rt.scheduler.current.top_wrapper = prev_wrapper.get();
+        rt.scheduler.current.top_self = prev_self.get();
+    }
+    if (mode == .require) {
+        // CRuby clears only `top_wrapper` across `require`, leaving `top_self` intact.
+        rt.scheduler.current.top_wrapper = .qnil;
+    }
+
     if (namesDylibFile(path)) {
-        return loadCExt(rt, path_z, path);
+        return loadCExt(rt, path_z, path, wrap);
     }
 
     const src = try readFile(rt, path_z, path);
     defer rt.mem.free(src);
 
-    const scope = rt.newScope();
-    defer scope.release();
-    // Held across `newFrameEntry`, which allocates.
+    try checkWrapArg(rt, wrap);
+
+    // Held across `newFrameEntry` and wrapper setup, which allocate.
     const iseq = scope.holdRef(Compiler.compileStringWithLabel(rt.mem, rt, src, path, "<top (required)>") catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.RubyException => return error.RubyException,
@@ -47,14 +82,35 @@ pub fn builtinLoadFile(rt: *Runtime, path_arg: Value) Error!Value {
         const abs_id = try rt.intern(real);
         iseq.get().cast(RISeq).setAbsolutePathTree(abs_id);
     } else |_| {}
+
+    if (wrap) |w| {
+        if (w.get().isTruthy()) {
+            const wrapper = scope.holdRef(if (w.get().isModule()) w.get() else try RClass.initModule(rt, .qnil, rt.cModule));
+            const new_self = scope.holdRef(try object.objClone(rt, rt.top_self));
+            const sclass = scope.holdRef(try rt.singletonClassOf(new_self.get()));
+            try rt.includeModule(sclass.get(), wrapper.get());
+            rt.scheduler.current.top_wrapper = wrapper.get();
+            rt.scheduler.current.top_self = new_self.get();
+        }
+    }
+
     _ = try runTopLevel(rt, iseq.get());
     return .qtrue;
 }
 
-/// A compiled program run the way `load` runs a file: `main` as self, top-level cref.
-fn runTopLevel(rt: *Runtime, iseq: Value) Error!Value {
-    const method = try rt.newFrameEntry(iseq, rt.top_cref);
-    return rt.vm.callISeqMethod(method, rt.top_self, &.{});
+/// A compiled program run the way `load` runs a file: current top-level `self`
+/// and cref (wrapped in `top_wrapper` when inside a wrapped `load`).
+fn runTopLevel(rt: *Runtime, iseq_val: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const iseq = scope.holdRef(iseq_val);
+    const wrapper = rt.topWrapper();
+    const cref = if (wrapper.isHeapObject())
+        try RCRef.init(rt, wrapper, rt.top_cref, .private)
+    else
+        rt.top_cref;
+    const method = try rt.newFrameEntry(iseq.get(), cref);
+    return rt.vm.callISeqMethod(method, rt.currentTopSelf(), &.{});
 }
 
 /// `Primitive.rb_iseq_compile(src, path)`: `src` compiled as a top-level program.
@@ -275,9 +331,21 @@ fn namesDylibFile(feature: []const u8) bool {
         std.mem.endsWith(u8, base, ".dylib");
 }
 
-fn loadCExt(rt: *Runtime, path_z: [*:0]const u8, path: []const u8) Error!Value {
+fn checkWrapArg(rt: *Runtime, wrap: ?handle.Ref) Error!void {
+    if (wrap) |w| {
+        if (w.get().isModule() and w.get().cast(RClass).is_refinement) {
+            return rt.raiseWith(rt.eArgumentError, "refinement module is not allowed");
+        }
+    }
+}
+
+fn loadCExt(rt: *Runtime, path_z: [*:0]const u8, path: []const u8, wrap: ?handle.Ref) Error!Value {
     var lib = std.DynLib.openZ(path_z) catch |err| {
         return rt.raisef(rt.eLoadError, "cannot load {s}: {s}", .{ path, @errorName(err) });
+    };
+    checkWrapArg(rt, wrap) catch |err| {
+        lib.close();
+        return err;
     };
 
     const filename = std.fs.path.basename(path);
