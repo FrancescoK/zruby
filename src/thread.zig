@@ -418,6 +418,10 @@ pub const ThreadState = struct {
     transfer: Value = Value.absent,
     transfer_error: ?Error = null,
     last_status: Value = Value.qnil,
+    /// Active wrapper `Module` while inside wrapped `Kernel#load(path, wrap)`.
+    top_wrapper: Value = Value.qnil,
+    /// Cloned `main` active while inside wrapped `Kernel#load(path, wrap)`.
+    top_self: Value = Value.qnil,
     /// A terminated fiber's state, freed by the next fiber to run once its stack is free.
     dead_fiber: ?*FiberState = null,
 
@@ -488,7 +492,7 @@ pub const ThreadState = struct {
     pub fn scanRoots(self: *ThreadState, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         self.root_fiber.ec.scanRoots(ctx, visit);
         if (self.fiber != self.root_fiber) self.fiber.ec.scanRoots(ctx, visit);
-        inline for (.{ &self.rthread, &self.body, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status }) |slot| {
+        inline for (.{ &self.rthread, &self.body, &self.pending_interrupts, &self.interrupt_masks, &self.fiber_obj, &self.root_fiber_obj, &self.transfer, &self.last_status, &self.top_wrapper, &self.top_self }) |slot| {
             if (slot.isHeapObject()) visit(ctx, slot);
         }
     }

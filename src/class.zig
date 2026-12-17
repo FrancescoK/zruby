@@ -949,7 +949,7 @@ pub const RClass = extern struct {
         }
 
         if (o.ptr().methodTable().isHeapObject()) {
-            const mt = try o.ptr().methodTable().cast(IdTable).clone(rt);
+            const mt = try o.ptr().methodTable().cast(IdTable).copyTo(rt, d.get());
             rt.heap.publishRef(d.get(), &d.ptr().method_table, mt);
         }
 

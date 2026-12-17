@@ -318,8 +318,14 @@ fn mainUsing(rt: *Runtime, self: Value, mod_arg: Value) Error!Value {
         return rt.raiseWith(rt.eRuntimeError, "main.using is not permitted in methods");
     }
     const caller_cref = method_mod.codeCref(caller_code);
-    if (caller_cref.isCref() and caller_cref.cast(RCRef).crefClass() != rt.cObject) {
-        return rt.raiseWith(rt.eRuntimeError, "main.using is not permitted in modules or classes");
+    if (caller_cref.isCref()) {
+        const cr = caller_cref.cast(RCRef);
+        const outer = cr.outer();
+        const at_top = !cr.pushed_by_eval and ((outer == null and cr.crefClass() == rt.cObject) or
+            (rt.topWrapper().isHeapObject() and outer != null and outer.?.outer() == null and cr.crefClass() == rt.topWrapper()));
+        if (!at_top) {
+            return rt.raiseWith(rt.eRuntimeError, "main.using is not permitted in modules or classes");
+        }
     }
     try checkNotRefinedProcScope(rt, caller_cref, "main.using");
     try ensureModule(rt, mod_arg);

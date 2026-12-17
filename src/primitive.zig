@@ -319,6 +319,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_raise_exc", @import("exception.zig").RException.primRaiseExc, .top),
     Builtin.of("rb_exc_backtrace_locations", @import("exception.zig").RException.primBacktraceLocationsRaw, .initMany(&.{ .array, .nil })),
     Builtin.of("rb_exc_set_backtrace", @import("exception.zig").RException.primSetBacktrace, .initOne(.nil)),
+    Builtin.of("rb_require_file", load.builtinRequireFile, .top),
     Builtin.of("rb_load_file", load.builtinLoadFile, .top),
     Builtin.of("rb_iseq_compile", load.builtinIseqCompile, .top),
     Builtin.of("rb_iseq_eval", load.builtinIseqEval, .top),

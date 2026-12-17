@@ -383,6 +383,14 @@ pub const RMethod = struct {
         return Value.fromHeapPtr(m);
     }
 
+    /// Duplicates this method entry for `new_owner` (a cloned class/module or
+    /// singleton class). The copy drops `builtin` and `@frozen`/`@final` locks
+    /// because the copy is a fresh user class/module (stdlib `Delegator` calls
+    /// `Kernel.dup` and `undef_method`s copied methods on it).
+    pub fn clone(self: *const RMethod, rt: *Runtime, new_owner: Value) error{OutOfMemory}!Value {
+        return init(rt, self.def, new_owner, self.name, self.visibility, false);
+    }
+
     pub fn body(self: *const RMethod) *RMethodDef {
         return self.def.cast(RMethodDef);
     }

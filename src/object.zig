@@ -1401,6 +1401,22 @@ pub fn objInitCopy(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
     return dest.get();
 }
 
+/// Direct C-level clone (equivalent to CRuby's `rb_obj_clone`), bypassing any
+/// Ruby-level `#clone` override on `orig_val`.
+pub fn objClone(rt: *Runtime, orig_val: Value) Error!Value {
+    if (!orig_val.isHeapObject() or orig_val.isBignum() or orig_val.isFloat()) return orig_val;
+    const scope = rt.newScope();
+    defer scope.release();
+    const orig = scope.holdRef(orig_val);
+    const klass = rt.realClassOf(orig.get());
+    const dest = scope.holdRef(try class.RClass.classAllocate(rt, klass));
+    _ = try objInitCopy(rt, dest.get(), orig.get());
+    _ = try objCloneSingletonClass(rt, dest.get(), orig.get());
+    _ = try rt.funcall(dest.get(), .initialize_clone, &.{orig.get()});
+    if (orig.get().isFrozen()) _ = try rt.funcall(dest.get(), .freeze, &.{});
+    return dest.get();
+}
+
 pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Error!Value {
     if (!orig_val.isHeapObject() or !dest_val.isHeapObject()) return dest_val;
     const orig_meta = rt.classOf(orig_val);
@@ -1416,7 +1432,7 @@ pub fn objCloneSingletonClass(rt: *Runtime, dest_val: Value, orig_val: Value) Er
     _ = try objInitCopy(rt, dest_meta.get(), om.get());
 
     if (om.ptr().methodTable().isHeapObject()) {
-        const mt = try om.ptr().methodTable().cast(IdTable).clone(rt);
+        const mt = try om.ptr().methodTable().cast(IdTable).copyTo(rt, dest_meta.get());
         rt.heap.publishRef(dest_meta.get(), &dest_meta.ptr().method_table, mt);
     }
     if (om.ptr().constTable().isHeapObject()) {
