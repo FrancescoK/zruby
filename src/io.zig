@@ -2153,6 +2153,36 @@ pub fn builtinIoFsync(rt: *Runtime, recv: Value) Error!Value {
     }
 }
 
+extern "c" fn truncate(path: [*:0]const u8, length: std.c.off_t) c_int;
+
+/// `File#truncate`. Buffered writes go out first, as in CRuby; `path` is only for
+/// the error message.
+pub fn builtinFileFtruncate(rt: *Runtime, recv: Value, len_arg: Value, path: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const io_h = scope.hold(RIO, recv);
+    const path_h = scope.holdRef(path);
+    const rio0 = try castIO(rt, recv);
+    if (rio0.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
+    if (!rio0.writable) return rt.raiseWith(rt.eIOError, "not opened for writing");
+    _ = try builtinIoFlush(rt, io_h.get());
+    const rc = std.c.ftruncate(io_h.ptr().fd, len_arg.toInt());
+    if (rc != 0) {
+        const detail = if (path_h.get().isString()) path_h.get().cast(RString).slice() else null;
+        return errno.raise(rt, std.c.errno(rc), "rb_file_truncate", detail);
+    }
+    return Value.fromInt(0);
+}
+
+/// `File.truncate(path, length)`.
+pub fn builtinFileTruncate(rt: *Runtime, path_arg: Value, len_arg: Value) Error!Value {
+    var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = try cPath(rt, path_arg, &pathbuf);
+    const rc = truncate(@ptrCast(&pathbuf), len_arg.toInt());
+    if (rc != 0) return errno.raise(rt, std.c.errno(rc), "rb_file_s_truncate", path);
+    return Value.fromInt(0);
+}
+
 pub fn builtinIoStdioName(rt: *Runtime, recv: Value) Error!Value {
     const rio = try castIO(rt, recv);
     if (stdioName(rio)) |name| return try rt.newString(name);

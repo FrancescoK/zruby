@@ -65,6 +65,19 @@ class File < IO
     Primitive.rb_file_basename path, suffix
   end
 
+  # The part of the basename after its last dot, leading dots aside: "" for
+  # ".bashrc", and "." for "foo." outside Windows.
+  # @frozen
+  #: (untyped) -> String
+  def self.extname path
+    base = basename(path)
+    start = 0
+    start += 1 while start < base.bytesize && base.getbyte(start) == 46
+    dot = base.rindex(".")
+    return +"" if dot.nil? || dot < start
+    base[dot..]
+  end
+
   # @frozen
   #: (String) -> [String, String]
   def self.split path
@@ -441,6 +454,12 @@ class File < IO
   end
 
   # @frozen
+  #: (untyped, Integer) -> Integer
+  def self.truncate path, length
+    Primitive.rb_file_truncate(path_of(path), Primitive.coerce_to(length, :long))
+  end
+
+  # @frozen
   #: (Integer, *untyped) -> Integer
   def self.chmod mode, *paths
     mode = Primitive.coerce_to(mode, :long)
@@ -511,6 +530,20 @@ class File < IO
   #: () -> Integer
   def size
     Primitive.rb_file_size(self)
+  end
+
+  # @frozen
+  #: (Integer) -> Integer
+  def truncate length
+    Primitive.rb_file_ftruncate(self, Primitive.coerce_to(length, :long), @path)
+  end
+
+  # Like File#stat, but of a symlink itself. nil when the File has no path.
+  # @frozen
+  #: () -> File::Stat?
+  def lstat
+    raise IOError, "closed stream" if closed?
+    @path.nil? ? nil : File.lstat(@path)
   end
 
   # @frozen

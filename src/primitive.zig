@@ -108,6 +108,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_builtin_io_closed", io.builtinIoClosed, .top),
     Builtin.of("rb_builtin_io_dup", io.builtinIoDup, .top),
     Builtin.of("rb_builtin_io_fsync", io.builtinIoFsync, .initOne(.fixnum)),
+    Builtin.of("rb_file_ftruncate", io.builtinFileFtruncate, .initOne(.fixnum)),
+    Builtin.of("rb_file_truncate", io.builtinFileTruncate, .initOne(.fixnum)),
     Builtin.of("rb_builtin_io_flush", io.builtinIoFlush, .top),
     Builtin.of("rb_builtin_io_set_sync", io.builtinIoSetSync, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_builtin_io_stdio_name", io.builtinIoStdioName, .top),
