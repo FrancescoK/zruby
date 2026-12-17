@@ -44,6 +44,13 @@ class Regexp
     Primitive.rb_reg_timeout(self)
   end
 
+  # In source order: the name table's own order is not.
+  # @frozen
+  #: () -> Array[String]
+  def names
+    named_captures.sort_by { |_, groups| groups.min }.map!(&:first)
+  end
+
   # @frozen
   #: (untyped, ?Integer, ?start: Integer?, ?anchored: bool) -> MatchData?
   def match_at str, pos = 0, start: nil, anchored: true
@@ -166,6 +173,31 @@ class Regexp
 end
 
 class MatchData
+  # @frozen
+  #: () -> Array[String]
+  def names
+    regexp.names
+  end
+
+  # A name used more than once maps to its last group that matched.
+  # @frozen
+  #: (?symbolize_names: untyped) -> Hash[untyped, String?]
+  def named_captures symbolize_names: false
+    h = {}
+    re = regexp
+    all = re.named_captures
+    re.names.each do |name|
+      groups = all[name]
+      value = nil
+      groups.reverse_each do |i|
+        value = self[i]
+        break unless nil.equal?(value)
+      end
+      h[symbolize_names ? name.to_sym : name] = value
+    end
+    h
+  end
+
   # @frozen
   #: (untyped, ?untyped) -> (String | Array[String?])?
   def [] index, length = nil
