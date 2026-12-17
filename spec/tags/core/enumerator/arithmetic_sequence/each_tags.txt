@@ -1,2 +1,0 @@
-fails:Enumerator::ArithmeticSequence#each calls given block on each item of the sequence
-fails:Enumerator::ArithmeticSequence#each returns self

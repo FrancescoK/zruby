@@ -2,10 +2,10 @@
 
 module Enumerable
   # @frozen
-  #: () -> Array
-  def to_a
+  #: (*untyped, **untyped) -> Array
+  def to_a *args, **kwargs
     out = []
-    each { |item, argc| Primitive.pack_args; out << item }
+    each(*args, **kwargs) { |item, argc| Primitive.pack_args; out << item; nil }
     out
   end
 
@@ -638,6 +638,276 @@ module Enumerable
   end
 
   # @frozen
+  #: () -> Array
+  def compact
+    out = []
+    each do |item, argc|
+      Primitive.pack_args
+      out << item unless item.nil?
+    end
+    out
+  end
+
+  # @frozen
+  #: (untyped) ?{ (untyped) -> untyped } -> Array
+  def grep_v pattern
+    out = []
+    each do |item, argc|
+      Primitive.pack_args
+      out << (block_given? ? yield(item) : item) unless pattern === item
+    end
+    out
+  end
+
+  # @frozen
+  #: (untyped) -> Array
+  def drop n
+    n = Primitive.coerce_to(n, :long)
+    ::Kernel.raise ArgumentError, "attempt to drop negative size" if n < 0
+    out = []
+    each do |item, argc|
+      Primitive.pack_args
+      if n > 0
+        n -= 1
+      else
+        out << item
+      end
+    end
+    out
+  end
+
+  # @frozen
+  #: () ?{ (untyped) -> boolish } -> (Array | Enumerator)
+  def drop_while
+    return to_enum(:drop_while) unless block_given?
+    out = []
+    dropping = true
+    each do |item, argc|
+      Primitive.pack_args
+      if dropping && (argc.equal?(1) ? yield(item) : yield(*item))
+        next
+      end
+      dropping = false
+      out << item
+    end
+    out
+  end
+
+  # @frozen
+  #: () ?{ (untyped) -> boolish } -> (Array | Enumerator)
+  def take_while
+    return to_enum(:take_while) unless block_given?
+    out = []
+    each do |item, argc|
+      Primitive.pack_args
+      break unless (argc.equal?(1) ? yield(item) : yield(*item))
+      out << item
+    end
+    out
+  end
+
+  # @frozen
+  #: () ?{ (untyped) -> untyped } -> Array
+  def uniq
+    seen = {}
+    out = []
+    has_block = block_given?
+    each do |item, argc|
+      Primitive.pack_args
+      key = has_block ? (argc.equal?(1) ? yield(item) : yield(*item)) : item
+      unless seen.key?(key)
+        seen[key] = true
+        out << item
+      end
+    end
+    out
+  end
+
+  # @frozen
+  #: (*untyped) ?{ (Array) -> untyped } -> Array?
+  def zip *others
+    iters = zip_convert_args(others).map { |sp| Primitive.rb_builtin_is_array(sp) ? sp : sp.to_enum(:each) }
+    has_block = block_given?
+    out = has_block ? nil : []
+    i = 0
+    each do |item, argc|
+      Primitive.pack_args
+      row = zip_build_row(item, iters, i)
+      i += 1
+      if has_block
+        yield row
+      else
+        out << row
+      end
+    end
+    out
+  end
+
+  # @frozen
+  #: (*untyped) ?{ (untyped) -> untyped } -> untyped
+  def cycle *args
+    ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+    unless block_given?
+      return to_enum(:cycle, *args) do
+        infinite = args.empty? || args[0].nil?
+        c = infinite ? 0 : Primitive.coerce_to(args[0], :long)
+        s = enum_size
+        if s.nil?
+          nil
+        elsif infinite
+          s == 0 ? 0 : Float::INFINITY
+        else
+          c <= 0 ? 0 : s * c
+        end
+      end
+    end
+    infinite = args.empty? || args[0].nil?
+    unless infinite
+      count = Primitive.coerce_to(args[0], :long)
+      return nil if count <= 0
+    end
+    cache = []
+    each do |item, argc|
+      Primitive.pack_args
+      cache << item
+      yield item
+    end
+    return nil if cache.empty?
+    if infinite
+      while true
+        cache.each { |item| yield item }
+      end
+    else
+      (count - 1).times { cache.each { |item| yield item } }
+    end
+    nil
+  end
+
+  # @frozen
+  #: (*untyped) ?{ (untyped) -> void } -> untyped
+  def each_entry *args
+    return to_enum(:each_entry, *args) { enum_size } unless block_given?
+    each(*args) { |item, argc| Primitive.pack_args; yield item }
+    self
+  end
+
+  # @frozen
+  #: () -> Enumerator::Lazy
+  def lazy
+    Primitive.send Enumerator::Lazy, :from_enumerable, self
+  end
+
+  # @frozen
+  #: (*untyped) -> Enumerator::Chain
+  def chain *enums
+    Enumerator::Chain.new(self, *enums)
+  end
+
+  # @frozen
+  #: () { (untyped, untyped) -> boolish } -> Enumerator
+  def chunk_while &block
+    ::Kernel.raise ArgumentError, "tried to create Proc object without a block" if block.nil?
+    enumerable = self
+    Enumerator.new do |yielder|
+      chunk = nil
+      prev = nil
+      enumerable.each do |item, argc|
+        Primitive.pack_args
+        if chunk.nil?
+          chunk = [item]
+        elsif block.call(prev, item)
+          chunk << item
+        else
+          yielder << chunk
+          chunk = [item]
+        end
+        prev = item
+      end
+      yielder << chunk unless chunk.nil?
+    end
+  end
+
+  # @frozen
+  #: (*untyped) ?{ (untyped) -> boolish } -> Enumerator
+  def slice_before *args, &block
+    if block.nil?
+      ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size.equal?(1)
+      pattern = args[0]
+      has_pattern = true
+    else
+      ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
+      has_pattern = false
+    end
+    enumerable = self
+    Enumerator.new do |yielder|
+      chunk = nil
+      enumerable.each do |item, argc|
+        Primitive.pack_args
+        matched = has_pattern ? (pattern === item) : block.call(item)
+        if chunk.nil?
+          chunk = [item]
+        elsif matched
+          yielder << chunk
+          chunk = [item]
+        else
+          chunk << item
+        end
+      end
+      yielder << chunk unless chunk.nil?
+    end
+  end
+
+  # @frozen
+  #: (*untyped) ?{ (untyped) -> boolish } -> Enumerator
+  def slice_after *args, &block
+    if block.nil?
+      ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1)" unless args.size.equal?(1)
+      pattern = args[0]
+      has_pattern = true
+    else
+      ::Kernel.raise ArgumentError, "both pattern and block are given" unless args.empty?
+      has_pattern = false
+    end
+    enumerable = self
+    Enumerator.new do |yielder|
+      chunk = []
+      enumerable.each do |item, argc|
+        Primitive.pack_args
+        chunk << item
+        if (has_pattern ? (pattern === item) : block.call(item))
+          yielder << chunk
+          chunk = []
+        end
+      end
+      yielder << chunk unless chunk.empty?
+    end
+  end
+
+  # @frozen
+  #: () { (untyped, untyped) -> boolish } -> Enumerator
+  def slice_when &block
+    ::Kernel.raise ArgumentError, "tried to create Proc object without a block" if block.nil?
+    enumerable = self
+    Enumerator.new do |yielder|
+      chunk = nil
+      prev = nil
+      enumerable.each do |item, argc|
+        Primitive.pack_args
+        if chunk.nil?
+          chunk = [item]
+        elsif block.call(prev, item)
+          yielder << chunk
+          chunk = [item]
+        else
+          chunk << item
+        end
+        prev = item
+      end
+      yielder << chunk unless chunk.nil?
+    end
+  end
+
+  # @frozen
   #: () ?{ (untyped) -> untyped } -> Enumerator
   def chunk &block
     return to_enum(:chunk) { enum_size } if block.nil?
@@ -676,6 +946,43 @@ module Enumerable
       end
       yielder << [prev_value, prev_elts] unless prev_elts.nil?
     end
+  end
+
+  private
+
+  # @frozen
+  #: (Array) -> Array
+  def zip_convert_args others
+    others.map do |o|
+      if (ary = Array.try_convert(o))
+        ary
+      elsif o.respond_to?(:each)
+        o
+      else
+        ::Kernel.raise TypeError, "wrong argument type #{o.class} (must respond to :each)"
+      end
+    end
+  end
+
+  # @frozen
+  #: (untyped, Array, Integer) -> Array
+  def zip_build_row item, iters, idx
+    row = [item]
+    j = 0
+    while j < iters.size
+      it = iters[j]
+      if Primitive.rb_builtin_is_array(it)
+        row << it[idx]
+      else
+        begin
+          row << it.next
+        rescue StopIteration
+          row << nil
+        end
+      end
+      j += 1
+    end
+    row
   end
 end
 
