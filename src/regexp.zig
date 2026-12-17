@@ -802,8 +802,10 @@ pub const RMatchData = struct {
         defer scope.release();
         const held_re = scope.holdRef(re);
         // Frozen up front, so the cell below is the only one that has to be held
-        // across an allocation.
-        const held_str = scope.holdRef(try rt.dupFrozenString(subject));
+        // across an allocation. An already-frozen subject can't change, so it is
+        // kept as is (CRuby's `rb_str_new_frozen` returns it too); copying it for
+        // every match made `gsub`/`scan` with a block quadratic.
+        const held_str = scope.holdRef(if (subject.isFrozen()) subject else try rt.dupFrozenString(subject));
 
         const cell = try rt.heap.allocCell(cellSize(n));
         const obj: *RMatchData = @ptrCast(cell.ptr);
