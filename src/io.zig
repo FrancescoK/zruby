@@ -3875,8 +3875,10 @@ pub fn builtinIoSetEncodingByBom(rt: *Runtime, recv: Value) Error!Value {
 fn setEncodingByBomInternal(rt: *Runtime, recv: Value, from_open_opts: bool) Error!Value {
     const rio = try castIO(rt, recv);
     if (rio.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
-    if (!rio.binmode) return rt.raiseWith(rt.eArgumentError, "ASCII incompatible encoding needs binmode");
+    // IO#set_encoding_by_bom needs binmode. A "bom|" open mode checks for a BOM
+    // in text mode too, and only an ASCII-incompatible one needs binmode there.
     if (!from_open_opts) {
+        if (!rio.binmode) return rt.raiseWith(rt.eArgumentError, "ASCII incompatible encoding needs binmode");
         if (rio.int_enc != null) return rt.raiseWith(rt.eArgumentError, "encoding conversion is set");
         if (rio.ext_enc) |ext| {
             if (ext != .ascii_8bit) {
@@ -3922,6 +3924,9 @@ fn setEncodingByBomInternal(rt: *Runtime, recv: Value, from_open_opts: bool) Err
     }
 
     if (bom_enc) |enc_idx| {
+        if (!io_h.ptr().binmode and !encoding.get(enc_idx).asciiCompatible()) {
+            return rt.raiseWith(rt.eArgumentError, "ASCII incompatible encoding needs binmode");
+        }
         io_h.ptr().offset += @intCast(bom_len);
         io_h.ptr().ext_enc = enc_idx;
         return encoding.REncoding.of(rt, enc_idx);
