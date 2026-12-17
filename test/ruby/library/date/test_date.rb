@@ -235,4 +235,11 @@ class TestDate < ZRuby::TestCase
     def wrapper.to_str = "2024-03-15"
     assert_equal Date.civil(2024, 3, 15), Date.parse(wrapper)
   end
+
+  def test_inspect
+    assert_equal "#<Date: 2024-02-29 ((2460370j,0s,0n),+0s,2299161j)>", Date.new(2024, 2, 29).inspect
+    assert_equal "#<Date: 2024-02-29 ((2460370j,0s,0n),+0s,-Infj)>", Date.new(2024, 2, 29, Date::GREGORIAN).inspect
+    assert_equal "#<DateTime: 2017-01-15T23:00:01-03:30 ((2457770j,9001s,500000000n),-12600s,2299161j)>",
+      DateTime.new(2017, 1, 15, 23, 0, Rational(3, 2), "-03:30").inspect
+  end
 end
