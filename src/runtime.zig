@@ -2003,7 +2003,16 @@ pub const Runtime = struct {
         try self.defineEntry(cls.get(), id, .{ .native = .{ .func = @intFromPtr(func), .arity = arity, .lock = lock } }, visibility);
     }
 
+    /// CRuby's limit on a C method's arity: -1 and -2 take any number of
+    /// arguments, and zruby_call_c_func has a case for each fixed count up to 15.
+    pub fn checkCExtArity(self: *Runtime, arity: i32) !void {
+        if (arity < -2 or arity > 15) {
+            return self.raisef(self.eArgumentError, "arity out of range: {d} for -2..15", .{arity});
+        }
+    }
+
     pub fn defineCExtMethod(self: *Runtime, class: Value, name: []const u8, func: usize, arity: i32, visibility: RMethod.Visibility) !void {
+        try self.checkCExtArity(arity);
         const scope = self.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
