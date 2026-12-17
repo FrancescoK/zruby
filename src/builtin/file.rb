@@ -66,7 +66,8 @@ class File < IO
   end
 
   # The part of the basename after its last dot, leading dots aside: "" for
-  # ".bashrc", and "." for "foo." outside Windows.
+  # ".bashrc". A trailing dot is "." for "foo.", but "" on Windows, where
+  # File::ALT_SEPARATOR is set.
   # @frozen
   #: (untyped) -> String
   def self.extname path
@@ -75,6 +76,7 @@ class File < IO
     start += 1 while start < base.bytesize && base.getbyte(start) == 46
     dot = base.rindex(".")
     return +"" if dot.nil? || dot < start
+    return +"" if dot == base.size - 1 && !ALT_SEPARATOR.nil?
     base[dot..]
   end
 
