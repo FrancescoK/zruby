@@ -184,10 +184,7 @@ class MatchData
   #: (?symbolize_names: untyped) -> Hash[untyped, String?]
   def named_captures symbolize_names: false
     h = {}
-    re = regexp
-    all = re.named_captures
-    re.names.each do |name|
-      groups = all[name]
+    regexp.named_captures.sort_by { |_, groups| groups.min }.each do |name, groups|
       value = nil
       groups.reverse_each do |i|
         value = self[i]
