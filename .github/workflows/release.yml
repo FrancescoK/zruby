@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          version: 0.18.0-dev.1452+1261d08ff
+          version: 0.18.0-dev.1813+f034c7617
       # Prism's templates render through Ruby at build time.
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
