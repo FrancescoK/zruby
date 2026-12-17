@@ -21,6 +21,8 @@ pub const SymbolId = enum(u32) {
     instance_eval,
     module_eval,
     class_eval,
+    ruby2_keywords,
+    initialize_clone,
 
     // Virtual globals (no slot in `shared.global_variables`)
     @"$!",

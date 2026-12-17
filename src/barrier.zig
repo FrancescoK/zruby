@@ -77,7 +77,7 @@ pub const Barrier = struct {
     }
 
     /// Parked, under `mutex`, until a stop another Ractor holds is over.
-    fn waitOutStop(self: *Barrier, rt: *Runtime) void {
+    pub fn waitOutStop(self: *Barrier, rt: *Runtime) void {
         if (!self.stopped) return;
         std.debug.assert(rt.parked == .running);
         rt.parked = .{ .fiber = @frameAddress() };

@@ -118,7 +118,7 @@ module Kernel
     return false unless RubyVM::FeatureLoader.acquire(path)
 
     begin
-      Primitive.rb_load_file(path)
+      Primitive.rb_require_file(path)
       RubyVM::FeatureLoader.finish(path)
     ensure
       # A no-op after `finish`; otherwise the load raised or the thread is unwinding.
@@ -152,10 +152,10 @@ module Kernel
     Primitive.rb_autoload(Primitive.rb_caller_cref, name, abs)
   end
 
-  #: (String, ?bool) -> bool
+  #: (untyped, ?untyped) -> bool
   def load path, wrap = false
     path = File.path(path)
-    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path)
+    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path, wrap)
   end
 
   #: (String) -> bool

@@ -624,13 +624,7 @@ pub fn runCExtMark(
 
 pub export fn rb_gc_mark(c_val: usize) callconv(.c) void {
     const pool = if (active_rt) |rt| &rt.shared.c_handles else mark_pool.load(.acquire) orelse return;
-    const slot = pool.getSlot(c_val) orelse return;
-    slot.slot_flags |= hp.FLAG_MARKED;
-    if (current_mark_visit) |visit| {
-        if (slot.value.isHeapObject()) {
-            visit(current_mark_ctx.?, &slot.value);
-        }
-    }
+    pool.markAndVisitHandle(c_val, current_mark_ctx, current_mark_visit);
 }
 
 pub export fn rb_gc_mark_movable(c_val: usize) callconv(.c) void {
@@ -2320,18 +2314,7 @@ pub export fn rb_rarray_const_ptr(c_ary: usize) callconv(.c) ?[*]const usize {
     const ary = toVal(rt, c_ary);
     if (!ary.isArray()) return null;
     const items = ary.cast(RArray).slice();
-    const byte_len = items.len * @sizeOf(usize);
-    const buf = rt.shared.c_handles.allocator.alloc(u8, byte_len + 1) catch return null;
-    const out: [*]usize = @ptrCast(@alignCast(buf.ptr));
-    for (items, 0..) |v, i| {
-        out[i] = toC(rt, v);
-    }
-    buf[byte_len] = 0;
-    if (!rt.shared.c_handles.attachOwnedBuf(c_ary, buf, byte_len)) {
-        rt.shared.c_handles.allocator.free(buf);
-        return null;
-    }
-    return out;
+    return rt.shared.c_handles.rarrayConstPtr(rt, c_ary, items, ary.isFrozen()) catch |err| raiseErr(rt, err);
 }
 
 pub export fn rb_Array(c_val: usize) callconv(.c) usize {
@@ -4217,4 +4200,279 @@ test "RSTRING_PTR sizes to capacity, stays coherent across mutations and Ruby ca
         "[\"0123456789abcdefghijklmnopqrstuvwxyzABCD\", \"tail123\", \"foofoobar\", \"world\", \"Hi!\", \"é!\", true, false, 2, :arg_err, \"é\", true, \"Yef\", [\"Zbc\", \"Zef\"], [true, \"Raa\"], [true, \"Rbb\"], \"ABZ\", \"abcd\"]",
         res.cast(RString).slice(),
     );
+}
+
+test "RARRAY_CONST_PTR is aligned, roots element handles across GC, and stays coherent and Ractor-safe" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+    const rt = proc.runtime();
+    const vm = proc.vm;
+
+    // 1. Non-arrays return null; empty arrays return a non-null 8-byte aligned pointer
+    //    even when interleaved with 1-byte allocations that would misalign a []u8 alloc.
+    try testing.expectEqual(@as(?[*]const usize, null), rb_rarray_const_ptr(Value.qnil.raw()));
+    {
+        const pad = try mem.alloc(u8, 1);
+        defer mem.free(pad);
+        const empty_ary = try RArray.init(rt, 0, rt.cArray);
+        var empty_root = toC(rt, empty_ary);
+        rb_gc_register_address(&empty_root);
+        defer rb_gc_unregister_address(&empty_root);
+        const empty_ptr = rb_rarray_const_ptr(empty_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(usize, 0), @intFromPtr(empty_ptr) % @alignOf(usize));
+    }
+
+    // 2. Element handles stored inside the returned const VALUE * buffer survive moving GC
+    //    even when only the array handle (not its element handles) is rooted.
+    {
+        var ary_root: usize = 0;
+        rb_gc_register_address(&ary_root);
+        defer rb_gc_unregister_address(&ary_root);
+
+        {
+            const scope = rt.newScope();
+            defer scope.release();
+            const a = scope.hold(RArray, try RArray.init(rt, 3, rt.cArray));
+            const s0 = scope.holdRef(try rt.newString("alpha"));
+            const s1 = scope.holdRef(try rt.newString("beta"));
+            try a.ptr().push(rt, s0.get());
+            try a.ptr().push(rt, s1.get());
+            try a.ptr().push(rt, Value.fromInt(99));
+            ary_root = toC(rt, a.get());
+        }
+
+        const p1 = rb_rarray_const_ptr(ary_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(usize, 0), @intFromPtr(p1) % @alignOf(usize));
+        try testing.expectEqual(@as(usize, Value.fromInt(99).raw()), p1[2]);
+
+        // Repeated calls without mutation reuse the exact same buffer (no UAF on p1).
+        const p2 = rb_rarray_const_ptr(ary_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(p1, p2);
+
+        _ = try vm.evalString(mem, "GC.start; GC.start");
+
+        // Element handles inside p1 must still be alive and relocated to the moved RStrings.
+        try testing.expectEqualStrings("alpha", toVal(rt, p1[0]).cast(RString).slice());
+        try testing.expectEqualStrings("beta", toVal(rt, p1[1]).cast(RString).slice());
+        try testing.expectEqual(@as(usize, Value.fromInt(99).raw()), p1[2]);
+
+        // In-place replacement updates the buffer in place without freeing p1.
+        {
+            const s_gamma = try rt.newString("gamma");
+            const c_gamma = toC(rt, s_gamma);
+            rb_ary_store(ary_root, 0, c_gamma);
+        }
+        const p3 = rb_rarray_const_ptr(ary_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(p1, p3);
+        try testing.expectEqualStrings("gamma", toVal(rt, p3[0]).cast(RString).slice());
+
+        // Mutate, then freeze: next RARRAY_CONST_PTR must reflect the post-mutation value
+        // before locking in the frozen fast path.
+        {
+            const s_delta = try rt.newString("delta");
+            const c_delta = toC(rt, s_delta);
+            rb_ary_store(ary_root, 0, c_delta);
+            _ = rb_obj_freeze(ary_root);
+        }
+        const p4 = rb_rarray_const_ptr(ary_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(p1, p4);
+        try testing.expectEqualStrings("delta", toVal(rt, p4[0]).cast(RString).slice());
+        const p5 = rb_rarray_const_ptr(ary_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(p4, p5);
+    }
+
+    // Collect after unregistering ary_root so any unreleased VALUE_BUF is caught by testing.allocator.
+    _ = try vm.evalString(mem, "GC.start; GC.start");
+
+    // 3. Nested arrays, cyclic arrays (a << a), resize, and clear.
+    {
+        var outer_root: usize = 0;
+        var cyc_root: usize = 0;
+        rb_gc_register_address(&outer_root);
+        defer rb_gc_unregister_address(&outer_root);
+        rb_gc_register_address(&cyc_root);
+        defer rb_gc_unregister_address(&cyc_root);
+
+        var inner_ptr: [*]const usize = undefined;
+        var cyc_ptr: [*]const usize = undefined;
+        {
+            const scope = rt.newScope();
+            defer scope.release();
+            const leaf = scope.holdRef(try rt.newString("nested_leaf"));
+            const inner = scope.hold(RArray, try RArray.init(rt, 1, rt.cArray));
+            try inner.ptr().push(rt, leaf.get());
+            const outer = scope.hold(RArray, try RArray.init(rt, 1, rt.cArray));
+            try outer.ptr().push(rt, inner.get());
+
+            const c_inner = toC(rt, inner.get());
+            outer_root = toC(rt, outer.get());
+            inner_ptr = rb_rarray_const_ptr(c_inner) orelse return error.TestUnexpectedResult;
+            _ = rb_rarray_const_ptr(outer_root) orelse return error.TestUnexpectedResult;
+
+            const cyc = scope.hold(RArray, try RArray.init(rt, 1, rt.cArray));
+            try cyc.ptr().push(rt, cyc.get());
+            cyc_root = toC(rt, cyc.get());
+            cyc_ptr = rb_rarray_const_ptr(cyc_root) orelse return error.TestUnexpectedResult;
+        }
+
+        _ = try vm.evalString(mem, "GC.start; GC.start");
+
+        // Transitive mark propagation kept both inner and leaf alive, and cyc did not loop.
+        try testing.expectEqualStrings("nested_leaf", toVal(rt, inner_ptr[0]).cast(RString).slice());
+        try testing.expectEqual(cyc_root, cyc_ptr[0]);
+
+        // Resize (push) and clear.
+        {
+            const extra = try rt.newString("grown");
+            _ = rb_ary_push(outer_root, toC(rt, extra));
+        }
+        const grown_ptr = rb_rarray_const_ptr(outer_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualStrings("grown", toVal(rt, grown_ptr[1]).cast(RString).slice());
+
+        _ = rb_ary_clear(outer_root);
+        const cleared_ptr = rb_rarray_const_ptr(outer_root) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(usize, 0), @intFromPtr(cleared_ptr) % @alignOf(usize));
+    }
+
+    // 4. RData dmark -> rb_gc_mark(c_ary) must also mark & relocate nested, cyclic,
+    //    and re-entrant RData -> VALUE_BUF -> RData -> VALUE_BUF graphs across repeated
+    //    GCs (including multi-pass -Dgc-verify-barriers).
+    {
+        const Payload = struct {
+            ary: usize,
+            fn mark(ptr: ?*anyopaque) callconv(.c) void {
+                const self: *@This() = @ptrCast(@alignCast(ptr.?));
+                rb_gc_mark(self.ary);
+            }
+        };
+        const dtype = CRbDataType{
+            .wrap_struct_name = "RarrayConstPtrTestData",
+            .function = .{ .dmark = Payload.mark },
+        };
+
+        var rdata_root: usize = 0;
+        var rdata_b_handle: usize = 0;
+        rb_gc_register_address(&rdata_root);
+        defer rb_gc_unregister_address(&rdata_root);
+
+        var payload = Payload{ .ary = 0 };
+        var payload_b = Payload{ .ary = 0 };
+        defer {
+            if (rdata_root != 0) toVal(rt, rdata_root).cast(RData).data = null;
+            if (rdata_b_handle != 0 and rt.shared.c_handles.isHandleSlot(rdata_b_handle)) {
+                toVal(rt, rdata_b_handle).cast(RData).data = null;
+            }
+        }
+        var inner_elem_ptr: [*]const usize = undefined;
+        var grandchild_elem_ptr: [*]const usize = undefined;
+        {
+            var tmp_outer_root: usize = 0;
+            var tmp_inner_root: usize = 0;
+            var tmp_child_root: usize = 0;
+            var tmp_grandchild_root: usize = 0;
+            var tmp_rdata_b_root: usize = 0;
+            rb_gc_register_address(&tmp_outer_root);
+            defer rb_gc_unregister_address(&tmp_outer_root);
+            rb_gc_register_address(&tmp_inner_root);
+            defer rb_gc_unregister_address(&tmp_inner_root);
+            rb_gc_register_address(&tmp_child_root);
+            defer rb_gc_unregister_address(&tmp_child_root);
+            rb_gc_register_address(&tmp_grandchild_root);
+            defer rb_gc_unregister_address(&tmp_grandchild_root);
+            rb_gc_register_address(&tmp_rdata_b_root);
+            defer rb_gc_unregister_address(&tmp_rdata_b_root);
+
+            const scope = rt.newScope();
+            defer scope.release();
+
+            // Inner RData -> child([grandchild([leaf2])]) to force re-entrant markAndVisitHandle
+            // under -Dgc-verify-barriers when outer's VALUE_BUF visits rdata_b.
+            const leaf2 = scope.holdRef(try rt.newString("via_reentrant_rdata"));
+            const grandchild = scope.hold(RArray, try RArray.init(rt, 1, rt.cArray));
+            try grandchild.ptr().push(rt, leaf2.get());
+            const child = scope.hold(RArray, try RArray.init(rt, 1, rt.cArray));
+            try child.ptr().push(rt, grandchild.get());
+            tmp_grandchild_root = toC(rt, grandchild.get());
+            tmp_child_root = toC(rt, child.get());
+            grandchild_elem_ptr = rb_rarray_const_ptr(tmp_grandchild_root) orelse return error.TestUnexpectedResult;
+            _ = rb_rarray_const_ptr(tmp_child_root) orelse return error.TestUnexpectedResult;
+            payload_b.ary = tmp_child_root;
+            tmp_rdata_b_root = rb_data_typed_object_wrap(0, &payload_b, &dtype);
+            rdata_b_handle = tmp_rdata_b_root;
+
+            const s = scope.holdRef(try rt.newString("via_rdata"));
+            const inner = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));
+            try inner.ptr().push(rt, s.get());
+            try inner.ptr().push(rt, s.get()); // duplicate element (DAG)
+            const outer = scope.hold(RArray, try RArray.init(rt, 3, rt.cArray));
+            try outer.ptr().push(rt, inner.get());
+            try outer.ptr().push(rt, toVal(rt, tmp_rdata_b_root));
+            try outer.ptr().push(rt, outer.get()); // cycle
+
+            tmp_inner_root = toC(rt, inner.get());
+            tmp_outer_root = toC(rt, outer.get());
+            inner_elem_ptr = rb_rarray_const_ptr(tmp_inner_root) orelse return error.TestUnexpectedResult;
+            _ = rb_rarray_const_ptr(tmp_outer_root) orelse return error.TestUnexpectedResult;
+            payload.ary = tmp_outer_root;
+            rdata_root = rb_data_typed_object_wrap(0, &payload, &dtype);
+        }
+
+        // Only rdata_root is rooted now; outer, inner, rdata_b, child, grandchild, and
+        // both leaves are kept alive solely through RData.dmark + VALUE_BUF traversal.
+        _ = try vm.evalString(mem, "GC.start; GC.start");
+
+        try testing.expectEqual(inner_elem_ptr[0], inner_elem_ptr[1]);
+        try testing.expectEqualStrings("via_rdata", toVal(rt, inner_elem_ptr[0]).cast(RString).slice());
+        try testing.expectEqualStrings("via_reentrant_rdata", toVal(rt, grandchild_elem_ptr[0]).cast(RString).slice());
+    }
+
+    // 5. Concurrent Ractors calling RARRAY_CONST_PTR on a shared frozen array see a
+    //    stable, identical pointer with no UAF or data race.
+    {
+        const Helpers = struct {
+            fn checkShared(_: usize, c_ary: usize) callconv(.c) usize {
+                const first = rb_rarray_const_ptr(c_ary) orelse return Value.qfalse.raw();
+                if (@intFromPtr(first) % @alignOf(usize) != 0) return Value.qfalse.raw();
+                for (0..200) |_| {
+                    const again = rb_rarray_const_ptr(c_ary) orelse return Value.qfalse.raw();
+                    if (again != first) return Value.qfalse.raw();
+                    if (rb_rstring_len(again[0]) != 2) return Value.qfalse.raw();
+                    if (rb_rstring_len(again[1]) != 2) return Value.qfalse.raw();
+                    if (rb_rstring_len(again[2]) != 2) return Value.qfalse.raw();
+                }
+                return rb_uint2inum(@intFromPtr(first));
+            }
+        };
+
+        const c_mod = rb_define_module("RarrayConstPtrRactorTest");
+        rb_define_module_function(c_mod, "check_shared", @ptrCast(&Helpers.checkShared), 1);
+
+        // Keep the shared array's handle slot alive across non-overlapping Ractor returns
+        // under -Dgc-stress without pre-materializing FLAG_FROZEN_VALUE_BUF, so the
+        // Ractors still race to materialize the buffer first.
+        const shared_val = try vm.evalString(mem,
+            \\module RarrayConstPtrRactorRunner
+            \\  SHARED = Ractor.make_shareable(["r0", "r1", "r2"].freeze)
+            \\  def self.run
+            \\    r1 = Ractor.new { RarrayConstPtrRactorTest.check_shared(RarrayConstPtrRactorRunner::SHARED) }
+            \\    r2 = Ractor.new { RarrayConstPtrRactorTest.check_shared(RarrayConstPtrRactorRunner::SHARED) }
+            \\    p0 = RarrayConstPtrRactorTest.check_shared(SHARED)
+            \\    p1 = r1.value
+            \\    p2 = r2.value
+            \\    p0 && p0 == p1 && p1 == p2
+            \\  end
+            \\end
+            \\RarrayConstPtrRactorRunner::SHARED
+        );
+        var shared_root = toC(rt, shared_val);
+        rb_gc_register_address(&shared_root);
+        defer rb_gc_unregister_address(&shared_root);
+
+        const res = try vm.evalString(mem, "RarrayConstPtrRactorRunner.run");
+        try testing.expectEqual(Value.qtrue, res);
+    }
 }

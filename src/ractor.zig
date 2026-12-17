@@ -437,7 +437,7 @@ pub fn primitiveNew(rt: *Runtime, body: Value, args: Value, name: Value, isolate
     child.ractor_obj = r.get();
     state.rt = child;
     state.thread = std.Thread.spawn(.{}, ractorMain, .{child}) catch {
-        rt.shared.retireRactor(child);
+        rt.shared.retireRactor(rt, child);
         return rt.raiseWith(rt.eRactorError, "can not create a thread for the Ractor");
     };
     return r.get();
@@ -681,7 +681,7 @@ fn finish(rt: *Runtime, outcome: Error!Value) void {
     const ractor = rt.ractor_obj.cast(RRactor);
     ractor.body = Value.qnil;
     ractor.args = Value.qnil;
-    rt.shared.retireRactor(rt);
+    rt.shared.retireRactor(rt, rt);
 
     // No longer in the barrier, so nothing below may touch the heap.
     state.mutex.lockUncancelable(rt.io);

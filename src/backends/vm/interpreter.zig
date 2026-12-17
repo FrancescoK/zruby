@@ -3417,7 +3417,8 @@ pub const VM = struct {
                         const self_call = info.name == .binding and info.flags.self_call and iseq.locals_escape;
                         const kernel_call = info.name == .binding and regs[lir.arg(0)] == self.rt.mKernel and iseq.locals_escape;
                         const self_v = if (kernel_call) self.ec.stack[fp + frame_self] else regs[lir.arg(0)];
-                        const made = if (self_call or kernel_call) eval_mod.frameBinding(self.rt, self_v, fp) else self.rt.raiseLocalsEscape("binding");
+                        const line: i64 = if (iseq.positionAt(pc)) |p| @intCast(p.line) else 0;
+                        const made = if (self_call or kernel_call) eval_mod.frameBinding(self.rt, self_v, fp, line) else self.rt.raiseLocalsEscape("binding");
                         const result = made catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
                             continue :vm v.step(publish, pc);

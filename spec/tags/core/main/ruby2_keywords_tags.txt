@@ -1,1 +1,0 @@
-fails:main.ruby2_keywords is the same as Object.ruby2_keywords
