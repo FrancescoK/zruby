@@ -1868,6 +1868,28 @@ pub export fn rb_obj_is_kind_of(c_obj: usize, c_klass: usize) callconv(.c) usize
     return cBool(rt.isKindOf(toVal(rt, c_obj), toVal(rt, c_klass)));
 }
 
+pub export fn rb_obj_is_proc(c_obj: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return cBool(rt.isKindOf(toVal(rt, c_obj), rt.cProc));
+}
+
+pub export fn rb_proc_arity(c_proc: usize) callconv(.c) c_int {
+    const rt = getActiveRuntime();
+    const arity = unwrap(rt, rt.callRuby(toVal(rt, c_proc), "arity", &.{}));
+    return @intCast(arity.toInt());
+}
+
+/// `proc.call(*args)`, with `args` an Array, like `rb_apply`.
+pub export fn rb_proc_call(c_proc: usize, c_args: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const proc = scope.holdRef(toVal(rt, c_proc));
+    const args_val = toVal(rt, c_args);
+    if (!args_val.isArray()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "rb_proc_call: args must be an Array"));
+    return toC(rt, unwrap(rt, rt.callRuby(proc.get(), "call", args_val.cast(RArray).slice())));
+}
+
 pub export fn rb_obj_is_instance_of(c_obj: usize, c_klass: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     return cBool(rt.realClassOf(toVal(rt, c_obj)) == toVal(rt, c_klass));
@@ -3577,7 +3599,7 @@ pub export fn rb_syserr_new(n: c_int, mesg: ?[*:0]const u8) callconv(.c) usize {
     return toC(rt, unwrap(rt, rt.callRuby(rt.eSystemCallError, "new", &.{ msg, Value.fromInt(n) })));
 }
 
-pub export fn rb_str_new4(c_str: usize) callconv(.c) usize {
+pub export fn rb_str_new_frozen(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     syncStringRead(rt, c_str);
     const v = toVal(rt, c_str);
@@ -4475,4 +4497,61 @@ test "RARRAY_CONST_PTR is aligned, roots element handles across GC, and stays co
         const res = try vm.evalString(mem, "RarrayConstPtrRactorRunner.run");
         try testing.expectEqual(Value.qtrue, res);
     }
+}
+
+test "rb_str_new_frozen, rb_obj_is_proc, rb_proc_arity and rb_proc_call" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        fn frozenCopy(recv: usize, str: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_str_new_frozen(str);
+        }
+
+        fn isProc(recv: usize, obj: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_obj_is_proc(obj);
+        }
+
+        fn procArity(recv: usize, proc: usize) callconv(.c) usize {
+            _ = recv;
+            return Value.fromInt(rb_proc_arity(proc)).raw();
+        }
+
+        fn procCall(recv: usize, proc: usize, args: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_proc_call(proc, args);
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_frozen_copy", @ptrCast(&Helper.frozenCopy), 1);
+    rb_define_method(rb_cObject, "c_is_proc", @ptrCast(&Helper.isProc), 1);
+    rb_define_method(rb_cObject, "c_proc_arity", @ptrCast(&Helper.procArity), 1);
+    rb_define_method(rb_cObject, "c_proc_call", @ptrCast(&Helper.procCall), 2);
+
+    const res = try vm.evalString(mem,
+        \\s = +"abc"
+        \\copy = c_frozen_copy(s)
+        \\frozen = "kept".freeze
+        \\bad_args = begin
+        \\  c_proc_call(-> {}, 1)
+        \\rescue TypeError => e
+        \\  e.message
+        \\end
+        \\[
+        \\  copy, copy.frozen?, copy.equal?(s), s.frozen?, c_frozen_copy(frozen).equal?(frozen),
+        \\  c_is_proc(-> {}), c_is_proc(proc {}), c_is_proc(method(:puts)), c_is_proc(nil),
+        \\  c_proc_arity(->(a, b) {}), c_proc_arity(proc { |*a| }), c_proc_arity(->(a, b = 1) {}),
+        \\  c_proc_call(->(a, b) { a + b }, [1, 2]), bad_args,
+        \\].inspect
+    );
+    try testing.expectEqualStrings(
+        "[\"abc\", true, false, false, true, true, true, false, false, 2, -1, -2, 3, \"rb_proc_call: args must be an Array\"]",
+        res.cast(RString).slice(),
+    );
 }

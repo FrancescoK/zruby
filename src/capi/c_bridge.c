@@ -636,7 +636,7 @@ extern void rb_during_gc(void);
 extern void rb_singleton_class(void);
 extern void rb_str_drop_bytes(void);
 extern void rb_str_locktmp(void);
-extern void rb_str_new4(void);
+extern void rb_str_new_frozen(void);
 extern void rb_str_unlocktmp(void);
 extern void rb_syserr_new(void);
 extern void rb_thread_call_with_gvl(void);
@@ -646,6 +646,9 @@ extern void rb_ary_delete_at(void);
 extern void rb_apply(void);
 extern void rb_str_encode(void);
 extern void rb_str_export_to_enc(void);
+extern void rb_obj_is_proc(void);
+extern void rb_proc_arity(void);
+extern void rb_proc_call(void);
 extern void rb_enc_get_index(void);
 extern void rb_hash_foreach(void);
 extern void rb_thread_current(void);
@@ -990,7 +993,7 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_singleton_class,
     (void *)rb_str_drop_bytes,
     (void *)rb_str_locktmp,
-    (void *)rb_str_new4,
+    (void *)rb_str_new_frozen,
     (void *)rb_str_unlocktmp,
     (void *)rb_syserr_new,
     (void *)rb_thread_call_with_gvl,
@@ -1001,6 +1004,9 @@ __attribute__((used)) void * const zruby_keep_symbols[] = {
     (void *)rb_apply,
     (void *)rb_str_encode,
     (void *)rb_str_export_to_enc,
+    (void *)rb_obj_is_proc,
+    (void *)rb_proc_arity,
+    (void *)rb_proc_call,
     (void *)rb_enc_get_index,
     (void *)rb_hash_foreach,
     (void *)rb_thread_current,
