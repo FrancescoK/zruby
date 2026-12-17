@@ -152,6 +152,10 @@ pub const Gc = struct {
         return mmtk.disableGc();
     }
 
+    pub fn count(_: *const Gc) u64 {
+        return mmtk.gcCount();
+    }
+
     /// The `GC.start` hook. Nothing defers a collection under MMTk, so this runs one
     /// synchronously rather than arming `gc_requested` for someone else to service.
     pub fn requestGc(_: *Gc, heap: *Heap) void {

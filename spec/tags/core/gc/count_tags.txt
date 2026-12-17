@@ -1,2 +1,0 @@
-fails:GC.count returns an integer
-fails:GC.count increases as collections are run
