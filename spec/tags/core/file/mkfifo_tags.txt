@@ -1,3 +1,1 @@
-fails:File.mkfifo creates a FIFO file at the passed path
-fails:File.mkfifo accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
-fails:File.mkfifo when path passed responds to :to_path creates a FIFO file at the path specified
+incompatible(utf8-only):File.mkfifo accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters

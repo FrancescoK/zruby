@@ -1,6 +1,11 @@
 class File < IO
   module Constants
-    RDONLY, WRONLY, RDWR, APPEND, CREAT, EXCL, NONBLOCK, TRUNC = Primitive.rb_file_oflags
+    RDONLY, WRONLY, RDWR, APPEND, CREAT, EXCL, NONBLOCK, TRUNC,
+      NOCTTY, SYNC, DSYNC, NOFOLLOW = Primitive.rb_file_oflags
+    LOCK_SH = 1
+    LOCK_EX = 2
+    LOCK_NB = 4
+    LOCK_UN = 8
     # Windows-only flags, 0 everywhere else.
     BINARY = 0
     SHARE_DELETE = 0
@@ -9,6 +14,7 @@ class File < IO
   # @frozen
   #: (String | Integer, ?(String | Integer), ?Integer, **untyped) -> self
   def initialize path, mode = (mode_omitted = true; "r"), perm = 0o666, **opts
+    warn "warning: #{self.class}::new() does not take block; use #{self.class}::open() instead" if block_given?
     raise ArgumentError, "mode specified twice" if !mode_omitted && !mode.nil? && !opts[:mode].nil?
     mode = opts[:mode] if (mode_omitted || mode.nil?) && opts.key?(:mode)
     if path.is_a?(Integer) || (!path.is_a?(String) && !Primitive.rb_respond_to(path, :to_path) && !Primitive.rb_respond_to(path, :to_str) && Primitive.rb_respond_to(path, :to_int))
@@ -32,7 +38,8 @@ class File < IO
       perm = 0o666 if perm.nil?
       mode = Primitive.coerce_to(mode, :str) unless Primitive.rb_builtin_is_fixnum(mode)
       perm = Primitive.coerce_to(perm, :long)
-      Primitive.rb_builtin_file_open(path, mode, perm, self)
+      flags = opts[:flags].nil? ? 0 : Primitive.coerce_to(opts[:flags], :long)
+      Primitive.rb_builtin_file_open(path, mode, flags, perm, self)
       Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
       @path = path.dup.freeze
     end
@@ -47,14 +54,39 @@ class File < IO
     begin
       yield f
     ensure
-      f.close
+      begin
+        f.close
+      rescue IOError => e
+        raise unless e.message == "closed stream"
+      end
     end
   end
 
   # @frozen
-  #: (String) -> String
-  def self.dirname path
-    Primitive.rb_file_dirname path_of(path)
+  #: (String, ?Integer) -> String
+  def self.dirname path, level = 1
+    path = path_of(path)
+    level = Primitive.coerce_to(level, :long)
+    raise ArgumentError, "negative level: #{level}" if level < 0
+    return path.dup if level == 0
+    while level > 0
+      dir = Primitive.rb_file_dirname(path)
+      return dir if dir == path
+      path = dir
+      level -= 1
+    end
+    path
+  end
+
+  # @frozen
+  #: (untyped) -> String
+  def self.extname path
+    name = basename(path)
+    start = 0
+    start += 1 while name.byteslice(start, 1) == "."
+    dot = name.rindex(".")
+    return +"" if dot.nil? || dot < start
+    name[dot..]
   end
 
   # @frozen
@@ -68,6 +100,7 @@ class File < IO
   # @frozen
   #: (String) -> [String, String]
   def self.split path
+    path = path_of(path)
     [dirname(path), basename(path)]
   end
 
@@ -91,6 +124,7 @@ class File < IO
       while i < names.size
         name = names[i]
         name = if Primitive.rb_builtin_is_string(name)
+          raise ArgumentError, "string contains null byte" if name.include?("\0")
           name
         elsif Primitive.rb_builtin_is_array(name)
           join_list(name, seen)
@@ -116,12 +150,13 @@ class File < IO
       result
     end
 
+    # `[seconds, nanoseconds]` since the epoch, or nil for now.
     # @frozen
-    #: ((Time | Numeric)?) -> Integer?
-    def utime_ns time
+    #: ((Time | Numeric)?) -> [Integer, Integer]?
+    def utime_spec time
       return nil if time.nil?
-      return Primitive.send(time, :epoch_ns) if time.is_a?(Time)
-      (time * 1_000_000_000).to_i
+      ns = time.is_a?(Time) ? Primitive.send(time, :epoch_ns) : (time * 1_000_000_000).to_i
+      ns.divmod(1_000_000_000)
     end
 
     TO_PATH_SENTINEL = Object.new.freeze
@@ -189,15 +224,23 @@ class File < IO
 
   # @frozen
   #: (untyped, ?untyped) -> String
-  def self.expand_path(path, *rest)
-    base = rest[0].nil? ? nil : path_of(rest[0])
-    Primitive.rb_file_expand_path(path_of(path), base, true)
+  def self.expand_path path, dir = nil
+    path = path_of(path)
+    if path.start_with?("~")
+      slash = path.index("/") || path.size
+      user = path[1...slash]
+      home = Dir.home(user.empty? ? nil : user)
+      raise ArgumentError, "non-absolute home" unless home.start_with?("/")
+      path = home + path[slash..]
+    end
+    dir = expand_path(dir) unless dir.nil? || path.start_with?("/")
+    Primitive.rb_file_expand_path(path, dir)
   end
 
   # @frozen
   #: (untyped, ?untyped) -> String
   def self.absolute_path path, dir = nil
-    Primitive.rb_file_expand_path(path_of(path), dir.nil? ? nil : absolute_path(dir), false)
+    Primitive.rb_file_expand_path(path_of(path), dir.nil? ? nil : absolute_path(dir))
   end
 
   # @frozen
@@ -209,7 +252,14 @@ class File < IO
   # @frozen
   #: (untyped, ?untyped) -> String
   def self.realpath path, basedir = nil
-    Primitive.rb_file_realpath(path_of(path), basedir.nil? ? nil : path_of(basedir))
+    Primitive.rb_file_realpath(path_of(path), basedir.nil? ? nil : path_of(basedir), true)
+  end
+
+  # Like `realpath`, but the last component need not exist.
+  # @frozen
+  #: (untyped, ?untyped) -> String
+  def self.realdirpath path, basedir = nil
+    Primitive.rb_file_realpath(path_of(path), basedir.nil? ? nil : path_of(basedir), false)
   end
 
   # @frozen
@@ -243,10 +293,38 @@ class File < IO
   # @frozen
   #: ((Time | Numeric)?, (Time | Numeric)?, *untyped) -> Integer
   def self.utime atime, mtime, *paths
-    a = utime_ns(atime)
-    m = utime_ns(mtime)
-    paths.each { |path| Primitive.rb_file_utime(path_of(path), a, m) }
+    a = utime_spec(atime)
+    m = utime_spec(mtime)
+    paths.each { |path| Primitive.rb_file_utime(path_of(path), a, m, true) }
     paths.size
+  end
+
+  # `utime` that sets a symlink's own times.
+  # @frozen
+  #: ((Time | Numeric)?, (Time | Numeric)?, *untyped) -> Integer
+  def self.lutime atime, mtime, *paths
+    a = utime_spec(atime)
+    m = utime_spec(mtime)
+    paths.each { |path| Primitive.rb_file_utime(path_of(path), a, m, false) }
+    paths.size
+  end
+
+  # @frozen
+  #: (untyped, untyped) -> Integer
+  def self.rename old_name, new_name
+    Primitive.rb_file_rename(path_of(old_name), path_of(new_name))
+  end
+
+  # @frozen
+  #: (untyped, Integer) -> Integer
+  def self.truncate path, length
+    Primitive.rb_file_truncate(path_of(path), Primitive.coerce_to(length, :long))
+  end
+
+  # @frozen
+  #: (untyped) -> String
+  def self.ftype path
+    lstat(path).ftype
   end
 
   # @frozen
@@ -444,7 +522,15 @@ class File < IO
   #: (Integer, *untyped) -> Integer
   def self.chmod mode, *paths
     mode = Primitive.coerce_to(mode, :long)
-    paths.each { |path| Primitive.rb_file_chmod(path_of(path), mode) }
+    paths.each { |path| Primitive.rb_file_chmod(path_of(path), mode, true) }
+    paths.size
+  end
+
+  # @frozen
+  #: (Integer, *untyped) -> Integer
+  def self.lchmod mode, *paths
+    mode = Primitive.coerce_to(mode, :long)
+    paths.each { |path| Primitive.rb_file_chmod(path_of(path), mode, false) }
     paths.size
   end
 
@@ -454,7 +540,17 @@ class File < IO
   def self.chown owner, group, *paths
     owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
     group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
-    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group) }
+    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group, true) }
+    paths.size
+  end
+
+  # Changes a symlink itself rather than its target.
+  # @frozen
+  #: (Integer?, Integer?, *untyped) -> Integer
+  def self.lchown owner, group, *paths
+    owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
+    group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
+    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group, false) }
     paths.size
   end
 
@@ -511,6 +607,45 @@ class File < IO
   #: () -> Integer
   def size
     Primitive.rb_file_size(self)
+  end
+
+  # @frozen
+  #: () -> File::Stat
+  def lstat
+    raise IOError, "closed stream" if closed?
+    File.lstat(@path)
+  end
+
+  # @frozen
+  #: (Integer) -> Integer
+  def chmod mode
+    Primitive.rb_file_chmod(self, Primitive.coerce_to(mode, :long), true)
+    0
+  end
+
+  # @frozen
+  #: (Integer?, Integer?) -> Integer
+  def chown owner, group
+    owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
+    group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
+    Primitive.rb_file_chown(self, owner, group, true)
+    0
+  end
+
+  # Waits, letting other threads run, for a lock another process holds, unless
+  # `LOCK_NB` asks for false instead.
+  # @frozen
+  #: (Integer) -> (Integer | false)
+  def flock operation
+    Primitive.rb_io_flock(self, Primitive.coerce_to(operation, :long))
+  end
+
+  # @frozen
+  #: (Integer) -> Integer
+  def truncate length
+    length = Primitive.coerce_to(length, :long)
+    flush
+    Primitive.rb_file_truncate(self, length)
   end
 
   # @frozen
@@ -678,7 +813,7 @@ class File < IO
     # @frozen
     #: () -> Time
     def birthtime
-      raise NotImplementedError, "birthtime is unimplemented" if @birthtime_sec.nil?
+      raise NotImplementedError, "birthtime is unimplemented on this filesystem" if @birthtime_sec.nil?
       time_at @birthtime_sec, @birthtime_nsec
     end
 

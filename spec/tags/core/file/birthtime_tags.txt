@@ -1,2 +1,1 @@
-fails:File.birthtime accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
-fails:File.birthtime raises NotImplementedError for a filesystem that does not support birthtime
+incompatible(utf8-only):File.birthtime accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
