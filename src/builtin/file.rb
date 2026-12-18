@@ -79,22 +79,26 @@ class File < IO
   end
 
   # @frozen
-  #: (untyped) -> String
-  def self.extname path
-    name = basename(path)
-    start = 0
-    start += 1 while name.byteslice(start, 1) == "."
-    dot = name.rindex(".")
-    return +"" if dot.nil? || dot < start
-    name[dot..]
-  end
-
-  # @frozen
   #: (String, ?String?) -> String
   def self.basename path, suffix = nil
     path = path_of path
     suffix = path_of suffix unless suffix.nil?
     Primitive.rb_file_basename path, suffix
+  end
+
+  # The part of the basename after its last dot, leading dots aside: "" for
+  # ".bashrc". A trailing dot is "." for "foo.", but "" on Windows, where
+  # File::ALT_SEPARATOR is set.
+  # @frozen
+  #: (untyped) -> String
+  def self.extname path
+    base = basename(path)
+    start = 0
+    start += 1 while start < base.bytesize && base.getbyte(start) == 46
+    dot = base.rindex(".")
+    return +"" if dot.nil? || dot < start
+    return +"" if dot == base.size - 1 && !ALT_SEPARATOR.nil?
+    base[dot..]
   end
 
   # @frozen
