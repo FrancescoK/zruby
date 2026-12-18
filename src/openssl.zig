@@ -386,6 +386,56 @@ pub fn primKdfScrypt(
     return rt.newStringIn(dk, .ascii_8bit);
 }
 
+// AES in ECB, CBC, or CTR mode. ECB and CBC take whole blocks; the Ruby side
+// buffers, pads, and carries the IV or counter between calls.
+pub fn primCipherAes(rt: *Runtime, mode_v: Value, key_v: Value, iv_v: Value, data_v: Value, encrypt_v: Value) Error!Value {
+    const mode = mode_v.cast(RString).slice();
+    const key = key_v.cast(RString).slice();
+    const iv = iv_v.cast(RString).slice();
+    const data = data_v.cast(RString).slice();
+    const out = try rt.mem.alloc(u8, data.len);
+    defer rt.mem.free(out);
+    const encrypt = encrypt_v.isTruthy();
+    switch (key.len) {
+        16 => aesRun(crypto.core.aes.Aes128, mode, key[0..16].*, iv, data, out, encrypt),
+        32 => aesRun(crypto.core.aes.Aes256, mode, key[0..32].*, iv, data, out, encrypt),
+        else => return rt.raiseWith(rt.eArgumentError, "unsupported AES key length"),
+    }
+    return rt.newStringIn(out, .ascii_8bit);
+}
+
+// std has no CBC mode, so the chaining is written here over std's block cipher.
+fn aesRun(comptime Aes: type, mode: []const u8, key: [Aes.key_bits / 8]u8, iv: []const u8, src: []const u8, dst: []u8, encrypt: bool) void {
+    if (std.mem.eql(u8, mode, "CTR")) {
+        const ctx = Aes.initEnc(key);
+        crypto.core.modes.ctr(@TypeOf(ctx), ctx, dst, src, iv[0..16].*, .big);
+        return;
+    }
+    const cbc = std.mem.eql(u8, mode, "CBC");
+    var chain: [16]u8 = if (cbc) iv[0..16].* else undefined;
+    var i: usize = 0;
+    if (encrypt) {
+        const ctx = Aes.initEnc(key);
+        while (i < src.len) : (i += 16) {
+            var block = src[i..][0..16].*;
+            if (cbc) {
+                for (&block, chain) |*b, c| b.* ^= c;
+            }
+            ctx.encrypt(dst[i..][0..16], &block);
+            chain = dst[i..][0..16].*;
+        }
+    } else {
+        const ctx = Aes.initDec(key);
+        while (i < src.len) : (i += 16) {
+            ctx.decrypt(dst[i..][0..16], src[i..][0..16]);
+            if (cbc) {
+                for (dst[i..][0..16], chain) |*b, c| b.* ^= c;
+                chain = src[i..][0..16].*;
+            }
+        }
+    }
+}
+
 pub fn primRandomBytes(rt: *Runtime, len_v: Value) Error!Value {
     const n = len_v.toInt();
     if (n < 0) return rt.raiseWith(rt.eArgumentError, "negative string size (or size too big)");
