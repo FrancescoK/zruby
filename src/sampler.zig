@@ -233,37 +233,49 @@ pub fn capture(sched: *Scheduler, target: Target, buf: *StackBuffer) Error!Snaps
 }
 
 fn copy(sched: *Scheduler, buf: *StackBuffer) Snapshot {
-    var nthreads: usize = 0;
-    var nframes: usize = 0;
-    var dropped: u32 = 0;
+    var out: Copier = .{ .buf = buf };
+    // The running thread goes first, so a full buffer only ever drops parked ones.
+    const running: ?*ThreadState = if (sched.initialized) sched.current else null;
+    if (running) |ts| out.add(ts);
     var it = sched.iterator();
     while (it.next()) |ts| {
-        if (ts.status == .finished) continue;
-        if (nthreads == buf.threads.len) {
-            dropped += 1;
-            continue;
-        }
-        const rec = ts.ec().recordStack(buf.scratch[nframes..]);
-        for (buf.scratch[nframes..][0..rec.len], buf.frames[nframes..][0..rec.len]) |f, *info| {
-            info.* = interp.frameInfo(f);
-        }
-        buf.threads[nthreads] = .{
-            .serial = ts.serial,
-            .status = ts.status,
-            .start = @intCast(nframes),
-            .len = @intCast(rec.len),
-            .record = rec.status,
-        };
-        nthreads += 1;
-        nframes += rec.len;
+        if (ts != running) out.add(ts);
     }
     return .{
         .state = .ok,
-        .threads = buf.threads[0..nthreads],
-        .frames = buf.frames[0..nframes],
-        .dropped_threads = dropped,
+        .threads = buf.threads[0..out.nthreads],
+        .frames = buf.frames[0..out.nframes],
+        .dropped_threads = out.dropped,
     };
 }
+
+const Copier = struct {
+    buf: *StackBuffer,
+    nthreads: usize = 0,
+    nframes: usize = 0,
+    dropped: u32 = 0,
+
+    fn add(self: *Copier, ts: *ThreadState) void {
+        if (ts.status == .finished) return;
+        if (self.nthreads == self.buf.threads.len) {
+            self.dropped += 1;
+            return;
+        }
+        const rec = ts.ec().recordStack(self.buf.scratch[self.nframes..]);
+        for (self.buf.scratch[self.nframes..][0..rec.len], self.buf.frames[self.nframes..][0..rec.len]) |f, *info| {
+            info.* = interp.frameInfo(f);
+        }
+        self.buf.threads[self.nthreads] = .{
+            .serial = ts.serial,
+            .status = ts.status,
+            .start = @intCast(self.nframes),
+            .len = @intCast(rec.len),
+            .record = rec.status,
+        };
+        self.nthreads += 1;
+        self.nframes += rec.len;
+    }
+};
 
 fn monotonicNs() u64 {
     var ts: std.c.timespec = undefined;

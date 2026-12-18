@@ -36,8 +36,7 @@ class Time
     if args.empty?
       ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       sec, rem = ns.divmod(1_000_000_000)
-      subsec = rem == 0 ? 0 : Rational(rem, 1_000_000_000)
-      init_epoch sec, subsec, :local, nil, nil, false
+      init_epoch sec, rem, :local, nil, nil, false
       apply_zone_to_instant(in_zone) if has_in && !in_zone.nil?
       freeze
       return
@@ -516,7 +515,7 @@ class Time
   #: () -> Float
   def to_f
     sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub = subsec_exact
     sub == 0 ? sec.to_f : (sec + sub).to_f
   end
 
@@ -524,29 +523,27 @@ class Time
   #: () -> Rational
   def to_r
     sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub = subsec_exact
     sub == 0 ? Rational(sec, 1) : sec + sub
   end
 
   # @frozen
   #: () -> (Integer | Rational)
   def subsec
-    Primitive.rb_getiv(self, :__time_subsec__)
+    subsec_exact
   end
 
   # @frozen
   #: () -> Integer
   def nsec
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
-    sub == 0 ? 0 : (sub * 1_000_000_000).floor
+    subsec_digits 9
   end
   alias tv_nsec nsec
 
   # @frozen
   #: () -> Integer
   def usec
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
-    sub == 0 ? 0 : (sub * 1_000_000).floor
+    subsec_digits 6
   end
   alias tv_usec usec
 
@@ -751,8 +748,7 @@ class Time
     ys = y < 0 ? format("-%04d", -y) : format("%04d", y)
     s = format("%s-%02d-%02dT%02d:%02d:%02d", ys, f[1], f[2], f[3], f[4], f[5])
     if fd > 0
-      sub = Primitive.rb_getiv(self, :__time_subsec__)
-      digits = (sub * 10**fd).floor.to_s
+      digits = subsec_digits(fd).to_s
       s << "." << "0" * (fd - digits.bytesize) << digits
     end
     if utc?
@@ -781,7 +777,7 @@ class Time
         hour: f[3],
         min: f[4],
         sec: f[5],
-        subsec: Primitive.rb_getiv(self, :__time_subsec__),
+        subsec: subsec_exact,
         dst: dst?,
         zone: zone,
       }
@@ -801,7 +797,7 @@ class Time
       when :hour then res[:hour] = f[3]
       when :min then res[:min] = f[4]
       when :sec then res[:sec] = f[5]
-      when :subsec then res[:subsec] = Primitive.rb_getiv(self, :__time_subsec__)
+      when :subsec then res[:subsec] = subsec_exact
       when :dst then res[:dst] = dst?
       when :zone then res[:zone] = zone
       end
@@ -842,13 +838,10 @@ class Time
     ys = y < 0 ? format("-%04d", -y) : format("%04d", y)
     s = format("%s-%02d-%02d %02d:%02d:%02d", ys, f[1], f[2], f[3], f[4], f[5])
     sub = Primitive.rb_getiv(self, :__time_subsec__)
-    if sub != 0
-      scaled = sub * 1_000_000_000
-      if scaled.denominator == 1
-        s << "." << format("%09d", scaled.numerator).sub(/0+\z/, "")
-      else
-        s << " " << sub.to_s
-      end
+    if !sub.is_a?(Integer)
+      s << " " << sub.to_s
+    elsif sub != 0
+      s << "." << format("%09d", sub).sub(/0+\z/, "")
     end
     s << zone_suffix(f[6], true)
   end
@@ -882,12 +875,12 @@ class Time
   def - other
     if other.is_a?(Time)
       dsec = Primitive.rb_getiv(self, :__time_sec__) - Primitive.rb_getiv(other, :__time_sec__)
-      dsub = Primitive.rb_getiv(self, :__time_subsec__) - Primitive.rb_getiv(other, :__time_subsec__)
+      dsub = subsec_exact - Primitive.send(other, :subsec_exact)
       return dsub == 0 ? dsec.to_f : (dsec + dsub).to_f
     end
     delta = Time.send(:num_exact, other)
     sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub = subsec_exact
     derived_time((sub == 0 ? sec : sec + sub) - delta)
   end
 
@@ -896,7 +889,7 @@ class Time
     raise TypeError, "time + time?" if other.is_a?(Time)
     delta = Time.send(:num_exact, other)
     sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub = subsec_exact
     derived_time((sub == 0 ? sec : sec + sub) + delta)
   end
 
@@ -904,7 +897,11 @@ class Time
   def <=> other
     if other.is_a?(Time)
       c = Primitive.rb_getiv(self, :__time_sec__) <=> Primitive.rb_getiv(other, :__time_sec__)
-      return c == 0 ? (Primitive.rb_getiv(self, :__time_subsec__) <=> Primitive.rb_getiv(other, :__time_subsec__)) : c
+      return c unless c == 0
+      a = Primitive.rb_getiv(self, :__time_subsec__)
+      b = Primitive.rb_getiv(other, :__time_subsec__)
+      return a <=> b if a.is_a?(Integer) && b.is_a?(Integer)
+      return subsec_exact <=> Primitive.send(other, :subsec_exact)
     end
     return nil unless Primitive.rb_recursion_push(:<=>, self, other)
     begin
@@ -950,8 +947,7 @@ class Time
   #: (Integer) -> Integer
   def epoch_ns= ns
     sec, rem = ns.divmod(1_000_000_000)
-    sub = rem == 0 ? 0 : Rational(rem, 1_000_000_000)
-    init_epoch sec, sub, :local, nil, nil, false
+    init_epoch sec, rem, :local, nil, nil, false
     freeze
     ns
   end
@@ -960,7 +956,7 @@ class Time
   #: (?untyped) -> String
   def _dump limit = -1
     sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub = subsec_exact
     f = Time.send(:fields_from_wall, sec, 0, 0, "UTC")
 
     year = f[0]
@@ -1188,15 +1184,38 @@ class Time
     end
   end
 
+  # `__time_subsec__` holds whole nanoseconds as an Integer, and only a fraction that
+  # isn't one as a Rational. A subsecond is below 1, so an Integer `subsec` here is
+  # already nanoseconds.
   # @frozen
   #: (Integer, Integer | Rational, Symbol, untyped, untyped, bool) -> void
   def init_epoch sec, subsec, mode, offset, zone, isdst
+    unless subsec.is_a?(Integer)
+      ns = subsec * 1_000_000_000
+      subsec = ns.numerator if ns.denominator == 1
+    end
     Primitive.rb_setiv(self, :__time_sec__, sec)
     Primitive.rb_setiv(self, :__time_subsec__, subsec)
     Primitive.rb_setiv(self, :__time_mode__, mode)
     Primitive.rb_setiv(self, :__time_offset__, offset)
     Primitive.rb_setiv(self, :__time_zone__, zone)
     Primitive.rb_setiv(self, :__time_isdst__, isdst)
+  end
+
+  # @frozen
+  #: () -> (Integer | Rational)
+  def subsec_exact
+    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    sub.is_a?(Integer) && sub != 0 ? Rational(sub, 1_000_000_000) : sub
+  end
+
+  # The subsecond scaled by 10**n, floored.
+  # @frozen
+  #: (Integer) -> Integer
+  def subsec_digits n
+    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    return (sub * 10**n).floor unless sub.is_a?(Integer)
+    n <= 9 ? sub / 10**(9 - n) : sub * 10**(n - 9)
   end
 
   # @frozen
@@ -1595,7 +1614,7 @@ class Time
     tm = utc_tm_for(wall_sec)
     utc = zone_obj.local_to_utc(tm)
     utc_sec = if utc.is_a?(Time)
-      Primitive.rb_getiv(utc, :__time_sec__) + Primitive.rb_getiv(utc, :__time_subsec__)
+      Primitive.rb_getiv(utc, :__time_sec__) + Primitive.send(utc, :subsec_exact)
     else
       utc.to_i
     end
@@ -1613,7 +1632,7 @@ class Time
     tm = utc_tm_for(utc_sec)
     local = zone_obj.utc_to_local(tm)
     if local.is_a?(Time)
-      local_sec = Primitive.rb_getiv(local, :__time_sec__) + Primitive.rb_getiv(local, :__time_subsec__)
+      local_sec = Primitive.rb_getiv(local, :__time_sec__) + Primitive.send(local, :subsec_exact)
       if Primitive.rb_getiv(local, :__time_mode__) == :fixoff
         off_l = Primitive.rb_getiv(local, :__time_offset__)
         local_sec += off_l if off_l && off_l != 0
@@ -1688,7 +1707,8 @@ class Time
 
     zone = Primitive.rb_getiv(self, :__time_zone__)
     isdst = Primitive.rb_getiv(self, :__time_isdst__) ? 1 : 0
-    wall = (sec + sub + off).floor
+    # The subsecond is below 1, so it never carries into the wall second.
+    wall = off.is_a?(Integer) ? sec + off : (sec + sub + off).floor
     Time.send(:fields_from_wall, wall, off, isdst, zone)
   end
 
@@ -1825,8 +1845,7 @@ class Time
         when 76, 78 # L N
           precision = c == 76 ? 3 : 9 if precision <= 0 # L
           strftime_need out, precision, top
-          sub = Primitive.rb_getiv(self, :__time_subsec__)
-          digits = (sub * 10**precision).floor.to_s
+          digits = subsec_digits(precision).to_s
           out << "0" * (precision - digits.bytesize) << digits
         when 122 # z
           if colons > 3

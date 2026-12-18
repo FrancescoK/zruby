@@ -161,7 +161,7 @@ const Name = struct { name: []const u8, signo: u32 };
 /// platform has.
 const names: []const Name = blk: {
     const order = [_][]const u8{
-        "EXIT",  "HUP",     "INT",   "QUIT", "ILL",    "TRAP",   "IOT",     "ABRT",
+        "EXIT",  "HUP",     "INT",   "QUIT", "ILL",    "TRAP",   "ABRT",    "IOT",
         "EMT",   "FPE",     "KILL",  "BUS",  "SEGV",   "SYS",    "PIPE",    "ALRM",
         "TERM",  "URG",     "STOP",  "TSTP", "CONT",   "CHLD",   "CLD",     "TTIN",
         "TTOU",  "IO",      "XCPU",  "XFSZ", "VTALRM", "PROF",   "WINCH",   "USR1",
@@ -177,6 +177,8 @@ const names: []const Name = blk: {
             @backingInt(@field(SIG, nm))
         else if (@hasDecl(SIG, nm) and @TypeOf(@field(SIG, nm)) == SIG)
             @backingInt(@field(SIG, nm))
+        else if (std.mem.eql(u8, nm, "CLD") and @hasField(SIG, "CHLD"))
+            @backingInt(SIG.CHLD)
         else
             null;
         if (signo) |v| {
@@ -250,6 +252,8 @@ pub fn primNumber(rt: *Runtime, sig: Value) Error!Value {
         sig.cast(RString).slice()
     else
         return rt.raisef(rt.eArgumentError, "bad signal type {s}", .{rt.nameOfClassOf(sig)});
+    if (full.len > 0 and full[0] == '-')
+        return rt.raisef(rt.eArgumentError, "negative signal name: {s}", .{full});
     const bare = if (std.mem.startsWith(u8, full, "SIG")) full[3..] else full;
     if (numberOf(bare)) |n| return Value.fromInt(n);
     return rt.raisef(rt.eArgumentError, "unsupported signal 'SIG{s}'", .{bare});

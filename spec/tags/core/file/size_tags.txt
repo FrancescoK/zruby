@@ -1,6 +1,2 @@
-fails:File.size? accepts a String-like (to_str) parameter
-fails:File.size? accepts an object that has a #to_path method
-fails:File.size? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
-fails:File.size? calls #to_io to convert the argument to an IO
-fails:File.size calls #to_io to convert the argument to an IO
+incompatible(utf8-only):File.size? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
 incompatible(utf8-only):File.size accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters

@@ -102,6 +102,24 @@ pub const WeakList = struct {
         return grown;
     }
 
+    /// Overwrite an existing slot with a heap value, maintaining the write barrier.
+    pub fn setSlot(self: *WeakList, rt: *Runtime, idx: usize, v: Value) void {
+        std.debug.assert(v.isHeapObject());
+        rt.heap.writeRef(Value.fromHeapPtr(self), &self.slots()[idx], v);
+    }
+
+    /// Clear an existing slot to `nil`.
+    pub fn clearSlot(self: *WeakList, idx: usize) void {
+        self.slots()[idx] = Value.qnil;
+    }
+
+    /// Undo the most recent `push` (e.g. on `errdefer` when a parallel array fails to grow).
+    pub fn pop(self: *WeakList) void {
+        std.debug.assert(self.len > 0);
+        self.len -= 1;
+        self.allSlots()[self.len] = Value.qnil;
+    }
+
     pub fn forEachWeakRef(self: *WeakList, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         for (self.slots()) |*slot| {
             if (slot.isHeapObject()) visit(ctx, slot);

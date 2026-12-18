@@ -268,6 +268,11 @@ pub extern "C" fn mmtk_zruby_disable_gc() -> bool {
 }
 
 #[no_mangle]
+pub extern "C" fn mmtk_zruby_gc_count() -> u64 {
+    crate::gc_count()
+}
+
+#[no_mangle]
 pub extern "C" fn mmtk_zruby_before_fork() {
     mmtk_instance().prepare_to_fork();
     let handles = {

@@ -16,17 +16,15 @@ class File
     pattern = Primitive.coerce_to(pattern, :str)
     raise ArgumentError, "string contains null byte" if pattern.include?("\0")
     path = File.path(path)
-    flags = Primitive.coerce_to(flags, :int)
+    flags = Primitive.coerce_to(flags, :long)
     return Primitive.rb_file_fnmatch(pattern, path, flags) if flags & FNM_EXTGLOB == 0
     Primitive.send(Dir, :brace_expand, pattern, flags, []).any? do |pat|
       Primitive.rb_file_fnmatch(pat, path, flags)
     end
   end
 
-  # @frozen
-  #: (String, untyped, ?Integer) -> bool
-  def self.fnmatch? pattern, path, flags = 0
-    fnmatch pattern, path, flags
+  class << self
+    alias fnmatch? fnmatch
   end
 end
 

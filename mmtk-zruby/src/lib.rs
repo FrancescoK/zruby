@@ -163,6 +163,7 @@ pub(crate) fn wait_for_world_stopped() {
 /// binding reaches the same conclusion and times the same span with
 /// `clock_gettime` in `gc/mmtk/mmtk.c`.
 pub(crate) static TOTAL_GC_TIME_NS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GC_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Nanoseconds spent collecting, for `mmtk_zruby_total_gc_time_ns`.
 pub(crate) fn total_gc_time_ns() -> u64 {
@@ -170,6 +171,10 @@ pub(crate) fn total_gc_time_ns() -> u64 {
 }
 
 pub(crate) static GC_DISABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn gc_count() -> u64 {
+    GC_COUNT.load(Ordering::Relaxed)
+}
 
 /// Signal the leading Ractor that the collection has finished.
 pub(crate) fn signal_gc_done() {

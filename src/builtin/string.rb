@@ -1055,7 +1055,8 @@ class String
     pat = pattern.is_a?(Regexp) ? pattern : Regexp.new(Regexp.escape(pattern))
     last = nil
     pos = 0
-    while (m = pat.match(self, pos))
+    src = match_subject
+    while (m = pat.match(src, pos))
       last = m
       blk.call(m.size == 1 ? m[0] : m.captures)
       Primitive.rb_backref_set(m)
@@ -1066,6 +1067,7 @@ class String
         pos += 1
       end
     end
+    raise RuntimeError, "string modified" unless src.equal?(self) || src == self
     Primitive.rb_backref_set(last)
     self
   end
@@ -1445,25 +1447,37 @@ class String
     out = String.new(encoding: encoding)
     offset = 0
     last = 0
-    while Primitive.rb_reg_byteindex(pat, self, offset)
+    src = match_subject
+    while Primitive.rb_reg_byteindex(pat, src, offset)
       m = Primitive.rb_backref_get
       b, e = m.byteoffset(0)
       val = (hash.nil? ? blk.call(m[0]) : hash[m[0]]).to_s
       raise RuntimeError, "string modified" if bytesize != len
-      out << byteslice(offset, b - offset) << val
+      out << src.byteslice(offset, b - offset) << val
       last = offset
       offset = e
       if b == e
         break if e >= len
         n = char_bytes_at(e)
-        out << byteslice(e, n)
+        out << src.byteslice(e, n)
         offset = e + n
       end
       break unless global
     end
-    out << byteslice(offset, len - offset) if len > offset
-    Primitive.rb_reg_byteindex(pat, self, last)
+    raise RuntimeError, "string modified" unless src.equal?(self) || src == self
+    out << src.byteslice(offset, len - offset) if len > offset
+    Primitive.rb_reg_byteindex(pat, src, last)
     out
+  end
+
+  # What to match against when a block runs for every match. A MatchData keeps a
+  # frozen string and copies any other, so a long string is frozen once here rather
+  # than copied per match, which is quadratic. A short one is cheap to copy, and
+  # matching `self` lets later matches see a change the block makes in place. CRuby
+  # draws that line near 1000 bytes too, and raises for a change past it.
+  #: () -> String
+  def match_subject
+    frozen? || bytesize < 1000 ? self : String.new(self).freeze
   end
 
   # Byte length of the character starting at byte `i`.

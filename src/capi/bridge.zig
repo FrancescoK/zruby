@@ -801,6 +801,7 @@ pub export fn rb_define_method_id(c_klass: usize, mid: usize, func: ?*const anyo
     const rt = getActiveRuntime();
     const klass = toVal(rt, c_klass);
     const sym_id = cIdToSymId(rt, mid);
+    unwrapVoid(rt, rt.checkCExtArity(argc));
     unwrapVoid(rt, rt.defineEntry(klass, sym_id, .{ .cext = .{ .func = @intFromPtr(func), .arity = argc } }, .public));
 }
 
@@ -4578,6 +4579,71 @@ test "rb_str_new_frozen, rb_obj_is_proc, rb_proc_arity and rb_proc_call" {
     try testing.expectEqualStrings(
         "[\"abc\", true, false, false, true, MyStr, true, true, true, false, false, true, 2, -1, -2, 3, " ++
             "[\"rb_proc_call: args must be an Array\", \"wrong argument type Method (expected proc)\", \"wrong argument type Symbol (expected proc)\"]]",
+        res.cast(RString).slice(),
+    );
+}
+
+test "C methods with 6 to 15 parameters get every argument in its place" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        fn six(recv: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(.c) usize {
+            _ = recv;
+            const args = [_]usize{ a, b, c, d, e, f };
+            return rb_ary_new_from_values(args.len, &args);
+        }
+
+        fn fifteen(
+            recv: usize,
+            a1: usize,
+            a2: usize,
+            a3: usize,
+            a4: usize,
+            a5: usize,
+            a6: usize,
+            a7: usize,
+            a8: usize,
+            a9: usize,
+            a10: usize,
+            a11: usize,
+            a12: usize,
+            a13: usize,
+            a14: usize,
+            a15: usize,
+        ) callconv(.c) usize {
+            _ = recv;
+            const args = [_]usize{ a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15 };
+            return rb_ary_new_from_values(args.len, &args);
+        }
+
+        fn defineSixteen(recv: usize) callconv(.c) usize {
+            rb_define_method(rb_cObject, "c_sixteen", @ptrCast(&six), 16);
+            return recv;
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_six", @ptrCast(&Helper.six), 6);
+    rb_define_method(rb_cObject, "c_fifteen", @ptrCast(&Helper.fifteen), 15);
+    rb_define_method(rb_cObject, "c_define_sixteen", @ptrCast(&Helper.defineSixteen), 0);
+
+    const res = try vm.evalString(mem,
+        \\six = c_six(1, "two", :three, 4.0, nil, [6])
+        \\fifteen = c_fifteen(*(1..15).to_a)
+        \\too_many = begin
+        \\  c_define_sixteen
+        \\  :defined
+        \\rescue ArgumentError => e
+        \\  e.message
+        \\end
+        \\[six, fifteen == (1..15).to_a, too_many, respond_to?(:c_sixteen)].inspect
+    );
+    try testing.expectEqualStrings(
+        "[[1, \"two\", :three, 4.0, nil, [6]], true, \"arity out of range: 16 for -2..15\", false]",
         res.cast(RString).slice(),
     );
 }

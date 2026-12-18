@@ -1230,6 +1230,48 @@ test "writeTop ranks methods by self samples, counting only running threads" {
     try testing.expect(counted * 3 / 2 < recorded);
 }
 
+test "writeTop counts a running thread created after more parked threads than the buffer holds" {
+    const mem = testing.allocator;
+    const proc = try Process.init(mem);
+    defer proc.deinit(mem);
+
+    _ = try proc.evalString(mem,
+        \\def spin
+        \\  i = 0
+        \\  i += 1 while i < 5_000_000
+        \\end
+        \\$q = Queue.new
+        \\$parked = 8.times.map { Thread.new { $q.pop } }
+        \\Thread.pass
+    );
+    const profiler = try Profiler.init(mem, proc.vm.rt, sampler.Target.current(), .cli, .{
+        .interval_ns = 200 * std.time.ns_per_us,
+        .max_threads = 4,
+    });
+    defer profiler.deinit();
+    try profiler.start();
+    _ = try proc.evalString(mem,
+        \\Thread.new { spin }.join
+        \\8.times { $q << nil }
+        \\$parked.each(&:join)
+    );
+    profiler.stop();
+
+    var out: std.Io.Writer.Allocating = .init(mem);
+    defer out.deinit();
+    try profiler.writeTop(&out.writer, 20);
+    const text = out.written();
+
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    _ = lines.next();
+    for (0..3) |_| _ = lines.next();
+    var hottest = std.mem.trimStart(u8, lines.next().?["|".len..], " 0123456789|.#");
+    if (std.mem.startsWith(u8, hottest, "(garbage collection)")) {
+        hottest = std.mem.trimStart(u8, lines.next().?["|".len..], " 0123456789|.#");
+    }
+    try testing.expect(std.mem.startsWith(u8, hottest, "spin ("));
+}
+
 test "the Firefox profile marks every collection, with its kind, reason and phases" {
     const mem = testing.allocator;
     const proc = try Process.init(mem);

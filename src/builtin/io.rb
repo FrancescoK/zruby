@@ -93,6 +93,28 @@ class IO
   }.freeze
   private_constant :WAIT_MODES
 
+  SHELL_KEYWORDS = %w[
+    ! . : break case continue do done elif else esac eval exec exit export
+    fi for if in readonly return set shift then times trap until unset while
+  ].freeze
+  private_constant :SHELL_KEYWORDS
+
+  # @frozen
+  #: (String) -> Array[untyped]?
+  def self.__shell_command cmd
+    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    argv = cmd.b.split(/[ \t]+/n)
+    argv.shift if argv[0] == ""
+    return nil if argv.empty?
+    if argv[0].include?("=") || SHELL_KEYWORDS.include?(argv[0])
+      return ["/bin/sh", ["sh", "-c", cmd]]
+    end
+    [nil, argv]
+  end
+  private_class_method :__shell_command
+
   # `wait(events, timeout)` returns the ready events. The older forms, with mode
   # symbols or only a timeout, return the IO.
   # @frozen
@@ -182,10 +204,12 @@ class IO
     copy_length = Primitive.coerce_to(copy_length, :long) unless copy_length.nil?
     src_offset = Primitive.coerce_to(src_offset, :long) unless src_offset.nil?
 
-    src_conv = IO.try_convert(src)
-    dst_conv = IO.try_convert(dst)
-    src_is_custom = src_conv.nil? && (Primitive.rb_respond_to(src, :readpartial) || Primitive.rb_respond_to(src, :read))
-    dst_is_custom = dst_conv.nil? && Primitive.rb_respond_to(dst, :write)
+    # As in CRuby, only an IO, a String or something with to_path is opened or
+    # converted with to_io; anything else is read or written as it is.
+    src_is_custom = !(IO === src || Primitive.rb_builtin_is_string(src) || Primitive.rb_respond_to(src, :to_path))
+    dst_is_custom = !(IO === dst || Primitive.rb_builtin_is_string(dst) || Primitive.rb_respond_to(dst, :to_path))
+    src_conv = src_is_custom ? nil : IO.try_convert(src)
+    dst_conv = dst_is_custom ? nil : IO.try_convert(dst)
 
     src_io = src_conv
     dst_io = dst_conv
@@ -273,7 +297,7 @@ class IO
     perm = 0o666 if perm.nil?
     mode = Primitive.coerce_to(mode, :str) unless Primitive.rb_builtin_is_fixnum(mode)
     perm = Primitive.coerce_to(perm, :long)
-    Primitive.rb_builtin_file_open(path, mode, perm, true)
+    Primitive.rb_builtin_file_open(path, mode, 0, perm, true)
   end
 
   # @frozen
@@ -475,7 +499,12 @@ class IO
       end
     end
 
-    argv ||= ["/bin/sh", "-c", cmd_str]
+    unless argv
+      pair = __shell_command(cmd_str)
+      raise Errno::ENOENT, cmd_str unless pair
+      exe = pair[0]
+      argv = pair[1]
+    end
     env_pairs = nil
     if env
       env_pairs = []
@@ -1509,22 +1538,10 @@ module Kernel
   #: (untyped) -> String
   def ` cmd
     cmd = Primitive.coerce_to(cmd, :str)
-    exe = nil
-    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-      exe = "/bin/sh"
-      argv = ["sh", "-c", cmd]
-    else
-      argv = cmd.b.split(/[ \t]+/n)
-      argv.shift if argv[0] == ""
-      raise Errno::ENOENT, cmd if argv.empty?
-      if argv[0].include?("=") || %w[
-        ! . : break case continue do done elif else esac eval exec exit export
-        fi for if in readonly return set shift then times trap until unset while
-      ].include?(argv[0])
-        exe = "/bin/sh"
-        argv = ["sh", "-c", cmd]
-      end
-    end
+    pair = IO.__send__(:__shell_command, cmd)
+    raise Errno::ENOENT, cmd unless pair
+    exe = pair[0]
+    argv = pair[1]
     $stdout.flush
     $stderr.flush
     io = Primitive.rb_builtin_io_popen(IO, argv, exe, nil, "r", nil, false, false)
@@ -1580,23 +1597,14 @@ module Kernel
       name = cmd
       if !args.empty?
         argv = [cmd]
-      elsif cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-        exe = "/bin/sh"
-        argv = ["sh", "-c", cmd]
       else
-        argv = cmd.b.split(/[ \t]+/n)
-        argv.shift if argv[0] == ""
-        if argv.empty?
+        pair = IO.__send__(:__shell_command, cmd)
+        unless pair
           raise Errno::ENOENT, cmd if exception
           return nil
         end
-        if argv[0].include?("=") || %w[
-          ! . : break case continue do done elif else esac eval exec exit export
-          fi for if in readonly return set shift then times trap until unset while
-        ].include?(argv[0])
-          exe = "/bin/sh"
-          argv = ["sh", "-c", cmd]
-        end
+        exe = pair[0]
+        argv = pair[1]
       end
     end
     args.each { |a| argv << Primitive.coerce_to(a, :str) }
