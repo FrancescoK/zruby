@@ -36,7 +36,8 @@ class TestFlock < ZRuby::TestCase
   def test_kill_interrupts_a_thread_waiting_for_a_lock
     @holder.flock(File::LOCK_EX)
     waiter = Thread.new { File.open(@path, "w") { |f| f.flock(File::LOCK_EX) } }
-    Thread.pass until waiter.status == "sleep"
+    Thread.pass until waiter.status == "sleep" || !waiter.alive?
+    assert_equal "sleep", waiter.status
     waiter.kill
     waiter.join
     assert_equal false, waiter.status

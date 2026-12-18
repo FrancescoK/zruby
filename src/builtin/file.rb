@@ -318,7 +318,7 @@ class File < IO
   # @frozen
   #: (untyped, Integer) -> Integer
   def self.truncate path, length
-    Primitive.rb_file_truncate(path_of(path), length)
+    Primitive.rb_file_truncate(path_of(path), Primitive.coerce_to(length, :long))
   end
 
   # @frozen
@@ -540,7 +540,17 @@ class File < IO
   def self.chown owner, group, *paths
     owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
     group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
-    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group) }
+    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group, true) }
+    paths.size
+  end
+
+  # Changes a symlink itself rather than its target.
+  # @frozen
+  #: (Integer?, Integer?, *untyped) -> Integer
+  def self.lchown owner, group, *paths
+    owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
+    group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
+    paths.each { |path| Primitive.rb_file_chown(path_of(path), owner, group, false) }
     paths.size
   end
 
@@ -618,7 +628,7 @@ class File < IO
   def chown owner, group
     owner = owner.nil? ? -1 : Primitive.coerce_to(owner, :long)
     group = group.nil? ? -1 : Primitive.coerce_to(group, :long)
-    Primitive.rb_file_chown(self, owner, group)
+    Primitive.rb_file_chown(self, owner, group, true)
     0
   end
 

@@ -2838,8 +2838,14 @@ pub fn builtinFileRealpath(rt: *Runtime, path_arg: Value, dir_arg: Value, strict
     pathbuf[len] = 0;
 
     var real: [std.fs.max_path_bytes]u8 = undefined;
-    var job: RealpathJob = .{ .path = pathbuf[0..len :0], .real = &real, .strict = strict.isTruthy() };
-    rt.scheduler.runBlocking(&job.job);
+    var job: RealpathJob = undefined;
+    while (true) {
+        job = .{ .path = pathbuf[0..len :0], .real = &real, .strict = strict.isTruthy() };
+        try rt.checkThreadInterrupt(true);
+        rt.scheduler.runBlocking(&job.job);
+        if (job.err != .INTR) break;
+        try rt.checkInterruptsBlocking();
+    }
     if (job.err != .SUCCESS) return switch (job.failed) {
         .path => errno.raise(rt, job.err, "rb_check_realpath_internal", pathbuf[0..len]),
         .getwd => errno.raise(rt, job.err, "rb_dir_getwd_ospath", null),
@@ -2883,16 +2889,18 @@ const RealpathJob = struct {
             self.len = if (dir.len == 1) 0 else dir.len;
         }
         var links: u8 = 0;
-        self.err = realpathWalk(self.real, &self.len, self.path, &links, self.strict);
+        self.err = realpathWalk(self.real, &self.len, self.path, &links, self.strict, true);
         self.failed = .walk;
     }
 };
 
 /// Resolves `rest` onto `out[0..len.*]`, an absolute path without a trailing slash
 /// (empty for the root). `..` drops the last component without checking that it is a
-/// directory. Not `strict`, the last component of `rest` may be missing. std has no
+/// directory. Not `strict`, a missing component is allowed when nothing, not even a
+/// slash, follows it in `rest` and `last` says `rest` was the final component of the
+/// walk that reached it. Like CRuby, `last` looks only one level up. std has no
 /// physical path walk, only the lexical `std.fs.path.resolve`.
-fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, links: *u8, strict: bool) std.c.E {
+fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, links: *u8, strict: bool, last: bool) std.c.E {
     var it = std.mem.tokenizeScalar(u8, rest, '/');
     while (it.next()) |name| {
         if (std.mem.eql(u8, name, ".")) continue;
@@ -2909,7 +2917,8 @@ fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, 
 
         var st: Stat = undefined;
         const e = statOf(.{ .lpath = @ptrCast(out) }, &st);
-        if (e == .NOENT and !strict and it.peek() == null) return .SUCCESS;
+        const final = it.index >= rest.len;
+        if (e == .NOENT and !strict and last and final) return .SUCCESS;
         if (e != .SUCCESS) return e;
         if (!std.posix.S.ISLNK(st.mode)) continue;
 
@@ -2918,7 +2927,7 @@ fn realpathWalk(out: *[std.fs.max_path_bytes]u8, len: *usize, rest: []const u8, 
         var target_buf: [std.fs.max_path_bytes]u8 = undefined;
         const target = readLink(@ptrCast(out), &target_buf) orelse return errno.last();
         len.* = if (target.len > 0 and target[0] == '/') 0 else parent;
-        const sub = realpathWalk(out, len, target, links, strict);
+        const sub = realpathWalk(out, len, target, links, strict, final);
         if (sub != .SUCCESS) return sub;
     }
     return .SUCCESS;
@@ -3585,8 +3594,9 @@ fn openFd(rt: *Runtime, io: Value) Error!i32 {
     return fd;
 }
 
-/// `Primitive.rb_file_chown(path_or_io, owner, group)`; -1 leaves that id alone.
-pub fn builtinFileChown(rt: *Runtime, path_arg: Value, owner: Value, group: Value) Error!Value {
+/// `Primitive.rb_file_chown(path_or_io, owner, group, follow)`; -1 leaves that id
+/// alone. `follow` false changes a symlink's own owner.
+pub fn builtinFileChown(rt: *Runtime, path_arg: Value, owner: Value, group: Value, follow: Value) Error!Value {
     const uid: std.c.uid_t = @bitCast(std.math.cast(i32, owner.toInt()) orelse
         return rt.raiseWith(rt.eRangeError, "integer out of range"));
     const gid: std.c.gid_t = @bitCast(std.math.cast(i32, group.toInt()) orelse
@@ -3598,7 +3608,8 @@ pub fn builtinFileChown(rt: *Runtime, path_arg: Value, owner: Value, group: Valu
     }
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try cPath(rt, path_arg, &pathbuf);
-    const r = try syscallBlocking(rt, std.c.fchownat, .{ std.c.AT.FDCWD, @ptrCast(&pathbuf), uid, gid, 0 });
+    const flags: u32 = if (follow.isTruthy()) 0 else std.c.AT.SYMLINK_NOFOLLOW;
+    const r = try syscallBlocking(rt, std.c.fchownat, .{ std.c.AT.FDCWD, @ptrCast(&pathbuf), uid, gid, flags });
     if (r.err != .SUCCESS) return errno.raise(rt, r.err, "apply2files", path);
     return Value.qnil;
 }
@@ -4666,7 +4677,7 @@ test "realpathWalk steps out of a file with .. and follows symlinks" {
         const root_len = std.mem.span(std.c.realpath(root_z, &out).?).len;
         var len = root_len;
         var links: u8 = 0;
-        try testing.expectEqual(c.err, realpathWalk(&out, &len, c.rest, &links, true));
+        try testing.expectEqual(c.err, realpathWalk(&out, &len, c.rest, &links, true, true));
         if (c.want) |w| try testing.expectEqualStrings(w, out[root_len..len]);
     }
 }
