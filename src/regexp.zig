@@ -1903,8 +1903,24 @@ fn mdToA(rt: *Runtime, recv: Value) Error!Value {
 fn mdValuesAt(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
+    const md_h = scope.holdRef(recv);
     const ary = scope.holdRef(try groupArray(rt, try castMatchData(rt, recv), 0));
-    return rt.callRuby(ary.get(), "values_at", args);
+    for (args) |a| {
+        if (a.isString() or a.isSymbol()) break;
+    } else return rt.callRuby(ary.get(), "values_at", args);
+    // A group name picks that group; anything else (index, Range) goes to `Array#values_at`.
+    const out = scope.holdRef(try rt.newArray(args.len));
+    for (args, 0..) |a, k| {
+        if (a.isString() or a.isSymbol()) {
+            const i = try mdGroupIndex(rt, md_h, a);
+            const v = try md_h.get().cast(RMatchData).group(rt, i);
+            try out.get().cast(RArray).push(rt, v);
+        } else {
+            const part = try rt.callRuby(ary.get(), "values_at", args[k .. k + 1]);
+            _ = try rt.callRuby(out.get(), "concat", &.{part});
+        }
+    }
+    return out.get();
 }
 
 fn mdCaptures(rt: *Runtime, recv: Value) Error!Value {
