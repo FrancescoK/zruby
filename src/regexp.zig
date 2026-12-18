@@ -1916,8 +1916,8 @@ fn mdValuesAt(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
             const v = try md_h.get().cast(RMatchData).group(rt, i);
             try out.get().cast(RArray).push(rt, v);
         } else {
-            const part = try rt.callRuby(ary.get(), "values_at", args[k .. k + 1]);
-            _ = try rt.callRuby(out.get(), "concat", &.{part});
+            const part = scope.holdRef(try rt.callRuby(ary.get(), "values_at", args[k .. k + 1]));
+            _ = try rt.callRuby(out.get(), "concat", &.{part.get()});
         }
     }
     return out.get();
