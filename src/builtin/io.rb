@@ -182,10 +182,12 @@ class IO
     copy_length = Primitive.coerce_to(copy_length, :long) unless copy_length.nil?
     src_offset = Primitive.coerce_to(src_offset, :long) unless src_offset.nil?
 
-    src_conv = IO.try_convert(src)
-    dst_conv = IO.try_convert(dst)
-    src_is_custom = src_conv.nil? && (Primitive.rb_respond_to(src, :readpartial) || Primitive.rb_respond_to(src, :read))
-    dst_is_custom = dst_conv.nil? && Primitive.rb_respond_to(dst, :write)
+    # As in CRuby, only an IO, a String or something with to_path is opened or
+    # converted with to_io; anything else is read or written as it is.
+    src_is_custom = !(IO === src || Primitive.rb_builtin_is_string(src) || Primitive.rb_respond_to(src, :to_path))
+    dst_is_custom = !(IO === dst || Primitive.rb_builtin_is_string(dst) || Primitive.rb_respond_to(dst, :to_path))
+    src_conv = src_is_custom ? nil : IO.try_convert(src)
+    dst_conv = dst_is_custom ? nil : IO.try_convert(dst)
 
     src_io = src_conv
     dst_io = dst_conv
