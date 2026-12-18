@@ -888,6 +888,8 @@ pub const RMatchData = struct {
         try rt.defineFrozenMethod(rt.cMatchData, "byteoffset", mdByteoffset);
         try rt.defineFrozenMethod(rt.cMatchData, "string", mdString);
         try rt.defineFrozenMethod(rt.cMatchData, "regexp", mdRegexp);
+        try rt.defineFrozenMethod(rt.cMatchData, "bytebegin", mdBytebegin);
+        try rt.defineFrozenMethod(rt.cMatchData, "byteend", mdByteend);
     }
 };
 
@@ -2006,6 +2008,25 @@ fn mdByteoffset(rt: *Runtime, recv: Value, arg: Value) Error!Value {
     arr.cast(RArray).pushPresized(rt.heap, beg);
     arr.cast(RArray).pushPresized(rt.heap, end);
     return arr;
+}
+
+/// `MatchData#bytebegin(n)` -> byte offset where group `n` starts, nil if it took no part.
+fn mdBytebegin(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    return byteEdge(rt, recv, arg, true);
+}
+
+/// `MatchData#byteend(n)` -> byte offset where group `n` ends, nil if it took no part.
+fn mdByteend(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    return byteEdge(rt, recv, arg, false);
+}
+
+fn byteEdge(rt: *Runtime, recv: Value, arg: Value, begin: bool) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const r = md_h.get().cast(RMatchData).range(i) orelse return Value.qnil;
+    return Value.fromInt(@intCast(if (begin) r[0] else r[1]));
 }
 
 /// `#begin`/`#end` answer a *character* offset, not a byte one, so the prefix
