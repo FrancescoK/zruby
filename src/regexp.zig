@@ -1227,7 +1227,8 @@ fn expand(
                 i = close;
                 switch (m) {
                     .re => |r| {
-                        const n = c.onig_name_to_backref_number(r.reg, name.ptr, name.ptr + name.len, null);
+                        // With the region, a duplicate name picks its last group that matched.
+                        const n = c.onig_name_to_backref_number(r.reg, name.ptr, name.ptr + name.len, region);
                         if (n < 1) return rt.raisef(rt.eIndexError, "undefined group name reference: {s}", .{name});
                         break :blk @intCast(n);
                     },
