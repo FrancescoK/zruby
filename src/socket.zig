@@ -13,6 +13,10 @@ const Job = @import("blocking.zig").Job;
 
 const E = std.c.E;
 
+// std has the kernel's old 128 for Linux; glibc defines 4096 to match the kernel default
+// since 5.4.
+const somaxconn = if (builtin.os.tag == .linux) 4096 else std.c.SOMAXCONN;
+
 fn setCloexec(fd: i32) !void {
     if (std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC)) < 0) return error.FcntlFailed;
 }
@@ -866,7 +870,7 @@ pub fn builtinSocketConstants(rt: *Runtime, mod: Value) Error!Value {
     try defineEnumConsts(rt, mod_h, "EAI_", std.c.EAI);
 
     const extras = [_]struct { []const u8, i64 }{
-        .{ "SOMAXCONN", std.c.SOMAXCONN },
+        .{ "SOMAXCONN", somaxconn },
         .{ "NI_MAXHOST", 1025 },
         .{ "NI_MAXSERV", 32 },
         .{ "INADDR_ANY", 0x00000000 },
@@ -1301,7 +1305,7 @@ pub fn builtinSocketTcpServer(rt: *Runtime, cls: Value, host_val: Value, port_va
             _ = std.c.close(fd);
             continue;
         }
-        if (std.c.listen(fd, std.c.SOMAXCONN) < 0) {
+        if (std.c.listen(fd, somaxconn) < 0) {
             last_err = errno.last();
             _ = std.c.close(fd);
             continue;
@@ -1343,7 +1347,7 @@ pub fn builtinSocketUnixServer(rt: *Runtime, cls: Value, path_val: Value) Error!
     if (std.c.bind(fd, @ptrCast(&un.addr), un.len) < 0) {
         return errno.raise(rt, errno.last(), "bind(2)", null);
     }
-    if (std.c.listen(fd, std.c.SOMAXCONN) < 0) {
+    if (std.c.listen(fd, somaxconn) < 0) {
         return errno.raise(rt, errno.last(), "listen(2)", null);
     }
     return initSocketObj(rt, cls_h.get(), fd);
