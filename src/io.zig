@@ -156,6 +156,29 @@ pub fn readOnce(fd: i32, buf: []u8) !?usize {
     }
 }
 
+/// A read-write `IO.popen` talks to its child over a UNIX socketpair. When the child
+/// exits without reading all of its input, Linux reports ECONNRESET on the parent's
+/// next read, once the child's output has been drained. CRuby uses pipes there and
+/// sees end of file, so treat it as end of file.
+fn popenResetIsEof(rio: *const RIO, e: std.c.E) bool {
+    return e == .CONNRESET and rio.duplex and rio.pid > 0;
+}
+
+/// `readOnce` on an IO, with `popenResetIsEof` applied.
+fn readOnceIo(rio: *const RIO, buf: []u8) !?usize {
+    while (true) {
+        switch (readOnceErrno(rio.fd, buf)) {
+            .ok => |n| return n,
+            .again => return null,
+            .intr => continue,
+            .err => |e| {
+                if (popenResetIsEof(rio, e)) return 0;
+                return error.ReadFailed;
+            },
+        }
+    }
+}
+
 /// Put `fd` in non-blocking mode, so the chokepoints above can park on it instead of
 /// blocking the one OS thread everything runs on.
 ///
@@ -271,7 +294,7 @@ pub fn builtinIoEofP(rt: *Runtime, recv: Value) Error!Value {
                     try pushPushbackByte(rt, io_h, b[0]);
                     return Value.qfalse;
                 }
-                const rn = readOnce(rio.fd, &b) catch
+                const rn = readOnceIo(rio, &b) catch
                     return errno.raise(rt, errno.last(), "read(2)", null);
                 if (rn) |bytes_read| {
                     if (bytes_read == 0) return Value.qtrue;
@@ -280,7 +303,10 @@ pub fn builtinIoEofP(rt: *Runtime, recv: Value) Error!Value {
                 }
                 try parkIo(rt, rio, .read, "IO wait failed");
             },
-            else => return errno.raise(rt, e, "eof?", null),
+            else => {
+                if (popenResetIsEof(rio, e)) return Value.qtrue;
+                return errno.raise(rt, e, "eof?", null);
+            },
         }
     }
 }
@@ -589,7 +615,7 @@ pub fn builtinIoCopyStream(rt: *Runtime, _: Value, src_val: Value, dst_val: Valu
             while (true) {
                 const s = src_h.ptr();
                 if (s.fd < 0) return rt.raiseWith(rt.eIOError, "closed stream");
-                const got = readOnce(s.fd, buf[0..want]) catch
+                const got = readOnceIo(s, buf[0..want]) catch
                     return errno.raise(rt, errno.last(), "read(2)", null);
                 if (got) |r| {
                     n = r;
@@ -746,7 +772,10 @@ pub fn builtinIoRead(rt: *Runtime, recv: Value, len_arg: Value, outbuf_arg: Valu
                 try rt.checkInterruptsBlocking();
                 continue;
             },
-            .err => |e| return errno.raise(rt, e, "read(2)", null),
+            .err => |e| {
+                if (popenResetIsEof(rio, e)) break;
+                return errno.raise(rt, e, "read(2)", null);
+            },
         }
     }
     if (want == null) {
@@ -829,7 +858,7 @@ pub fn builtinIoGets(rt: *Runtime, recv: Value, sep_val: Value, limit_val: Value
             const r = try readFdBlocking(rt, io_h, &byte);
             if (r == null) fd_blocking = false;
             break :blk r;
-        } else readOnce(rio.fd, &byte) catch
+        } else readOnceIo(rio, &byte) catch
             return errno.raise(rt, errno.last(), "read(2)", null);
         if (got) |n| {
             if (n == 0) break;
@@ -1027,6 +1056,13 @@ pub fn builtinIoReadNonblock(rt: *Runtime, recv: Value, len_arg: Value, outbuf_a
             .INTR => try rt.checkInterruptsBlocking(),
             else => {
                 if (out_h) |oh| try RString.setLen(rt, oh.get(), 0);
+                if (popenResetIsEof(cur_io, e)) {
+                    if (!raise_exc) return Value.qnil;
+                    const RClass = @import("class.zig").RClass;
+                    const eof_id = try rt.intern("EOFError");
+                    const eof_cls = rt.cObject.cast(RClass).constGet(eof_id) orelse rt.eIOError;
+                    return rt.raiseWith(eof_cls, "end of file reached");
+                }
                 return errno.raise(rt, e, "read(2)", null);
             },
         }
@@ -1983,7 +2019,7 @@ fn readOneByte(rt: *Runtime, io_h: anytype) Error!?u8 {
             break :blk n;
         } else if (isBlockingFd(rio.fd)) blk: {
             break :blk try readFdBlocking(rt, io_h, &byte);
-        } else readOnce(rio.fd, &byte) catch
+        } else readOnceIo(rio, &byte) catch
             return errno.raise(rt, errno.last(), "read(2)", null);
         if (got) |n| {
             if (n == 0) return null;
@@ -2626,6 +2662,7 @@ fn readFdBlocking(rt: *Runtime, io_h: anytype, buf: []u8) Error!?usize {
             continue;
         }
         if (job.err == .AGAIN) return null;
+        if (popenResetIsEof(rio, job.err)) return 0;
         if (job.err != .SUCCESS) return errno.raise(rt, job.err, "read(2)", null);
         return job.n;
     }
