@@ -638,7 +638,7 @@ pub const RMethod = struct {
         }
         const call_args = args[1..];
         const id = m.entry.cast(RMethod).name;
-        return rt.dispatchEntry(m.entry, id, obj, call_args);
+        return rt.dispatchEntryWithBlock(m.entry, id, obj, call_args, rt.vm.ec.passed_block);
     }
 
     fn modInstanceMethod(rt: *Runtime, recv: Value, name: Value) runtime.Error!Value {
