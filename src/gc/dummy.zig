@@ -200,6 +200,7 @@ pub const Gc = struct {
     /// measures the same way — its MMTk binding times the stop-the-world span in
     /// `gc/mmtk/mmtk.c` rather than asking the collector.
     total_time_ns: u64 = 0,
+    gc_count: u64 = 0,
 
     /// Check that every traced reference edge went through `Heap.writeRef`.
     /// `-Dgc-verify-barriers` flips the default. See `sanctioned`.
@@ -507,6 +508,10 @@ pub const Gc = struct {
         return self.gc_disabled.swap(true, .acq_rel);
     }
 
+    pub fn count(self: *const Gc) u64 {
+        return self.gc_count;
+    }
+
     /// Number of live object cells currently tracked — a cheap handle for tests
     /// to observe what a collection reclaimed.
     pub fn cellCount(self: *const Gc) usize {
@@ -723,6 +728,7 @@ pub const Gc = struct {
 
         const started = monotonicNs();
         defer self.total_time_ns += monotonicNs() - started;
+        self.gc_count += 1;
 
         const before = self.live_cells;
         self.flip();

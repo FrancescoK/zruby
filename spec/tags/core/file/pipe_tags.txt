@@ -1,4 +1,1 @@
-fails:File.pipe? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
-fails:File.pipe? returns false if file does not exist
-fails:File.pipe? returns false if the file is not a pipe
-fails:File.pipe? returns true if the file is a pipe
+incompatible(utf8-only):File.pipe? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters

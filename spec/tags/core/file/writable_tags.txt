@@ -1,1 +1,1 @@
-fails:File.writable? returns true if named file is writable by the effective user id of the process, otherwise false
+incompatible(utf8-only):File.writable? accepts a path in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters

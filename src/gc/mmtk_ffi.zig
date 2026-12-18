@@ -41,6 +41,7 @@ extern fn mmtk_zruby_used_bytes() usize;
 extern fn mmtk_zruby_total_gc_time_ns() u64;
 extern fn mmtk_zruby_enable_gc() bool;
 extern fn mmtk_zruby_disable_gc() bool;
+extern fn mmtk_zruby_gc_count() u64;
 extern fn mmtk_zruby_write_barrier(m: *Mutator, src: usize, slot: usize, target: usize) void;
 extern fn mmtk_zruby_register_finalizer(object: usize) void;
 extern fn mmtk_zruby_pin_object(object: usize) bool;
@@ -193,6 +194,10 @@ pub fn enableGc() bool {
 
 pub fn disableGc() bool {
     return mmtk_zruby_disable_gc();
+}
+
+pub fn gcCount() u64 {
+    return mmtk_zruby_gc_count();
 }
 
 pub fn beforeFork() void {

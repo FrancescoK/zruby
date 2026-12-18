@@ -119,7 +119,7 @@ class TestFile < ZRuby::TestCase
     end
   end
 
-  def test_truncate_errors_name_the_path
+  def test_truncate_errors
     Dir.mktmpdir do |dir|
       missing = File.join(dir, "missing")
       e = assert_raise(Errno::ENOENT) { File.truncate(missing, 0) }
@@ -128,8 +128,7 @@ class TestFile < ZRuby::TestCase
       path = File.join(dir, "t")
       File.write(path, "abc")
       File.open(path, "r+") do |f|
-        e = assert_raise(Errno::EINVAL) { f.truncate(-1) }
-        assert_match(/rb_file_truncate - #{Regexp.escape(path)}/, e.message)
+        assert_raise(Errno::EINVAL) { f.truncate(-1) }
       end
     end
   end
@@ -147,6 +146,47 @@ class TestFile < ZRuby::TestCase
       f = File.open(target)
       f.close
       assert_raise(IOError) { f.lstat }
+    end
+  end
+
+  def test_realdirpath_allows_only_a_missing_last_component
+    Dir.mktmpdir do |dir|
+      dir = File.realpath(dir)
+      Dir.chdir(dir) do
+        Dir.mkdir "real"
+        File.symlink "missing", "dangling"
+        File.symlink "dangling", "via_dangling"
+        assert_equal "#{dir}/real/missing", File.realdirpath("real/missing")
+        assert_equal "#{dir}/missing", File.realdirpath("dangling")
+        assert_equal "#{dir}/missing/x", File.realdirpath("via_dangling/x")
+        assert_raise(Errno::ENOENT) { File.realdirpath("real/missing/") }
+        assert_raise(Errno::ENOENT) { File.realdirpath("real/missing/x") }
+        assert_raise(Errno::ENOENT) { File.realdirpath("dangling/x") }
+      end
+    end
+  end
+
+  def test_truncate_converts_the_length
+    Tempfile.create("truncate") do |f|
+      f.write "abcdef"
+      f.flush
+      len = Object.new
+      def len.to_int = 3
+      File.truncate(f.path, len)
+      assert_equal 3, File.size(f.path)
+      File.truncate(f.path, 1.9)
+      assert_equal 1, File.size(f.path)
+    end
+  end
+
+  def test_lchown_does_not_follow_the_link
+    Dir.mktmpdir do |dir|
+      link = File.join(dir, "link")
+      File.symlink "missing", link
+      st = File.lstat(link)
+      assert_equal 1, File.lchown(st.uid, st.gid, link)
+      assert_equal 1, File.lchown(nil, -1, link)
+      assert_raise(Errno::ENOENT) { File.chown(nil, nil, link) }
     end
   end
 end

@@ -33,6 +33,9 @@ __attribute__((noreturn)) void zruby_raise_jump(void) {
     abort();
 }
 
+/* argv[i], or nil past argc. */
+#define ARG(i) (argc > (i) ? argv[(i)] : ZRUBY_Qnil)
+
 int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VALUE *argv, VALUE *out_val) {
     jmp_buf jb;
     void **volatile slot = zruby_current_jmp_slot();
@@ -76,6 +79,56 @@ int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VAL
             res = f(recv, argc > 0 ? argv[0] : ZRUBY_Qnil, argc > 1 ? argv[1] : ZRUBY_Qnil, argc > 2 ? argv[2] : ZRUBY_Qnil, argc > 3 ? argv[3] : ZRUBY_Qnil, argc > 4 ? argv[4] : ZRUBY_Qnil);
             break;
         }
+        case 6: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5));
+            break;
+        }
+        case 7: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6));
+            break;
+        }
+        case 8: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7));
+            break;
+        }
+        case 9: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8));
+            break;
+        }
+        case 10: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9));
+            break;
+        }
+        case 11: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10));
+            break;
+        }
+        case 12: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11));
+            break;
+        }
+        case 13: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12));
+            break;
+        }
+        case 14: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13));
+            break;
+        }
+        case 15: {
+            VALUE (*f)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE) = (VALUE (*)(VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, VALUE))func_ptr;
+            res = f(recv, ARG(0), ARG(1), ARG(2), ARG(3), ARG(4), ARG(5), ARG(6), ARG(7), ARG(8), ARG(9), ARG(10), ARG(11), ARG(12), ARG(13), ARG(14));
+            break;
+        }
         case -1: {
             VALUE (*f)(int, const VALUE *, VALUE) = (VALUE (*)(int, const VALUE *, VALUE))func_ptr;
             res = f(argc, argv, recv);
@@ -86,17 +139,17 @@ int zruby_call_c_func(void *func_ptr, int arity, int argc, VALUE recv, const VAL
             res = f(recv, argc > 0 ? argv[0] : ZRUBY_Qnil);
             break;
         }
-        default: {
-            VALUE (*f)(VALUE) = (VALUE (*)(VALUE))func_ptr;
-            res = f(recv);
-            break;
-        }
+        default:
+            /* Defining a C method checks its arity is in -2..15. */
+            abort();
     }
 
     if (slot) *slot = prev;
     *out_val = res;
     return 0;
 }
+
+#undef ARG
 
 static void format_ruby_va(char *out, size_t out_size, const char *fmt, va_list ap) {
     if (!fmt) {

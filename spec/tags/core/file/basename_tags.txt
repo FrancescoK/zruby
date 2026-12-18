@@ -1,2 +1,2 @@
-fails:File.basename rejects strings encoded with non ASCII-compatible encodings
-fails:File.basename preserves the encoding of the path
+incompatible(utf8-only):File.basename rejects strings encoded with non ASCII-compatible encodings
+incompatible(utf8-only):File.basename preserves the encoding of the path

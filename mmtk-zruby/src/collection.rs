@@ -1,6 +1,6 @@
 use crate::{
     all_mutators, mark_as_gc_worker, mmtk_instance, zruby_block_for_gc, zruby_gc_begin,
-    zruby_gc_end, signal_gc_done, wait_for_world_stopped, ZRubyVM, TOTAL_GC_TIME_NS,
+    zruby_gc_end, signal_gc_done, wait_for_world_stopped, ZRubyVM, GC_COUNT, TOTAL_GC_TIME_NS,
 };
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -39,6 +39,7 @@ impl Collection<ZRubyVM> for VMCollection {
     fn resume_mutators(_tls: VMWorkerThread) {
         // Finalizers already ran, in `process_weak_refs`.
         unsafe { zruby_gc_end() };
+        GC_COUNT.fetch_add(1, Ordering::Relaxed);
         signal_gc_done();
     }
 

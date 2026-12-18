@@ -802,8 +802,10 @@ pub const RMatchData = struct {
         defer scope.release();
         const held_re = scope.holdRef(re);
         // Frozen up front, so the cell below is the only one that has to be held
-        // across an allocation.
-        const held_str = scope.holdRef(try rt.dupFrozenString(subject));
+        // across an allocation. An already-frozen subject can't change, so it is
+        // kept as is (CRuby's `rb_str_new_frozen` returns it too); copying it for
+        // every match made `gsub`/`scan` with a block quadratic.
+        const held_str = scope.holdRef(if (subject.isFrozen()) subject else try rt.dupFrozenString(subject));
 
         const cell = try rt.heap.allocCell(cellSize(n));
         const obj: *RMatchData = @ptrCast(cell.ptr);
@@ -1760,11 +1762,13 @@ fn reNamedCaptures(rt: *Runtime, recv: Value) Error!Value {
     const h = scope.holdRef(try RHash.init(rt, n, rt.cHash));
     if (n == 0) return h.get();
 
-    const Ctx = struct {
-        rt: *Runtime,
-        hash: handle.Ref,
-        err: ?Error = null,
-    };
+    // Onigmo walks its name table in hash order, so collect the entries (they point
+    // into the regexp) and sort them by first group to get source order, as CRuby does.
+    const Entry = struct { name: []const u8, groups: []const c_int };
+    var entries: std.ArrayList(Entry) = .empty;
+    defer entries.deinit(rt.mem);
+    try entries.ensureTotalCapacity(rt.mem, n);
+    const Ctx = struct { entries: *std.ArrayList(Entry) };
     const iter = struct {
         fn f(
             name: [*c]const c.OnigUChar,
@@ -1775,35 +1779,28 @@ fn reNamedCaptures(rt: *Runtime, recv: Value) Error!Value {
             arg: ?*anyopaque,
         ) callconv(.c) c_int {
             const ctx: *Ctx = @ptrCast(@alignCast(arg));
-            const inner = ctx.rt.newScope();
-            defer inner.release();
             const len = @intFromPtr(name_end) - @intFromPtr(name);
-            const key = inner.holdRef(ctx.rt.newString(name[0..len]) catch |e| {
-                ctx.err = e;
-                return -1;
-            });
-            const count: usize = @intCast(ngroups);
-            const ary = inner.holdRef(RArray.init(ctx.rt, count, ctx.rt.cArray) catch |e| {
-                ctx.err = e;
-                return -1;
-            });
-            for (0..count) |i| {
-                ary.get().cast(RArray).push(ctx.rt, Value.fromInt(group_nums[i])) catch |e| {
-                    ctx.err = e;
-                    return -1;
-                };
-            }
-            ctx.hash.get().cast(RHash).put(ctx.rt, key.get(), ary.get()) catch |e| {
-                ctx.err = e;
-                return -1;
-            };
+            // Capacity is reserved above, so this cannot fail.
+            ctx.entries.appendAssumeCapacity(.{ .name = name[0..len], .groups = group_nums[0..@intCast(ngroups)] });
             return 0;
         }
     }.f;
-
-    var ctx: Ctx = .{ .rt = rt, .hash = h };
+    var ctx: Ctx = .{ .entries = &entries };
     _ = c.onig_foreach_name(ptr, iter, &ctx);
-    if (ctx.err) |e| return e;
+    std.mem.sort(Entry, entries.items, {}, struct {
+        fn lessThan(_: void, a: Entry, b: Entry) bool {
+            return std.mem.min(c_int, a.groups) < std.mem.min(c_int, b.groups);
+        }
+    }.lessThan);
+
+    for (entries.items) |e| {
+        const inner = rt.newScope();
+        defer inner.release();
+        const key = inner.holdRef(try rt.newString(e.name));
+        const ary = inner.holdRef(try RArray.init(rt, e.groups.len, rt.cArray));
+        for (e.groups) |g| try ary.get().cast(RArray).push(rt, Value.fromInt(g));
+        try h.get().cast(RHash).put(rt, key.get(), ary.get());
+    }
     return h.get();
 }
 
