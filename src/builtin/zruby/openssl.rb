@@ -524,8 +524,174 @@ module ZRuby
       module_function :pseudo_bytes
     end
 
+    # Only the AES modes Zig's std can back: ECB, CBC, and CTR with 128 or 256 bit keys.
     class Cipher
       class CipherError < OpenSSLError; end
+
+      COUNTER_MASK = (1 << 128) - 1
+
+      #: () -> Array[String]
+      def self.ciphers
+        %w[128 256].flat_map { |bits| %w[ecb cbc ctr].map { |mode| "aes-#{bits}-#{mode}" } }
+      end
+
+      #: (untyped) -> void
+      def initialize name
+        name = OpenSSL.__coerce_str(name)
+        @name = name.upcase
+        m = /\AAES-(128|256)-(ECB|CBC|CTR)\z/.match(@name)
+        raise CipherError, "unsupported cipher algorithm: #{name}" unless m
+        @key_len = m[1].to_i / 8
+        @mode = m[2]
+        @encrypt = false
+        @padding = @mode != "CTR"
+        @key = nil
+        @initial_iv = "\0".b * iv_len
+        reset
+      end
+
+      #: () -> String
+      def name
+        @name
+      end
+
+      #: () -> Integer
+      def key_len
+        @key_len
+      end
+
+      #: () -> Integer
+      def iv_len
+        @mode == "ECB" ? 0 : 16
+      end
+
+      #: () -> Integer
+      def block_size
+        @mode == "CTR" ? 1 : 16
+      end
+
+      #: () -> false
+      def authenticated?
+        false
+      end
+
+      #: () -> self
+      def encrypt
+        @encrypt = true
+        reset
+      end
+
+      #: () -> self
+      def decrypt
+        @encrypt = false
+        reset
+      end
+
+      #: (untyped) -> String
+      def key= key
+        key = OpenSSL.__coerce_str(key)
+        raise ArgumentError, "key must be #{@key_len} bytes" unless key.bytesize == @key_len
+        @key = key.b
+      end
+
+      #: (untyped) -> String
+      def iv= iv
+        iv = OpenSSL.__coerce_str(iv)
+        raise ArgumentError, "iv must be #{iv_len} bytes" unless iv.bytesize == iv_len
+        @initial_iv = iv.b
+        @iv = @initial_iv
+      end
+
+      #: (untyped) -> untyped
+      def padding= padding
+        @padding = OpenSSL.__coerce_int(padding) != 0
+        padding
+      end
+
+      #: () -> String
+      def random_key
+        self.key = Random.random_bytes(@key_len)
+      end
+
+      #: () -> String
+      def random_iv
+        self.iv = Random.random_bytes(iv_len)
+      end
+
+      # Restarts with the IV last set, dropping buffered input.
+      #: () -> self
+      def reset
+        @iv = @initial_iv
+        @pending = "".b
+        @ctr_offset = 0
+        self
+      end
+
+      #: (untyped, ?untyped) -> String
+      def update data, buffer = nil
+        data = OpenSSL.__coerce_str(data).b
+        raise CipherError, "key not set" unless @key
+        out = @mode == "CTR" ? __ctr(data) : __blocks(data)
+        return out unless buffer
+        buffer.replace(out)
+      end
+
+      #: () -> String
+      def final
+        raise CipherError, "cipher final failed: no key set" unless @key
+        return "".b if @mode == "CTR"
+        pending = @pending
+        @pending = "".b
+        if @encrypt
+          return "".b if pending.empty? && !@padding
+          raise CipherError, "cipher final failed: wrong final block length" unless @padding
+          pad = 16 - pending.bytesize
+          return __run(pending + pad.chr * pad)
+        end
+
+        return "".b if pending.empty? && !@padding
+        raise CipherError, "cipher final failed: wrong final block length" unless @padding && pending.bytesize == 16
+        plain = __run(pending)
+        pad = plain.getbyte(15)
+        unless pad.between?(1, 16) && plain.byteslice(16 - pad, pad).each_byte.all?(pad)
+          raise CipherError, "cipher final failed: bad decrypt"
+        end
+        plain.byteslice(0, 16 - pad)
+      end
+
+      private
+
+      # Encrypts whole blocks, holding back the rest. Decrypting with padding also
+      # holds back the last whole block, since `final` strips the padding from it.
+      #: (String) -> String
+      def __blocks data
+        pending = @pending + data
+        n = pending.bytesize - pending.bytesize % 16
+        n -= 16 if !@encrypt && @padding && n > 0 && n == pending.bytesize
+        @pending = pending.byteslice(n, pending.bytesize - n)
+        __run(pending.byteslice(0, n))
+      end
+
+      #: (String) -> String
+      def __run data
+        return "".b if data.empty?
+        out = Primitive.rb_openssl_cipher_aes(@mode, @key, @iv, data, @encrypt)
+        @iv = (@encrypt ? out : data).byteslice(-16, 16) if @mode == "CBC"
+        out
+      end
+
+      # Pads the front so a counter block left partly used by the last call lines up,
+      # then advances the counter past every block this call finished.
+      #: (String) -> String
+      def __ctr data
+        return "".b if data.empty?
+        offset = @ctr_offset
+        out = Primitive.rb_openssl_cipher_aes(@mode, @key, @iv, "\0".b * offset + data, true)
+        blocks, @ctr_offset = (offset + data.bytesize).divmod(16)
+        counter = (@iv.unpack1("H*").to_i(16) + blocks) & COUNTER_MASK
+        @iv = [counter.to_s(16).rjust(32, "0")].pack("H*")
+        out.byteslice(offset, data.bytesize)
+      end
     end
 
     module ASN1
