@@ -150,12 +150,13 @@ class File < IO
       result
     end
 
+    # `[seconds, nanoseconds]` since the epoch, or nil for now.
     # @frozen
-    #: ((Time | Numeric)?) -> Integer?
-    def utime_ns time
+    #: ((Time | Numeric)?) -> [Integer, Integer]?
+    def utime_spec time
       return nil if time.nil?
-      return Primitive.send(time, :epoch_ns) if time.is_a?(Time)
-      (time * 1_000_000_000).to_i
+      ns = time.is_a?(Time) ? Primitive.send(time, :epoch_ns) : (time * 1_000_000_000).to_i
+      ns.divmod(1_000_000_000)
     end
 
     TO_PATH_SENTINEL = Object.new.freeze
@@ -292,8 +293,8 @@ class File < IO
   # @frozen
   #: ((Time | Numeric)?, (Time | Numeric)?, *untyped) -> Integer
   def self.utime atime, mtime, *paths
-    a = utime_ns(atime)
-    m = utime_ns(mtime)
+    a = utime_spec(atime)
+    m = utime_spec(mtime)
     paths.each { |path| Primitive.rb_file_utime(path_of(path), a, m, true) }
     paths.size
   end
@@ -302,8 +303,8 @@ class File < IO
   # @frozen
   #: ((Time | Numeric)?, (Time | Numeric)?, *untyped) -> Integer
   def self.lutime atime, mtime, *paths
-    a = utime_ns(atime)
-    m = utime_ns(mtime)
+    a = utime_spec(atime)
+    m = utime_spec(mtime)
     paths.each { |path| Primitive.rb_file_utime(path_of(path), a, m, false) }
     paths.size
   end
@@ -802,7 +803,7 @@ class File < IO
     # @frozen
     #: () -> Time
     def birthtime
-      raise NotImplementedError, "birthtime is unimplemented" if @birthtime_sec.nil?
+      raise NotImplementedError, "birthtime is unimplemented on this filesystem" if @birthtime_sec.nil?
       time_at @birthtime_sec, @birthtime_nsec
     end
 

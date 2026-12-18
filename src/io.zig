@@ -3725,8 +3725,8 @@ pub fn builtinFileMkfifo(rt: *Runtime, path_arg: Value, mode_arg: Value) Error!V
     return Value.fromInt(0);
 }
 
-/// `Primitive.rb_file_utime(path, atime_ns, mtime_ns, follow)`, each time nanoseconds
-/// since the epoch, or nil for now. `follow` false sets a symlink's own times.
+/// `Primitive.rb_file_utime(path, atime, mtime, follow)`, each time a `[sec, nsec]`
+/// pair since the epoch, or nil for now. `follow` false sets a symlink's own times.
 pub fn builtinFileUtime(rt: *Runtime, path_arg: Value, atime: Value, mtime: Value, follow: Value) Error!Value {
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
     const path = try cPath(rt, path_arg, &pathbuf);
@@ -3737,11 +3737,16 @@ pub fn builtinFileUtime(rt: *Runtime, path_arg: Value, atime: Value, mtime: Valu
     return Value.qnil;
 }
 
-fn utimeSpec(rt: *Runtime, ns: Value) Error!std.c.timespec {
-    if (ns.isNil()) return std.c.UTIME.NOW;
-    if (!ns.isFixnum()) return rt.raiseWith(rt.eRangeError, "time out of range");
-    const n = ns.toInt();
-    return .{ .sec = @intCast(@divFloor(n, std.time.ns_per_s)), .nsec = @intCast(@mod(n, std.time.ns_per_s)) };
+fn utimeSpec(rt: *Runtime, pair: Value) Error!std.c.timespec {
+    if (pair.isNil()) return std.c.UTIME.NOW;
+    const a = pair.cast(RArray);
+    const sec = try a.get(0);
+    const nsec = try a.get(1);
+    if (!sec.isFixnum() or !nsec.isFixnum()) return rt.raiseWith(rt.eRangeError, "time out of range");
+    return .{
+        .sec = std.math.cast(@FieldType(std.c.timespec, "sec"), sec.toInt()) orelse return rt.raiseWith(rt.eRangeError, "time out of range"),
+        .nsec = @intCast(nsec.toInt()),
+    };
 }
 
 /// `Primitive.rb_dev_split(dev)` -> `[major, minor]`, the platform's `major()` and
