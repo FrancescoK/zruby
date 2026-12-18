@@ -242,4 +242,14 @@ class TestDate < ZRuby::TestCase
     assert_equal "#<DateTime: 2017-01-15T23:00:01-03:30 ((2457770j,9001s,500000000n),-12600s,2299161j)>",
       DateTime.new(2017, 1, 15, 23, 0, Rational(3, 2), "-03:30").inspect
   end
+
+  def test_to_time_returns_local_midnight
+    assert_equal Time.local(2026, 12, 17), Date.new(2026, 12, 17).to_time
+    assert_equal Time.local(1582, 10, 15), Date.new(1582, 10, 15).to_time
+  end
+
+  def test_to_time_converts_julian_dates_to_gregorian
+    assert_equal Time.local(1000, 1, 6), Date.new(1000, 1, 1).to_time
+    assert_equal Time.local(2026, 12, 30), Date.new(2026, 12, 17, Date::JULIAN).to_time
+  end
 end

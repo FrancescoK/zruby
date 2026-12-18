@@ -1759,10 +1759,11 @@ class Date
     DateTime.new!(@jd, @df, @sg, @of)
   end
 
+  # Local midnight of the proleptic Gregorian day.
   #: () -> Time
   def to_time
-    epoch = (@jd - 2440588) * SECONDS_IN_DAY + @df - @of
-    Time.at(epoch)
+    d = julian? ? gregorian : self
+    Time.local(d.year, d.mon, d.mday)
   end
 
   #: () -> [Integer, Numeric, Numeric, Integer]
