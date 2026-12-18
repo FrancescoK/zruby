@@ -884,6 +884,8 @@ pub const RMatchData = struct {
         try rt.defineFrozenMethod(rt.cMatchData, "end", mdEnd);
         try rt.defineFrozenMethod(rt.cMatchData, "offset", mdOffset);
         try rt.defineFrozenMethod(rt.cMatchData, "byteoffset", mdByteoffset);
+        try rt.defineFrozenMethod(rt.cMatchData, "match", mdMatch);
+        try rt.defineFrozenMethod(rt.cMatchData, "match_length", mdMatchLength);
         try rt.defineFrozenMethod(rt.cMatchData, "string", mdString);
         try rt.defineFrozenMethod(rt.cMatchData, "regexp", mdRegexp);
     }
@@ -1970,6 +1972,27 @@ fn mdGroupIndex(rt: *Runtime, md_h: handle.Ref, arg: Value) Error!usize {
         return rt.raisef(rt.eIndexError, "index {d} out of matches", .{i});
     }
     return @intCast(i);
+}
+
+/// `MatchData#match(n)` -> group `n` (a number or a name), nil if it took no part.
+fn mdMatch(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    return md_h.get().cast(RMatchData).group(rt, i);
+}
+
+/// `MatchData#match_length(n)` -> length of group `n` in characters, nil if it took no part.
+fn mdMatchLength(rt: *Runtime, recv: Value, arg: Value) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const md_h = scope.holdRef(recv);
+    const i = try mdGroupIndex(rt, md_h, arg);
+    const md = md_h.get().cast(RMatchData);
+    const r = md.range(i) orelse return Value.qnil;
+    const walker = encoding.chars.Walker.init(md.str.encodingIndex(), md.str.coderange());
+    return Value.fromInt(@intCast(walker.count(md.str.cast(RString).slice()[r[0]..r[1]])));
 }
 
 /// `MatchData#offset(n)` -> `[beg, end]` in characters, `[nil, nil]` for a group

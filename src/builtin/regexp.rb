@@ -166,6 +166,8 @@ class Regexp
 end
 
 class MatchData
+  alias deconstruct captures
+
   # @frozen
   #: (untyped, ?untyped) -> (String | Array[String?])?
   def [] index, length = nil
