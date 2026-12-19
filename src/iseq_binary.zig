@@ -35,7 +35,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 5;
+pub const CurrentVersion = 6;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -121,6 +121,8 @@ pub const ISeqRecord = extern struct {
     outer_writes_len: u32,
     reassigned_offset: u32,
     reassigned_len: u32,
+    sym_procs_offset: u32,
+    sym_procs_len: u32,
     locals_in_env: u8,
     pad: [3]u8 = .{ 0, 0, 0 },
     origin_path_str: u32,
@@ -297,6 +299,10 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
         for (iseq.reassigned, reassigned_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const reassigned_offset = try payload.writeSlice(u32, reassigned_indices);
 
+        const sym_proc_indices = try alloc.alloc(u32, iseq.sym_procs.len);
+        for (iseq.sym_procs, sym_proc_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
+        const sym_procs_offset = try payload.writeSlice(u32, sym_proc_indices);
+
         // Keyword names refs
         const kw_indices = try alloc.alloc(u32, iseq.kw_names.len);
         for (iseq.kw_names, kw_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
@@ -380,6 +386,8 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
             .outer_writes_len = @intCast(iseq.outer_writes.len),
             .reassigned_offset = reassigned_offset,
             .reassigned_len = @intCast(iseq.reassigned.len),
+            .sym_procs_offset = sym_procs_offset,
+            .sym_procs_len = @intCast(iseq.sym_procs.len),
             .locals_in_env = @intFromBool(iseq.locals_in_env),
             .origin_path_str = try encodeSym(&sym_pool, alloc, iseq.origins.path),
             .origin_prog_offset = origin_prog_offset,
@@ -634,6 +642,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         const outer_vars = try readNames(alloc, payload, sym_strings, rec.outer_vars_offset, rec.outer_vars_len);
         const outer_writes = try readNames(alloc, payload, sym_strings, rec.outer_writes_offset, rec.outer_writes_len);
         const reassigned = try readNames(alloc, payload, sym_strings, rec.reassigned_offset, rec.reassigned_len);
+        const sym_procs = try readNames(alloc, payload, sym_strings, rec.sym_procs_offset, rec.sym_procs_len);
         const kw_names = try readNames(alloc, payload, sym_strings, rec.kw_names_offset, rec.kw_names_len);
 
         const origins_prog = if (rec.origin_prog_len == 0) "" else payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
@@ -701,6 +710,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
             .outer_vars = outer_vars,
             .outer_writes = outer_writes,
             .reassigned = reassigned,
+            .sym_procs = sym_procs,
             .origins = .{
                 .path = try resolveSymName(sym_strings, rec.origin_path_str),
                 .program = origins_prog,
@@ -988,6 +998,14 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
         try fillSymIds(obj.reassignedIds(), sym_lut, payload, rec.reassigned_offset);
 
         built_iseqs.ptr().push(rt.heap, Value.fromHeapPtr(obj));
+
+        if (rec.sym_procs_len > 0) {
+            if (@as(usize, rec.sym_procs_offset) + @as(usize, rec.sym_procs_len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+            const sp_refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.sym_procs_offset));
+            for (sp_refs[0..rec.sym_procs_len]) |ref| {
+                try vm_interp.ensureSymbolFastBlocks(rt, try resolveSymId(sym_lut, ref));
+            }
+        }
     }
 
     for (parsed.root_indices, iseqs) |r_idx, *slot| {
@@ -1125,6 +1143,39 @@ test "iseq_binary round-trips an iseq field for field" {
     const subject = scope.holdRef(try vm.runtime().newString("REEE"));
     try testing.expectEqual(Value.fromInt(0), try vm.runtime().funcall(re.get(), try vm.runtime().intern("=~"), &.{subject.get()}));
     try testing.expectEqual(Value.fromInt(2), try res.ptr().get(7));
+}
+
+test "iseq_binary round-trips sym_procs and populates Shared.sym_fast on load" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    const code =
+        \\def never_called
+        \\  [].map(&:bin_loaded_amp_sym)
+        \\  :bin_loaded_call_sym.to_proc
+        \\end
+    ;
+    const iseq = try Compiler.compileISeq(scratch, code, "sym_procs.rb", .{});
+    try testing.expectEqual(@as(usize, 2), iseq.sym_procs.len);
+    const bytes = try dump(scratch, &.{iseq});
+    const roots = try deserialize(scratch, bytes);
+    try testing.expectEqualDeep(iseq, roots[0]);
+
+    const vm = try Process.init(testing.allocator);
+    defer vm.deinit(testing.allocator);
+    const rt = vm.runtime();
+    var scope = vm.newScope();
+    defer scope.release();
+    const iseq_refs = try load(testing.allocator, rt, &scope, bytes);
+    defer testing.allocator.free(iseq_refs);
+
+    const amp_id = try rt.intern("bin_loaded_amp_sym");
+    const call_id = try rt.intern("bin_loaded_call_sym");
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 2).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 2).?.isLayout(.block));
 }
 
 const RString = @import("string.zig").RString;

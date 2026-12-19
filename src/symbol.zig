@@ -472,6 +472,98 @@ pub const SymbolTable = struct {
     }
 };
 
+/// Process-wide, lock-free 2-level paged LUT mapping static `SymbolId`s that appear
+/// as literal `&:sym` / `:sym.to_proc` to their prebuilt 1-arg and 2-arg fast
+/// `RBlock`s. Populated at ISeq load time; readers take no lock across Ractors
+/// but we do need to lock on insert because you can load code in a Ractor
+/// after boot
+pub const SymbolFastLut = struct {
+    const page_shift = 6;
+    const page_syms = 1 << page_shift;
+    const Page = [page_syms][2]std.atomic.Value(Value);
+
+    const dir_base: usize = 64;
+    const dir_chunk_count = (29 - page_shift) - std.math.log2_int(usize, dir_base);
+
+    dir_chunks: [dir_chunk_count]std.atomic.Value(?[*]std.atomic.Value(?*Page)) = @splat(.init(null)),
+    /// Serializes directory-chunk and page creation in `publish` when Ractors
+    /// concurrently load new ISeqs (`eval`/`require`); `get` never locks.
+    lock: std.atomic.Mutex = .unlocked,
+
+    pub inline fn get(self: *const SymbolFastLut, id: SymbolId, comptime arity: u8) ?Value {
+        comptime std.debug.assert(arity == 1 or arity == 2);
+        if (!id.isStatic()) return null;
+        const idx: usize = id.staticIndex();
+        const at = dirChunkOf(idx >> page_shift);
+        const chunk = self.dir_chunks[at.k].load(.acquire) orelse return null;
+        const page = chunk[at.off].load(.acquire) orelse return null;
+        const v = page[idx & (page_syms - 1)][arity - 1].load(.acquire);
+        return if (v.isHeapObject()) v else null;
+    }
+
+    pub fn publish(self: *SymbolFastLut, mem: Allocator, id: SymbolId, fast1: Value, fast2: Value) !void {
+        std.debug.assert(id.isStatic());
+        std.debug.assert(fast1.isHeapObject() and fast2.isHeapObject());
+        const idx: usize = id.staticIndex();
+        const at = dirChunkOf(idx >> page_shift);
+        const slot = idx & (page_syms - 1);
+
+        self.acquire();
+        defer self.lock.unlock();
+
+        const chunk = self.dir_chunks[at.k].raw orelse blk: {
+            const c = try mem.alloc(std.atomic.Value(?*Page), dir_base << @intCast(at.k));
+            @memset(c, .init(null));
+            self.dir_chunks[at.k].store(c.ptr, .release);
+            break :blk c.ptr;
+        };
+        const page = chunk[at.off].raw orelse blk: {
+            const p = try mem.create(Page);
+            for (p) |*pair| pair.* = .{ .init(Value.absent), .init(Value.absent) };
+            chunk[at.off].store(p, .release);
+            break :blk p;
+        };
+        if (page[slot][0].raw.isHeapObject()) return;
+        page[slot][1].store(fast2, .release);
+        page[slot][0].store(fast1, .release);
+    }
+
+    pub fn forEachRoot(self: *SymbolFastLut, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        for (&self.dir_chunks, 0..) |*c, k| {
+            const chunk = c.raw orelse continue;
+            for (chunk[0 .. dir_base << @intCast(k)]) |*p| {
+                const page = p.raw orelse continue;
+                for (page) |*pair| {
+                    if (pair[0].raw.isHeapObject()) visit(ctx, &pair[0].raw);
+                    if (pair[1].raw.isHeapObject()) visit(ctx, &pair[1].raw);
+                }
+            }
+        }
+    }
+
+    pub fn deinit(self: *SymbolFastLut, mem: Allocator) void {
+        for (&self.dir_chunks, 0..) |*c, k| {
+            const chunk = c.raw orelse continue;
+            const slice = chunk[0 .. dir_base << @intCast(k)];
+            for (slice) |*p| {
+                if (p.raw) |page| mem.destroy(page);
+            }
+            mem.free(slice);
+        }
+    }
+
+    fn acquire(self: *SymbolFastLut) void {
+        while (!self.lock.tryLock()) std.Thread.yield() catch {};
+    }
+
+    inline fn dirChunkOf(page_idx: usize) struct { k: usize, off: usize } {
+        if (page_idx < dir_base) return .{ .k = 0, .off = page_idx };
+        const j = page_idx + dir_base;
+        const k = std.math.log2_int(usize, j) - std.math.log2_int(usize, dir_base);
+        return .{ .k = k, .off = j - (dir_base << @intCast(k)) };
+    }
+};
+
 const testing = std.testing;
 const Process = @import("process.zig").Process;
 const RString = @import("string.zig").RString;
@@ -739,7 +831,7 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
     try testing.expectEqualStrings("[99, \"@dyn_ivar_123\"]", iv.cast(RString).slice());
 }
 
-test "Symbol#to_proc uses paged static LUT only for static symbols" {
+test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites only" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
@@ -747,28 +839,54 @@ test "Symbol#to_proc uses paged static LUT only for static symbols" {
     const RBlock = @import("method.zig").RBlock;
     const ArrayBuffer = @import("array.zig").ArrayBuffer;
     const primitive = @import("primitive.zig");
+    const Runtime = @import("runtime.zig").Runtime;
 
-    const p_static = try vm.evalString(mem, ":sparse_user_sym_for_lut_test.to_proc");
-    try testing.expect(p_static.cast(RBlock).isSymbolProc());
+    // Defining (without calling) a method with literal `&:sym` and `:sym.to_proc`
+    // populates `Shared.sym_fast` at load time, before any runtime `to_proc` call.
+    _ = try vm.evalString(mem,
+        \\def unused_sym_proc_sites
+        \\  [].map(&:compile_time_amp_sym)
+        \\  :compile_time_call_sym.to_proc
+        \\end
+    );
+    const amp_id = try rt.intern("compile_time_amp_sym");
+    const call_id = try rt.intern("compile_time_call_sym");
+    try testing.expect(amp_id.isStatic());
+    try testing.expect(call_id.isStatic());
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 2).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 2).?.isLayout(.block));
 
-    const id = try rt.intern("sparse_user_sym_for_lut_test");
-    try testing.expect(id.isStatic());
-    const idx = id.staticIndex();
-    try testing.expectEqual(p_static, primitive.symLutGet(rt.sym_proc_cache, idx, 0));
-    try testing.expect(primitive.symLutGet(rt.sym_proc_cache, idx, 1).isLayout(.block));
-    try testing.expect(primitive.symLutGet(rt.sym_proc_cache, idx, 2).isLayout(.block));
+    // A second Ractor sees the exact same prebuilt fast blocks lock-free.
+    const rt2 = try Runtime.initRactor(rt);
+    try testing.expectEqual(rt.shared.sym_fast.get(amp_id, 1), rt2.shared.sym_fast.get(amp_id, 1));
+    try testing.expectEqual(rt.shared.sym_fast.get(amp_id, 2), rt2.shared.sym_fast.get(amp_id, 2));
 
-    // Only the single page containing `idx` should be allocated in the directory.
-    const dir = rt.sym_proc_cache.cast(ArrayBuffer);
+    // Indirect static `sym.to_proc` caches only the Ruby Proc in `Runtime.sym_proc_cache`
+    // (1 sparse page) and does not populate `Shared.sym_fast` at runtime.
+    const p_indirect = try vm.evalString(mem, "s = :indirect_only_static_sym; s.to_proc");
+    try testing.expect(p_indirect.cast(RBlock).isSymbolProc());
+    const indirect_id = try rt.intern("indirect_only_static_sym");
+    try testing.expect(indirect_id.isStatic());
+    try testing.expectEqual(p_indirect, primitive.symLutGet(rt.sym_proc_cache, indirect_id.staticIndex()));
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(indirect_id, 1));
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(indirect_id, 2));
+
+    const pages = rt.sym_proc_cache.cast(ArrayBuffer);
     var allocated_pages: usize = 0;
-    for (dir.slice()) |entry| {
+    for (pages.slice()) |entry| {
         if (entry.isHeapObject()) allocated_pages += 1;
     }
     try testing.expectEqual(@as(usize, 1), allocated_pages);
-    const dir_len_before = dir.len;
+    const dir_len_before = pages.len;
 
-    // A dynamic symbol proc works but skips the paged LUT.
+    // A dynamic symbol skips both caches, even if later literal source mentions `&:name`.
     const p_dyn = try vm.evalString(mem, "(\"dyn_to_proc_\" + \"99\").to_sym.to_proc");
     try testing.expect(p_dyn.cast(RBlock).isSymbolProc());
     try testing.expectEqual(dir_len_before, rt.sym_proc_cache.cast(ArrayBuffer).len);
+    _ = try vm.evalString(mem, "def late_dyn_site; [].map(&:dyn_to_proc_99); end");
+    const dyn_id = try rt.intern("dyn_to_proc_99");
+    try testing.expect(dyn_id.isDynamic());
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(dyn_id, 1));
 }

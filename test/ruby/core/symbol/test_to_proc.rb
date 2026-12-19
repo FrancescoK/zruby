@@ -146,4 +146,20 @@ class TestSymbolToProc < ZRuby::TestCase
     res = RefCaller.run(proxy)
     assert_equal [%w[A! B!], %w[A! B!], "hi-ok", ["hi-ok"]], res
   end
+
+  def test_indirect_static_symbol_to_proc_returns_expected_results
+    sym1 = :reverse
+    sym2 = :-
+    assert_equal %w[cb ed], %w[bc de].map(&sym1)
+    assert_equal 4, [10, 4, 2].reduce(&sym2)
+    assert_equal "cba", sym1.to_proc.call("abc")
+    assert_equal 7, sym2.to_proc.call(10, 3)
+  end
+
+  def test_ractor_runs_symbol_to_proc_fast_paths
+    res = Ractor.new do
+      [%w[a b c].map(&:upcase), [1, 2, 3, 4].reduce(&:+)]
+    end.value
+    assert_equal [%w[A B C], 10], res
+  end
 end

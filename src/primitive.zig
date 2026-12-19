@@ -658,29 +658,25 @@ fn getCallerMethod(rt: *Runtime, callee: Value) Error!Value {
 }
 
 /// 2-level paged LUT in `Runtime.sym_proc_cache` indexed by `SymbolId.staticIndex()`.
-/// Directory maps `idx >> 6` to a 1.5 KiB `ArrayBuffer` page of 64 triples
-/// `[proc, fast1, fast2]`, so sparse high-index static symbols only allocate their page.
+/// Directory maps `idx >> 6` to a 512 B `ArrayBuffer` page of 64 `Proc` slots, so
+/// sparse high-index static symbols only allocate their page.
 pub const sym_lut_shift = 6;
 pub const sym_lut_page_syms = 1 << sym_lut_shift;
-pub const sym_lut_stride = 3;
-pub const sym_lut_page_slots = sym_lut_page_syms * sym_lut_stride;
 
-pub inline fn symLutGet(dir_v: Value, idx: usize, comptime offset: usize) Value {
+pub inline fn symLutGet(dir_v: Value, idx: usize) Value {
     if (!dir_v.isHeapObject()) return Value.qnil;
     const pages = dir_v.cast(ArrayBuffer);
     const page_idx = idx >> sym_lut_shift;
     if (page_idx >= pages.len) return Value.qnil;
     const page_v = pages.get(page_idx);
     if (!page_v.isHeapObject()) return Value.qnil;
-    return page_v.cast(ArrayBuffer).get((idx & (sym_lut_page_syms - 1)) * sym_lut_stride + offset);
+    return page_v.cast(ArrayBuffer).get(idx & (sym_lut_page_syms - 1));
 }
 
-fn symLutPutTriple(rt: *Runtime, idx: usize, proc_v: Value, fast1_v: Value, fast2_v: Value) Error!void {
+fn symLutPut(rt: *Runtime, idx: usize, proc_v: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const p = scope.holdRef(proc_v);
-    const f1 = scope.holdRef(fast1_v);
-    const f2 = scope.holdRef(fast2_v);
 
     const page_idx = idx >> sym_lut_shift;
     const need_pages = page_idx + 1;
@@ -698,51 +694,34 @@ fn symLutPutTriple(rt: *Runtime, idx: usize, proc_v: Value, fast1_v: Value, fast
     }
 
     if (!rt.sym_proc_cache.cast(ArrayBuffer).get(page_idx).isHeapObject()) {
-        const page = try ArrayBuffer.init(rt, sym_lut_page_slots);
+        const page = try ArrayBuffer.init(rt, sym_lut_page_syms);
         const pb = page.cast(ArrayBuffer);
-        for (0..sym_lut_page_slots) |_| pb.push(rt.heap, Value.qnil);
+        for (0..sym_lut_page_syms) |_| pb.push(rt.heap, Value.qnil);
         const dir_v = rt.sym_proc_cache;
         rt.heap.writeRef(dir_v, &dir_v.cast(ArrayBuffer).slice()[page_idx], page);
     }
 
     const page_v = rt.sym_proc_cache.cast(ArrayBuffer).get(page_idx);
     const slots = page_v.cast(ArrayBuffer).slice();
-    const base = (idx & (sym_lut_page_syms - 1)) * sym_lut_stride;
-    rt.heap.writeRef(page_v, &slots[base], p.get());
-    rt.heap.writeRef(page_v, &slots[base + 1], f1.get());
-    rt.heap.writeRef(page_v, &slots[base + 2], f2.get());
+    rt.heap.writeRef(page_v, &slots[idx & (sym_lut_page_syms - 1)], p.get());
+    return p.get();
 }
 
 /// Paged LUT lookup in `Runtime.sym_proc_cache`. Dynamic symbols skip the LUT.
 fn symProcLookup(rt: *Runtime, sym: Value) Error!Value {
     const id = sym.toSymbolId();
     if (!id.isStatic()) return Value.qnil;
-    return symLutGet(rt.sym_proc_cache, id.staticIndex(), 0);
+    return symLutGet(rt.sym_proc_cache, id.staticIndex());
 }
 
 /// Finalizes a `Symbol#to_proc` proc: marks `symbol_proc` on the header, and for
-/// unrefined static symbols populates `[proc, fast1, fast2]` in the paged LUT.
-/// Dynamic or refined symbols skip the LUT and use the fallback lambda.
+/// unrefined static symbols caches it in `Runtime.sym_proc_cache`. Fast 1-arg /
+/// 2-arg blocks are prebuilt at load time in `Shared.sym_fast`.
 fn symProcStore(rt: *Runtime, sym: Value, proc: Value, cache_it: Value) Error!Value {
-    const scope = rt.newScope();
-    defer scope.release();
     const id = sym.toSymbolId();
-    const p = scope.holdRef(proc);
-
-    p.get().cast(method.RBlock).markSymbolProc();
-    if (!id.isStatic() or !cache_it.isTruthy()) return p.get();
-
-    const vm_interp = @import("backends/vm/interpreter.zig");
-    const iseq1 = scope.holdRef(try vm_interp.buildSymbolProcISeq(rt, id, 1));
-    const fast1 = scope.holdRef(try method.RBlock.init(rt, rt.cProc, iseq1.get(), rt.top_cref, Value.absent, .qnil, .qnil));
-    fast1.get().cast(method.RBlock).markIsolated();
-
-    const iseq2 = scope.holdRef(try vm_interp.buildSymbolProcISeq(rt, id, 2));
-    const fast2 = scope.holdRef(try method.RBlock.init(rt, rt.cProc, iseq2.get(), rt.top_cref, Value.absent, .qnil, .qnil));
-    fast2.get().cast(method.RBlock).markIsolated();
-
-    try symLutPutTriple(rt, id.staticIndex(), p.get(), fast1.get(), fast2.get());
-    return p.get();
+    proc.cast(method.RBlock).markSymbolProc();
+    if (!id.isStatic() or !cache_it.isTruthy()) return proc;
+    return symLutPut(rt, id.staticIndex(), proc);
 }
 
 fn symToS(rt: *Runtime, sym: Value) Error!Value {

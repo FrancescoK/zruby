@@ -5930,6 +5930,7 @@ pub const EncodedISeq = struct {
     outer_vars: []const []const u8 = &.{},
     outer_writes: []const []const u8 = &.{},
     reassigned: []const []const u8 = &.{},
+    sym_procs: []const []const u8 = &.{},
     origins: Origins = .{},
     meta: Meta = .{},
 };
@@ -5991,6 +5992,7 @@ pub fn compileISeq(alloc: std.mem.Allocator, func: *Function, regs: usize) !Enco
         .outer_vars = func.outer_vars,
         .outer_writes = func.outer_writes,
         .reassigned = func.reassigned,
+        .sym_procs = func.sym_procs,
         .children = children,
         .meta = .{
             .arity = func.arity,
@@ -6061,6 +6063,7 @@ pub fn encodeAssembly(alloc: std.mem.Allocator, spec: Assembly) !EncodedISeq {
         .outer_vars = try dupeStrings(alloc, spec.outer_vars),
         .outer_writes = try dupeStrings(alloc, spec.outer_writes),
         .reassigned = try dupeStrings(alloc, spec.reassigned),
+        .sym_procs = try dupeStrings(alloc, spec.sym_procs),
         .origins = owned_origins,
         .meta = spec.meta,
     };
@@ -6173,6 +6176,10 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
 
     const name_id = try rt.intern(encoded.name);
 
+    for (encoded.sym_procs) |name| {
+        try ensureSymbolFastBlocks(rt, try rt.intern(name));
+    }
+
     return RISeq.init(
         rt,
         name_id,
@@ -6230,15 +6237,33 @@ pub fn encodeWithRegs(mem: std.mem.Allocator, rt: *Runtime, func: *Function, reg
 inline fn symbolFastBlock(rt: *const Runtime, b: *const RBlock, comptime arity: u8) ?Value {
     if (!b.isSymbolProc() or !b.self.isSymbol()) return null;
     if (b.cref.isCref() and b.cref.cast(RCRef).has_refinements) return null;
-    const id = b.self.toSymbolId();
-    if (!id.isStatic()) return null;
-    const fast = primitive.symLutGet(rt.sym_proc_cache, id.staticIndex(), arity);
-    return if (fast.isHeapObject()) fast else null;
+    return rt.shared.sym_fast.get(b.self.toSymbolId(), arity);
+}
+
+/// Ensures the process-wide `Shared.sym_fast` LUT has prebuilt 1-arg and 2-arg
+/// fast blocks for static `sym`. Called at ISeq load time for compile-time
+/// `&:sym` / `:sym.to_proc` sites; skips dynamic symbols.
+pub fn ensureSymbolFastBlocks(rt: *Runtime, sym: SymbolId) RtError!void {
+    if (!sym.isStatic()) return;
+    if (rt.shared.sym_fast.get(sym, 1) != null) return;
+
+    const scope = rt.newScope();
+    defer scope.release();
+
+    const iseq1 = scope.holdRef(try buildSymbolProcISeq(rt, sym, 1));
+    const fast1 = scope.holdRef(try RBlock.init(rt, rt.cProc, iseq1.get(), rt.top_cref, Value.absent, .qnil, .qnil));
+    fast1.get().cast(RBlock).markIsolated();
+
+    const iseq2 = scope.holdRef(try buildSymbolProcISeq(rt, sym, 2));
+    const fast2 = scope.holdRef(try RBlock.init(rt, rt.cProc, iseq2.get(), rt.top_cref, Value.absent, .qnil, .qnil));
+    fast2.get().cast(RBlock).markIsolated();
+
+    try rt.shared.sym_fast.publish(rt.mem, sym, fast1.get(), fast2.get());
 }
 
 /// Build a minimal `RISeq` for a static `Symbol#to_proc` specialized to 1 arg (`r.sym`)
 /// or 2 args (`r.sym(a)`), avoiding `*args` array allocation and `public_send`.
-pub fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) RtError!Value {
+fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) RtError!Value {
     comptime std.debug.assert(arity == 1 or arity == 2);
     const scope = rt.newScope();
     defer scope.release();
@@ -6321,6 +6346,7 @@ pub const Assembly = struct {
     outer_vars: []const []const u8 = &.{},
     outer_writes: []const []const u8 = &.{},
     reassigned: []const []const u8 = &.{},
+    sym_procs: []const []const u8 = &.{},
     children: []const EncodedISeq = &.{},
     meta: Meta = .{},
 };
