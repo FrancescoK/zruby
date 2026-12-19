@@ -611,6 +611,7 @@ class Numeric
     0
   end
 
+  # @frozen
   alias imag imaginary
 
   # @frozen
@@ -619,6 +620,7 @@ class Numeric
     [self, 0]
   end
 
+  # @frozen
   alias rect rectangular
 
   # @frozen
@@ -639,6 +641,7 @@ class Numeric
     self
   end
 
+  # @frozen
   alias conj conjugate
 
   # @frozen

@@ -2169,7 +2169,7 @@ pub const VM = struct {
         // other words are read after it.
         const env = if (escape) try self.escapeFrame(fp) else self.ec.stack[fp + frame_env];
         const code = self.ec.stack[fp + frame_method];
-        const ret_pc = self.frameCall(method_fp).returnPc();
+        const ret_pc = self.frameCall(method_fp).pc;
         const iseq = method_mod.codeIseq(code).cast(RISeq);
         const pos = if (ret_pc == 0) null else iseq.positionAt(ret_pc - 1);
         const site: ?CallInfo = if (ret_pc == 0) null else switch (opOf(iseq.insns()[ret_pc - 1])) {

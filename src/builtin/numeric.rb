@@ -758,7 +758,7 @@ class Numeric
   # @frozen
   #: (untyped) -> bool
   def eql? other
-    return false unless other.class.equal?(self.class)
+    return false unless self.class === other && other.class.equal?(self.class)
     Primitive.send(self, :==, other) ? true : false
   end
 
@@ -801,6 +801,8 @@ class Numeric
   def % other
     Primitive.send(self, :-, other * Primitive.send(self, :div, other))
   end
+
+  # @frozen
   alias modulo %
 
   # @frozen
