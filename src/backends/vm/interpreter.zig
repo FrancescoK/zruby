@@ -654,9 +654,33 @@ pub const VM = struct {
         return e.backref;
     }
 
-    pub fn setBackref(self: *VM, m: Value) !void {
-        const fp = self.svarCaller() orelse return;
+    fn frameIseq(self: *VM, fp: usize) *RISeq {
+        return method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
+    }
+
+    /// The frame a match records `$~` for, or null when nothing that could read it
+    /// is waiting: neither that frame nor a builtin between it and the match.
+    fn backrefTarget(self: *VM) ?usize {
+        var fp = self.rubyFrameAt(self.ec.fp orelse return null) orelse return null;
+        var wanted = false;
+        while (self.frameIseq(fp).trusted) {
+            wanted = wanted or self.frameIseq(fp).reads_backref;
+            const prev = self.ec.stack[fp + frame_prev_fp];
+            if (prev.isNil()) return null;
+            fp = self.rubyFrameAt(@intCast(prev.toInt())) orelse return null;
+        }
         const home = self.svarFrame(fp);
+        if (!wanted and !self.frameIseq(home).reads_backref) return null;
+        return home;
+    }
+
+    /// Whether a match should build a `MatchData` for `$~`.
+    pub fn wantsBackref(self: *VM) bool {
+        return self.backrefTarget() != null;
+    }
+
+    pub fn setBackref(self: *VM, m: Value) !void {
+        const home = self.backrefTarget() orelse return;
         if (self.svarEntry(home)) |e| {
             e.backref = m;
             return;
@@ -6026,6 +6050,7 @@ pub fn compileISeq(alloc: std.mem.Allocator, func: *Function, regs: usize) !Enco
             .lock = func.lock,
             .self_types = func.self_types,
             .locals_escape = func.locals_escape,
+            .reads_backref = func.reads_backref,
             .is_method = func.is_method,
             .qualify_owner = func.qualify_owner,
             .block_level = func.block_level,
@@ -6228,6 +6253,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
             .reassigned = reassigned_ids,
             .locals_in_env = encoded.locals_in_env,
             .locals_escape = encoded.meta.locals_escape,
+            .reads_backref = encoded.meta.reads_backref,
             .is_method = encoded.meta.is_method,
             .qualify_owner = encoded.meta.qualify_owner,
             .block_level = encoded.meta.block_level,

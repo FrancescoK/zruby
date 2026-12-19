@@ -948,6 +948,7 @@ fn restoreLocals(scope: *Scope, rt: *Runtime, iseq: *RISeq) !void {
     try scope.appendLocals(locals);
     scope.locals_in_env = iseq.locals_in_env;
     scope.locals_escape = iseq.locals_escape;
+    scope.reads_backref = iseq.reads_backref;
     for (iseq.outerIds()) |id| try scope.outer_vars.append(arena, rt.id2name(id));
     for (iseq.outerWriteIds()) |id| try scope.outer_writes.append(arena, rt.id2name(id));
     const reassigned = try arena.alloc([]const u8, iseq.reassigned_len);

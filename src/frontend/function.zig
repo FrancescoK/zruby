@@ -271,6 +271,7 @@ pub const Function = struct {
     /// Whether those locals live in the frame's env. See `Scope.locals_in_env`.
     locals_in_env: bool = false,
     locals_escape: bool = false,
+    reads_backref: bool = false,
     is_method: bool = false,
     qualify_owner: bool = false,
     block_level: u8 = 0,

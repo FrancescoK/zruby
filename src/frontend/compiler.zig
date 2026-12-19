@@ -1885,6 +1885,7 @@ pub const Compiler = struct {
             (is_self_call and std.mem.eql(u8, name, "eval")));
         const binding_site = (is_self_call or cc.isKernelReceiver(node.*.receiver)) and std.mem.eql(u8, name, "binding");
         if (!flags.super and (eval_site or binding_site)) try cc.prepareEscapeSite(scope);
+        if (std.mem.eql(u8, name, "last_match")) scope.markReadsBackref();
 
         if (block_op != null and literal_block) {
             // We need to spill locals because the callee could refer to them.
@@ -2432,6 +2433,7 @@ pub const Compiler = struct {
     /// stay there so a binding or a block made by the eval sees later writes too.
     fn prepareEscapeSite(cc: *Compiler, scope: *Scope) !void {
         scope.locals_escape = true;
+        scope.markReadsBackref();
         scope.env_read_unseen = true;
         scope.markAllCaptured();
         var s = scope;

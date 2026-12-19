@@ -1436,6 +1436,12 @@ pub const Runtime = struct {
         return m;
     }
 
+    /// Whether a match should build a `MatchData` for `$~`. One that is only for
+    /// `$~` can skip it when this is false.
+    pub fn wantsBackref(self: *const Runtime) bool {
+        return self.vm.wantsBackref();
+    }
+
     pub fn backref(self: *const Runtime) Value {
         return self.vm.backref();
     }

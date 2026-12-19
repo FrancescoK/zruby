@@ -235,6 +235,28 @@ Foo.new.hi
 
 Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizations on local variables that CRuby cannot.
 
+### `Regexp.last_match` must be called by name
+
+A regular expression match only records `$~` for a method that can read it: one that uses `$~`, `$1` and the other match globals, calls `Regexp.last_match`, or calls `eval` or `binding`.
+Everywhere else, matches skip building the `MatchData`, so `=~` costs about what `match?` does.
+
+Calling `Regexp.last_match` some other way, like through `send` or a `Method` object, doesn't count, and finds nothing:
+
+```ruby
+def word
+  "hi there" =~ /(\w+)/
+  Regexp.send(:last_match, 1) # nil
+end
+```
+
+Call it by name, or use the `MatchData` from `match`:
+
+```ruby
+def word
+  "hi there".match(/(\w+)/)[1] # "hi"
+end
+```
+
 ### Only Binary / UTF-8 strings
 
 ZRuby only allows user code to have references to binary or UTF-8 encoded strings.
