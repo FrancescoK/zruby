@@ -423,7 +423,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_backref_get", regexp.backrefGet, .initMany(&.{ .object, .nil })).leaf(),
     Builtin.of("rb_backref_set", regexp.backrefSet, .initMany(&.{ .object, .nil })),
     Builtin.of("rb_backref_check", regexp.backrefCheck, .initMany(&.{ .object, .nil })),
-    Builtin.of("rb_backref_part", regexp.backrefPart, .initMany(&.{ .string, .nil })),
+    Builtin.of("rb_backref_part", regexp.backrefPart, .initMany(&.{ .string, .nil })).leaf(),
     Builtin.of("rb_rescue_class", rescueClass, .initMany(&.{ .class, .module })),
     Builtin.of("rb_define_ivar_type", defineIvarType, .initOne(.nil)),
     Builtin.of("rb_check_builtin_type_names", checkBuiltinTypeNames, .initOne(.nil)),

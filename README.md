@@ -238,8 +238,15 @@ Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizatio
 ### `$~` is a local variable
 
 ZRuby treats `$~` as a hidden local variable of the method that uses it, and `$1`, `$&` and the other match globals read from it.
-A method only has one if it uses the match globals, calls `Regexp.last_match`, or calls `eval` or `binding`.
+A method only has one if it:
+
+* uses `$~`, `$1`, `$&` or another match global, or one of the names `English` gives them, like `$LAST_MATCH_INFO`,
+* matches a regular expression with named captures (`/(?<word>\w+)/ =~ s`),
+* calls `Regexp.last_match`, or
+* calls `eval`, `instance_eval`, `class_eval`, `module_eval` or `binding`.
+
 Matches made anywhere else skip building the `MatchData`, so `=~` costs about what `match?` does.
+Class bodies and the top level work the same way.
 
 Like any local, it's shared by the blocks in the method, including one that a `Thread` or `Fiber` runs.
 In CRuby a thread starts with its own `$~`, but in ZRuby a match in the thread changes the method's:
@@ -252,7 +259,8 @@ def check
 end
 ```
 
-Calling `Regexp.last_match` some other way, like through `send` or a `Method` object, doesn't count, and finds nothing:
+Only the calls and names in that list count.
+Calling `Regexp.last_match` some other way, like through `send` or a `Method` object, or reading a global you aliased to `$~` yourself, finds nothing:
 
 ```ruby
 def word

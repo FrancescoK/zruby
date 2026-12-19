@@ -1338,8 +1338,13 @@ pub const Compiler = struct {
                 return c.PM_VISIT_STOP;
             }
 
+            /// `$~`, or one of the names `English` gives it and its pieces.
             fn isBackref(s: *@This(), id: c.pm_constant_id_t) bool {
-                return std.mem.eql(u8, s.cc.stringFromId(id), "$~");
+                const name = s.cc.stringFromId(id);
+                for ([_][]const u8{ "$~", "$LAST_MATCH_INFO", "$MATCH", "$PREMATCH", "$POSTMATCH", "$LAST_PAREN_MATCH" }) |n| {
+                    if (std.mem.eql(u8, name, n)) return true;
+                }
+                return false;
             }
         };
         var scan: Scan = .{ .cc = cc };

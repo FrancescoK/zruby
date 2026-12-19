@@ -13,6 +13,13 @@ class TestBackrefReaders < ZRuby::TestCase
     assert_equal "ab", $`
   end
 
+  def test_the_english_names
+    require "English"
+    "hello" =~ /l(l)/
+    assert_equal "ll", $LAST_MATCH_INFO[0]
+    assert_equal ["ll", "he", "o", "l"], [$MATCH, $PREMATCH, $POSTMATCH, $LAST_PAREN_MATCH]
+  end
+
   def test_a_block_reads_its_methods_match
     [1].each { "xyz" =~ /(y)/ }
     assert_equal "y", $1

@@ -1110,13 +1110,13 @@ pub const Scope = struct {
         } });
     }
 
-    /// `$~` is a hidden local of a method that reads it, which its blocks reach
-    /// through their envs.
+    /// `$~` is a hidden local of the frame that reads it (a method, a class body,
+    /// or the top level), which its blocks reach through their envs.
     pub const backref_local = "$~";
 
     pub const BackrefAt = struct { slot: u16, depth: u8 };
 
-    /// Where code in this scope finds its frame's `$~`, or null when the method
+    /// Where code in this scope finds its frame's `$~`, or null when the frame
     /// never reads it and matches made for it keep nothing.
     pub fn backrefAt(self: *Scope) ?BackrefAt {
         if (self.lifted_backref) |at| return at;
