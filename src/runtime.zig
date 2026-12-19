@@ -3055,6 +3055,12 @@ pub const Runtime = struct {
                 const m = recv.cast(@import("method.zig").RMethodObj);
                 return self.dispatchEntryWithBlock(m.entry, m.entry.cast(RMethod).name, m.recv, args, blk);
             },
+            .bind_call => {
+                if (args.len == 0) return self.raiseArityAtLeast(0, 1);
+                try @import("method.zig").RMethodObj.checkBindable(self, recv, args[0]);
+                const m = recv.cast(@import("method.zig").RMethodObj);
+                return self.dispatchEntryWithBlock(m.entry, m.entry.cast(RMethod).name, args[0], args[1..], blk);
+            },
             .missing => {
                 const scope = self.newScope();
                 defer scope.release();
