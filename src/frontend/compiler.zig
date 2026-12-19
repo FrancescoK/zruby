@@ -585,6 +585,7 @@ pub const Compiler = struct {
             c.PM_WHILE_NODE => try cc.compileWhileNode(scope, @ptrCast(@alignCast(node))),
             c.PM_FOR_NODE => try cc.compileForNode(scope, @ptrCast(@alignCast(node))),
             c.PM_POST_EXECUTION_NODE => try cc.compilePostExecutionNode(scope, @ptrCast(@alignCast(node))),
+            c.PM_PRE_EXECUTION_NODE => try scope.pushLoadNil(),
             c.PM_X_STRING_NODE => try cc.compileXStringNode(scope, @ptrCast(@alignCast(node))),
             c.PM_YIELD_NODE => try cc.compileYieldNode(scope, @ptrCast(@alignCast(node))),
             else => {
@@ -1724,6 +1725,8 @@ pub const Compiler = struct {
             var scope_node = try prism.pmNewScopeNode(root);
             const eval_scope = cc.compileScopeNode(scope, &scope_node) catch |err| switch (err) {
                 error.SyntaxError => break :blk null,
+                // Left to the runtime `eval`, so the enclosing code still compiles.
+                error.NotImplementedError => return null,
                 else => |e| return e,
             };
             break :blk try eval_scope.cfg(cc.allocator);
@@ -3582,6 +3585,16 @@ pub const Compiler = struct {
             try scope.pushJump(redo_target);
             scope.setCurrentBlock(redo_target);
             scope.block_redo_target = redo_target;
+        }
+
+        // `BEGIN { }` runs first, in the program's own scope; where it sits compiles to nil.
+        if (c.PM_NODE_TYPE(ast_node) == c.PM_PROGRAM_NODE) {
+            const stmts = @as(*const c.pm_program_node_t, @ptrCast(@alignCast(ast_node))).*.statements;
+            if (stmts.*.body.size > 0) for (stmts.*.body.nodes[0..stmts.*.body.size]) |stmt| {
+                if (c.PM_NODE_TYPE(stmt) != c.PM_PRE_EXECUTION_NODE) continue;
+                const pre: *const c.pm_pre_execution_node_t = @ptrCast(@alignCast(stmt));
+                if (pre.*.statements) |s| _ = try cc.compileNode(scope, @ptrCast(s));
+            };
         }
 
         const last_op = if (node.*.body) |body|

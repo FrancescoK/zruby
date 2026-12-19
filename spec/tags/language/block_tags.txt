@@ -1,0 +1,19 @@
+fails:A block yielded a single Array assigns nil to unassigned required arguments
+fails:A block yielded a single Object calls #to_ary on the object when taking multiple arguments
+fails:A block yielded a single Object receives the object if #to_ary returns nil
+fails:A block yielded a single Object calls #respond_to? to check if object has method #to_ary
+fails:A block yielded a single Object calls #respond_to? on a BasicObject to check if object has method #to_ary
+fails:A block yielded a single Object calls #to_ary on the object when it is defined dynamically
+fails:A block yielded a single Object raises a TypeError if #to_ary does not return an Array
+fails:A block yielded a single Object raises error transparently if #to_ary raises error on its own
+fails:A block taking |a, b| arguments calls #to_ary to convert a single yielded object to an Array
+fails:A block taking |a, b| arguments raises a TypeError if #to_ary does not return an Array
+fails:A block taking |a, b| arguments raises the original exception if #to_ary raises an exception
+fails:A block taking |a, *b| arguments calls #to_ary to convert a single yielded object to an Array
+fails:A block taking |a, *b| arguments raises a TypeError if #to_ary does not return an Array
+fails:A block taking |a, | arguments calls #to_ary to convert a single yielded object to an Array
+fails:A block taking |a, | arguments raises a TypeError if #to_ary does not return an Array
+fails:A block taking |(a, b), c| arguments calls #to_ary to convert a single yielded object to an Array
+fails:A block taking |*a, b:| merges the hash into the splatted array
+fails:A block pre and post parameters assigns nil to unassigned required arguments
+fails:`it` calls without arguments in a block works alongside disallowed block argument
