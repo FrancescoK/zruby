@@ -29,23 +29,23 @@ class TestFileTest < ZRuby::TestCase
   end
 
   def test_predicates_on_files_dirs_symlinks_and_permissions
-    Dir.mktmpdir("zruby-filetest") do |dir|
+    Dir.mktmpdir "zruby-filetest" do |dir|
       empty_path = File.join(dir, "empty")
-      File.write(empty_path, "")
-      File.chmod(0o644, empty_path)
+      File.write empty_path, ""
+      File.chmod 0o644, empty_path
 
       data_path = File.join(dir, "data")
-      File.write(data_path, "hello")
-      File.chmod(0o755, data_path)
+      File.write data_path, "hello"
+      File.chmod 0o755, data_path
 
       link_path = File.join(dir, "link")
-      File.symlink(data_path, link_path)
+      File.symlink data_path, link_path
 
       dangling_path = File.join(dir, "dangling")
-      File.symlink(File.join(dir, "missing"), dangling_path)
+      File.symlink File.join(dir, "missing"), dangling_path
 
       hard_path = File.join(dir, "hard")
-      File.link(data_path, hard_path)
+      File.link data_path, hard_path
 
       assert FileTest.directory?(dir)
       refute FileTest.file?(dir)
@@ -88,15 +88,15 @@ class TestFileTest < ZRuby::TestCase
       assert FileTest.symlink?(dangling_path)
       refute FileTest.exist?(dangling_path)
 
-      File.chmod(0o600, empty_path)
+      File.chmod 0o600, empty_path
       assert_nil FileTest.world_readable?(empty_path)
-      File.chmod(0o666, empty_path)
+      File.chmod 0o666, empty_path
       assert_equal 0o666, FileTest.world_readable?(empty_path)
       assert_equal 0o666, FileTest.world_writable?(empty_path)
 
       sticky_dir = File.join(dir, "sticky")
-      Dir.mkdir(sticky_dir)
-      File.chmod(0o1777, sticky_dir)
+      Dir.mkdir sticky_dir
+      File.chmod 0o1777, sticky_dir
       assert FileTest.sticky?(sticky_dir)
       assert_equal 0o777, FileTest.world_readable?(sticky_dir)
       assert_equal 0o777, FileTest.world_writable?(sticky_dir)
@@ -106,11 +106,11 @@ class TestFileTest < ZRuby::TestCase
   end
 
   def test_io_to_io_to_path_and_closed_io
-    Dir.mktmpdir("zruby-filetest-io") do |dir|
+    Dir.mktmpdir "zruby-filetest-io" do |dir|
       path = File.join(dir, "sample")
-      File.write(path, "abc")
+      File.write path, "abc"
 
-      File.open(path) do |f|
+      File.open path do |f|
         assert FileTest.exist?(f)
         assert FileTest.file?(f)
         assert_equal 3, FileTest.size(f)
@@ -130,9 +130,9 @@ class TestFileTest < ZRuby::TestCase
         assert_equal File.atime(path), File.atime(to_io_obj)
         assert_equal File.mtime(path), File.mtime(to_io_obj)
         assert_equal File.ctime(path), File.ctime(to_io_obj)
-        assert_raise(TypeError) { FileTest.readable?(to_io_obj) }
-        assert_raise(TypeError) { FileTest.symlink?(to_io_obj) }
-        assert_raise(TypeError) { test("e", to_io_obj) }
+        assert_raise(TypeError) { FileTest.readable? to_io_obj }
+        assert_raise(TypeError) { FileTest.symlink? to_io_obj }
+        assert_raise(TypeError) { test "e", to_io_obj }
 
         # Private #to_io and #to_path are honored like CRuby's rb_check_convert_type
         priv_to_io = Class.new do
@@ -151,21 +151,21 @@ class TestFileTest < ZRuby::TestCase
         refute FileTest.symlink?(priv_to_path)
 
         # String and String subclass short-circuit before #to_path
-        str_with_to_path = +path
-        str_with_to_path.define_singleton_method(:to_path) { File.join(dir, "nope") }
+        str_with_to_path = path.dup
+        str_with_to_path.define_singleton_method(:to_path) { File.join dir, "nope" }
         assert_equal path, File.path(str_with_to_path)
         assert FileTest.exist?(str_with_to_path)
         assert FileTest.readable?(str_with_to_path)
 
         sub_str_cls = Class.new(String) do
-          define_method(:to_path) { File.join(dir, "nope") }
+          define_method(:to_path) { File.join dir, "nope" }
         end
         sub_str = sub_str_cls.new(path)
         assert_equal path, File.path(sub_str)
         assert FileTest.exist?(sub_str)
 
         # Kernel#test must not call #to_io even on a String carrying singleton #to_io
-        str_with_to_io = +File.join(dir, "nope")
+        str_with_to_io = File.join(dir, "nope")
         str_with_to_io.define_singleton_method(:to_io) { f }
         assert FileTest.exist?(str_with_to_io)
         refute test("e", str_with_to_io)
@@ -174,28 +174,28 @@ class TestFileTest < ZRuby::TestCase
         # Lying respond_to?(:to_io) / respond_to?(:to_str) raise TypeError, not NoMethodError
         lying = Object.new
         lying.define_singleton_method(:respond_to?) { |m, _ = false| m == :to_io || m == :to_str || super(m) }
-        assert_raise(TypeError) { FileTest.exist?(lying) }
+        assert_raise(TypeError) { FileTest.exist? lying }
 
         # BasicObject with valid / invalid / missing to_io
         bo_ok = Class.new(BasicObject) { define_method(:to_io) { f } }.new
         assert FileTest.exist?(bo_ok)
         assert_equal 3, FileTest.size(bo_ok)
         bo_bad = Class.new(BasicObject) { define_method(:to_io) { "nope" } }.new
-        assert_raise(TypeError) { FileTest.exist?(bo_bad) }
-        assert_raise(TypeError) { FileTest.exist?(BasicObject.new) }
+        assert_raise(TypeError) { FileTest.exist? bo_bad }
+        assert_raise(TypeError) { FileTest.exist? BasicObject.new }
 
         # SystemCallError raised during #to_io / #to_path must propagate, not be swallowed
         raising_io = Object.new
         raising_io.define_singleton_method(:to_io) { raise Errno::EACCES, "from to_io" }
         %i[exist? zero? empty? size? owned? grpowned?].each do |m|
-          assert_raise(Errno::EACCES) { FileTest.send(m, raising_io) }
+          assert_raise(Errno::EACCES) { FileTest.send m, raising_io }
         end
-        assert_raise(Errno::EACCES) { FileTest.identical?(raising_io, path) }
+        assert_raise(Errno::EACCES) { FileTest.identical? raising_io, path }
 
         # to_io takes precedence over to_path when non-nil
         both = Object.new
         both.define_singleton_method(:to_io) { f }
-        both.define_singleton_method(:to_path) { File.join(dir, "nope") }
+        both.define_singleton_method(:to_path) { File.join dir, "nope" }
         assert FileTest.exist?(both)
 
         # to_io returning nil falls back to to_path
@@ -207,7 +207,7 @@ class TestFileTest < ZRuby::TestCase
         # to_io returning non-IO raises TypeError
         bad_to_io = Object.new
         bad_to_io.define_singleton_method(:to_io) { "not an io" }
-        assert_raise(TypeError) { FileTest.exist?(bad_to_io) }
+        assert_raise(TypeError) { FileTest.exist? bad_to_io }
       end
 
       closed = File.open(path)
@@ -217,9 +217,9 @@ class TestFileTest < ZRuby::TestCase
         owned? pipe? setgid? setuid? size size? socket? sticky?
         world_readable? world_writable? zero?
       ].each do |m|
-        assert_raise(IOError) { FileTest.send(m, closed) }
+        assert_raise(IOError) { FileTest.send m, closed }
       end
-      assert_raise(IOError) { FileTest.identical?(closed, path) }
+      assert_raise(IOError) { FileTest.identical? closed, path }
       # Path-only predicates and File::Stat.new use File#to_path even when closed
       assert FileTest.readable?(closed)
       refute FileTest.symlink?(closed)
@@ -232,8 +232,8 @@ class TestFileTest < ZRuby::TestCase
         assert FileTest.empty?(r)
         assert_equal 0, FileTest.size(r)
         assert_nil FileTest.size?(r)
-        assert_raise(TypeError) { FileTest.readable?(r) }
-        assert_raise(TypeError) { File::Stat.new(r) }
+        assert_raise(TypeError) { FileTest.readable? r }
+        assert_raise(TypeError) { File::Stat.new r }
       ensure
         r.close
         w.close
@@ -242,12 +242,16 @@ class TestFileTest < ZRuby::TestCase
   end
 
   def test_filetest_constant_shadowing
-    shadow = Module.new { def self.exist?(_); :shadowed; end }
-    FileTest.const_set(:File, shadow)
+    shadow = Module.new {
+      def self.exist? _
+        :shadowed
+      end
+    }
+    FileTest.const_set :File, shadow
     begin
       assert_equal true, FileTest.exist?(Dir.tmpdir)
     ensure
-      FileTest.send(:remove_const, :File)
+      FileTest.send :remove_const, :File
     end
   end
 
@@ -260,11 +264,11 @@ class TestFileTest < ZRuby::TestCase
     refute FileTest.owned?(missing)
     refute FileTest.grpowned?(missing)
     refute FileTest.identical?(missing, 123)
-    assert_raise(TypeError) { FileTest.identical?(123, missing) }
-    assert_raise(Errno::ENOENT) { FileTest.size(missing) }
+    assert_raise(TypeError) { FileTest.identical? 123, missing }
+    assert_raise(Errno::ENOENT) { FileTest.size missing }
 
     %i[exist? zero? owned? readable? symlink?].each do |m|
-      assert_raise(ArgumentError) { FileTest.send(m, "a\0b") }
+      assert_raise(ArgumentError) { FileTest.send m, "a\0b" }
     end
 
     long_path = "a" * 5000
@@ -273,7 +277,7 @@ class TestFileTest < ZRuby::TestCase
     assert_nil FileTest.size?(long_path)
     refute FileTest.owned?(long_path)
     refute FileTest.readable?(long_path)
-    assert_raise(Errno::ENAMETOOLONG) { FileTest.size(long_path) }
+    assert_raise(Errno::ENAMETOOLONG) { FileTest.size long_path }
 
     r, w = IO.pipe
     begin
@@ -292,8 +296,8 @@ class TestFileTest < ZRuby::TestCase
       refute test("=", missing, missing)
       refute test("<", missing, missing)
       refute test(">", missing, missing)
-      assert_raise(TypeError) { test("-", missing, 123) }
-      assert_raise(TypeError) { test("=", missing, 123) }
+      assert_raise(TypeError) { test "-", missing, 123 }
+      assert_raise(TypeError) { test "=", missing, 123 }
     ensure
       r.close
       w.close

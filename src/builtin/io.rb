@@ -1020,10 +1020,7 @@ class IO
   # @frozen
   #: () -> File::Stat
   def stat
-    raw = Primitive.rb_file_stat(self, true, true)
-    st = File::Stat.allocate
-    Primitive.send(st, :load, raw)
-    st
+    Primitive.send ::File::Stat, :from_raw, Primitive.rb_file_stat(self, true, true)
   end
 
   # @frozen
