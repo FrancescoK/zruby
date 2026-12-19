@@ -787,11 +787,13 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
     try testing.expectEqual(s_lit, s_same);
     try testing.expect(s_same.toSymbolId().isStatic());
 
-    // A brand-new runtime String#to_sym produces a dynamic symbol without growing staticCount.
+    // A brand-new runtime String#to_sym or interpolated symbol produces a dynamic symbol without growing staticCount.
     const s_dyn = try vm.evalString(mem, "(\"dyn_sym_test_\" + \"123\").to_sym");
     try testing.expect(s_dyn.toSymbolId().isDynamic());
+    const s_interp = try vm.evalString(mem, "n = 456; :\"interp_sym_test_#{n}\"");
+    try testing.expect(s_interp.toSymbolId().isDynamic());
     try testing.expectEqual(static_before + 1, rt.shared.symbols.staticCount());
-    try testing.expectEqual(dyn_before + 1, rt.shared.symbols.dynamicCount());
+    try testing.expectEqual(dyn_before + 2, rt.shared.symbols.dynamicCount());
 
     // Later source referencing the same name preserves identity (`equal?`) with the dynamic symbol.
     const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_123\"); [d.equal?(e), Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");

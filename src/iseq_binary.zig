@@ -645,8 +645,14 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         const sym_procs = try readNames(alloc, payload, sym_strings, rec.sym_procs_offset, rec.sym_procs_len);
         const kw_names = try readNames(alloc, payload, sym_strings, rec.kw_names_offset, rec.kw_names_len);
 
-        const origins_prog = if (rec.origin_prog_len == 0) "" else payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
-        const node_prog = if (rec.node_prog_len == 0) "" else payload[rec.node_prog_offset..][0..rec.node_prog_len];
+        const origins_prog = if (rec.origin_prog_len == 0) "" else blk: {
+            if (@as(usize, rec.origin_prog_offset) + @as(usize, rec.origin_prog_len) > payload.len) return error.CorruptBytecode;
+            break :blk payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
+        };
+        const node_prog = if (rec.node_prog_len == 0) "" else blk: {
+            if (@as(usize, rec.node_prog_offset) + @as(usize, rec.node_prog_len) > payload.len) return error.CorruptBytecode;
+            break :blk payload[rec.node_prog_offset..][0..rec.node_prog_len];
+        };
 
         const call_infos = if (rec.call_infos_len == 0) &[_]CallInfoEntry{} else blk: {
             if (@as(usize, rec.call_infos_offset) + @as(usize, rec.call_infos_len) * @sizeOf(SerializedCallInfo) > payload.len) return error.CorruptBytecode;
@@ -925,8 +931,14 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             }
         }
 
-        const origins_prog = if (rec.origin_prog_len == 0) "" else payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
-        const node_prog = if (rec.node_prog_len == 0) "" else payload[rec.node_prog_offset..][0..rec.node_prog_len];
+        const origins_prog = if (rec.origin_prog_len == 0) "" else blk: {
+            if (@as(usize, rec.origin_prog_offset) + @as(usize, rec.origin_prog_len) > payload.len) return error.CorruptBytecode;
+            break :blk payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
+        };
+        const node_prog = if (rec.node_prog_len == 0) "" else blk: {
+            if (@as(usize, rec.node_prog_offset) + @as(usize, rec.node_prog_len) > payload.len) return error.CorruptBytecode;
+            break :blk payload[rec.node_prog_offset..][0..rec.node_prog_len];
+        };
 
         const origin_path: SymbolId = if (rec.origin_prog_len == 0)
             @fromBackingInt(0)

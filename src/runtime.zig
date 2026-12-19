@@ -2777,14 +2777,14 @@ pub const Runtime = struct {
     /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
     pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
         if (v.isSymbol()) return v.toSymbolId();
-        if (v.isString()) return self.internDynamicWithEncoding(v.cast(RString).slice(), v.encodingIndex());
+        if (v.isString()) return self.internDynamic(v.cast(RString).slice());
         const scope = self.newScope();
         defer scope.release();
         const obj = scope.holdRef(v);
         const id_to_str = try self.intern("to_str");
         if (try object.RObject.checkRespondTo(self, obj.get(), Value.fromSymbolId(id_to_str))) {
             const res = try self.dispatch(id_to_str, obj.get(), &.{});
-            if (res.isString()) return self.internDynamicWithEncoding(res.cast(RString).slice(), res.encodingIndex());
+            if (res.isString()) return self.internDynamic(res.cast(RString).slice());
             const obj_cls = self.nameOfClassOf(obj.get());
             const res_cls = self.nameOfClassOf(res);
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });

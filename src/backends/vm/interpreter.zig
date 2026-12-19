@@ -2555,7 +2555,7 @@ pub const VM = struct {
                 const x: Mov = @bitCast(v.words[pc]);
                 const src = regs[x.src];
                 std.debug.assert(src.isString());
-                regs[x.dst] = (try self.rt.intern(src.cast(RString).slice())).toValue();
+                regs[x.dst] = (try self.rt.internDynamic(src.cast(RString).slice())).toValue();
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
@@ -6243,7 +6243,7 @@ inline fn symbolFastBlock(rt: *const Runtime, b: *const RBlock, comptime arity: 
 /// Ensures the process-wide `Shared.sym_fast` LUT has prebuilt 1-arg and 2-arg
 /// fast blocks for static `sym`. Called at ISeq load time for compile-time
 /// `&:sym` / `:sym.to_proc` sites; skips dynamic symbols.
-pub fn ensureSymbolFastBlocks(rt: *Runtime, sym: SymbolId) RtError!void {
+pub fn ensureSymbolFastBlocks(rt: *Runtime, sym: SymbolId) anyerror!void {
     if (!sym.isStatic()) return;
     if (rt.shared.sym_fast.get(sym, 1) != null) return;
 
@@ -6263,7 +6263,7 @@ pub fn ensureSymbolFastBlocks(rt: *Runtime, sym: SymbolId) RtError!void {
 
 /// Build a minimal `RISeq` for a static `Symbol#to_proc` specialized to 1 arg (`r.sym`)
 /// or 2 args (`r.sym(a)`), avoiding `*args` array allocation and `public_send`.
-fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) RtError!Value {
+fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) anyerror!Value {
     comptime std.debug.assert(arity == 1 or arity == 2);
     const scope = rt.newScope();
     defer scope.release();
@@ -6307,10 +6307,7 @@ fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) RtError!
         rt.cISeq,
     );
     if (!build_options.lift_round_trip) return iseq;
-    return roundTrip(rt.mem, rt, iseq, lir.num_regs) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.NotImplemented,
-    };
+    return roundTrip(rt.mem, rt, iseq, lir.num_regs);
 }
 
 pub fn roundTrip(mem: std.mem.Allocator, rt: *Runtime, iseq: Value, regs: usize) !Value {
