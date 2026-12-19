@@ -438,6 +438,56 @@ pub const RString = extern struct {
         return (try parseInteger(rt, str, base, strict.isTruthy())) orelse Value.qnil;
     }
 
+    /// `to_i`, except nil when no number starts the string, as CRuby's lenient
+    /// `rb_int_parse_cstr` does for `MatchData#integer_at`.
+    pub fn builtinIntParseLenient(rt: *Runtime, str: Value, base_arg: Value) Error!Value {
+        const base = try toIndex(rt, base_arg);
+        if (base < 0 or base == 1 or base > 36) return rt.raisef(rt.eArgumentError, "invalid radix {d}", .{base});
+        if (!startsNumber(str.cast(RString).slice(), @intCast(base))) return Value.qnil;
+        return (try parseInteger(rt, str, base, false)).?;
+    }
+
+    /// CRuby's lenient parse up to its first digit: running out of input while
+    /// skipping spaces, a sign or a base prefix is no number, and so is a first
+    /// character that isn't a digit when nothing came before it.
+    fn startsNumber(bytes: []const u8, base_arg: u8) bool {
+        var s = bytes;
+        while (s.len > 0 and std.ascii.isWhitespace(s[0])) {
+            if (s.len == 1) return false;
+            s = s[1..];
+        }
+        if (s.len > 0 and (s[0] == '+' or s[0] == '-')) {
+            if (s.len == 1) return false;
+            s = s[1..];
+        }
+        var base = base_arg;
+        const letter: u8 = if (s.len > 1 and s[0] == '0') std.ascii.toLower(s[1]) else 0;
+        const prefix: u8 = switch (base) {
+            0 => if (std.mem.indexOfScalar(u8, "xbod", letter) != null) letter else 0,
+            2 => if (letter == 'b') letter else 0,
+            8 => if (letter == 'o') letter else 0,
+            10 => if (letter == 'd') letter else 0,
+            16 => if (letter == 'x') letter else 0,
+            else => 0,
+        };
+        if (prefix != 0) {
+            if (s.len == 2) return false;
+            s = s[2..];
+            base = switch (prefix) {
+                'x' => 16,
+                'b' => 2,
+                'o' => 8,
+                else => 10,
+            };
+        } else if (base == 0) {
+            base = if (letter != 0) 8 else 10;
+        }
+        if (s.len == 0) return false;
+        if (s.len < bytes.len or s[0] == '0') return true;
+        _ = std.fmt.charToDigit(s[0], base) catch return false;
+        return true;
+    }
+
     /// Strict returns nil for anything but a whole float; lenient reads the longest
     /// float prefix and returns 0.0 when there is none.
     pub fn builtinStrToDbl(rt: *Runtime, str: Value, strict: Value) Error!Value {
