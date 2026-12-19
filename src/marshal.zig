@@ -735,7 +735,7 @@ const Loader = struct {
     fn readSymbolReal(self: *Loader, iv: bool) Error!SymbolId {
         const bytes = try self.readSizedBytesAlloc();
         defer self.rt.mem.free(bytes);
-        const sym = try self.rt.intern(bytes);
+        const sym = try self.rt.internDynamic(bytes);
         try self.symbols.append(self.rt.mem, sym);
         if (iv) {
             var num = try self.readLong();

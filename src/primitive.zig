@@ -693,10 +693,15 @@ fn symToS(rt: *Runtime, sym: Value) Error!Value {
 }
 
 fn symAllSymbols(rt: *Runtime) Error!Value {
-    const n = rt.shared.symbols.count();
-    const arr = try RArray.init(rt, n, rt.cArray);
-    for (0..n) |i| {
+    const syms = &rt.shared.symbols;
+    const n_static = syms.staticCount();
+    const n_dynamic = syms.dynamicCount();
+    const arr = try RArray.init(rt, n_static + n_dynamic, rt.cArray);
+    for (0..n_static) |i| {
         arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@fromBackingInt(@intCast(i))));
+    }
+    for (0..n_dynamic) |i| {
+        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@import("symbol.zig").SymbolId.fromDynamicIndex(@intCast(i))));
     }
     return arr;
 }

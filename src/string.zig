@@ -1322,7 +1322,7 @@ pub const RString = extern struct {
                 shown.get().cast(RString).slice(),
             });
         }
-        return Value.fromSymbolId(try rt.internWithEncoding(recv.cast(RString).slice(), recv.encodingIndex()));
+        return Value.fromSymbolId(try rt.internDynamicWithEncoding(recv.cast(RString).slice(), recv.encodingIndex()));
     }
 
     fn strCopy(rt: *Runtime, recv: Value) Error!Value {

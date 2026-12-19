@@ -1,20 +1,29 @@
 const std = @import("std");
+const build_options = @import("build_options");
 const vm_interp = @import("backends/vm/interpreter.zig");
 const EncodedISeq = vm_interp.EncodedISeq;
 const lir = @import("backends/vm/lir.zig");
 const source = @import("source.zig");
 const Origins = vm_interp.Origins;
-const CatchEntry = @import("iseq.zig").CatchEntry;
+const iseq_mod = @import("iseq.zig");
+const CatchEntry = iseq_mod.CatchEntry;
 const CallInfoEntry = vm_interp.CallInfoEntry;
-const CallInfo = @import("iseq.zig").CallInfo;
+const CallInfo = iseq_mod.CallInfo;
+const RCallInfo = iseq_mod.RCallInfo;
+const Meta = iseq_mod.Meta;
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const handle = @import("handle.zig");
 const Scope = handle.Scope;
 const Ref = handle.Ref;
 const Value = @import("value.zig").Value;
-const SymbolId = @import("symbol.zig").SymbolId;
-const RISeq = @import("iseq.zig").RISeq;
+const symbol = @import("symbol.zig");
+const SymbolId = symbol.SymbolId;
+const RISeq = iseq_mod.RISeq;
+const ArrayBuffer = @import("array.zig").ArrayBuffer;
+const fstring = @import("fstring.zig");
+const RBignum = @import("bignum.zig").RBignum;
+const RFloat = @import("numeric.zig").RFloat;
 const object = @import("object.zig");
 const TypeSet = object.TypeSet;
 const function_mod = @import("frontend/function.zig");
@@ -22,10 +31,15 @@ const Arity = function_mod.Arity;
 const Lock = @import("frontend/rbs.zig").Lock;
 const encoding = @import("encoding.zig");
 const regexp = @import("regexp.zig");
+const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 4;
+pub const CurrentVersion = 5;
+
+/// High bit set on an encoded symbol ref means the low 31 bits are a direct
+/// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
+pub const preset_sym_bit: u32 = 0x8000_0000;
 
 pub const Header = extern struct {
     magic: [4]u8 = Magic,
@@ -34,8 +48,11 @@ pub const Header = extern struct {
     flags: u32 = 0,
     root_count: u32,
     iseq_count: u32,
+    symbol_count: u32,
     string_count: u32,
     header_size: u32 = @sizeOf(Header),
+    symbols_offset: u32,
+    symbols_size: u32,
     strings_offset: u32,
     strings_size: u32,
     iseqs_offset: u32,
@@ -43,6 +60,7 @@ pub const Header = extern struct {
     roots_offset: u32,
     payload_offset: u32,
     payload_size: u32,
+    pad: u32 = 0,
 };
 
 pub const ArityRecord = extern struct {
@@ -146,24 +164,19 @@ pub fn computeTargetHashForTable(prims: []const primitive.Builtin) u64 {
         const arity: i16 = p.arity;
         hasher.update(std.mem.asBytes(&arity));
     }
+    const preset_len: usize = symbol.builtin_preset.names.len;
+    hasher.update(std.mem.asBytes(&preset_len));
+    for (symbol.builtin_preset.names) |name| {
+        hasher.update(name);
+        hasher.update("\x00");
+    }
     return hasher.final();
 }
 
 const StringPool = struct {
-    map: std.hash_map.String(u32),
-    list: std.ArrayList([]const u8),
+    map: std.hash_map.String(u32) = .empty,
+    list: std.ArrayList([]const u8) = .empty,
     total_bytes: usize = 0,
-
-    fn init(alloc: std.mem.Allocator) !StringPool {
-        var self = StringPool{
-            .map = .empty,
-            .list = std.ArrayList([]const u8).empty,
-        };
-        // Index 0 represents empty string ""
-        try self.list.append(alloc, "");
-        try self.map.put(alloc, "", 0);
-        return self;
-    }
 
     fn put(self: *StringPool, alloc: std.mem.Allocator, s: []const u8) !u32 {
         if (self.map.get(s)) |idx| return idx;
@@ -174,6 +187,28 @@ const StringPool = struct {
         return idx;
     }
 };
+
+fn encodeSym(sym_pool: *StringPool, alloc: std.mem.Allocator, name: []const u8) !u32 {
+    if (symbol.builtin_preset.ids.get(name)) |id| {
+        return preset_sym_bit | id.staticIndex();
+    }
+    return try sym_pool.put(alloc, name);
+}
+
+fn writeStringTable(alloc: std.mem.Allocator, out: *std.ArrayList(u8), pool: *const StringPool) !struct { offset: u32, size: u32 } {
+    try alignOut(alloc, out, 4);
+    const offset: u32 = @intCast(out.items.len);
+    const offsets = try alloc.alloc(u32, pool.list.items.len + 1);
+    var pos: u32 = 0;
+    for (pool.list.items, 0..) |s, i| {
+        offsets[i] = pos;
+        pos += @intCast(s.len);
+    }
+    offsets[pool.list.items.len] = pos;
+    try out.appendSlice(alloc, std.mem.sliceAsBytes(offsets));
+    for (pool.list.items) |s| try out.appendSlice(alloc, s);
+    return .{ .offset = offset, .size = @intCast(out.items.len - offset) };
+}
 
 const PayloadWriter = struct {
     buf: std.ArrayList(u8),
@@ -214,7 +249,8 @@ pub fn dump(alloc: std.mem.Allocator, roots: []const EncodedISeq) ![]align(8) u8
 }
 
 pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, target_hash: u64) ![]align(8) u8 {
-    var pool = try StringPool.init(alloc);
+    var sym_pool: StringPool = .{};
+    var lit_pool: StringPool = .{};
 
     var all_iseqs: std.ArrayList(*const EncodedISeq) = .empty;
     var iseq_map: std.hash_map.Auto(*const EncodedISeq, u32) = .empty;
@@ -222,31 +258,6 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
     // Collect all iseqs in post-order (children before parent)
     for (roots) |*root| {
         try collectISeq(alloc, root, &all_iseqs, &iseq_map);
-    }
-
-    // Intern all strings into string pool
-    for (all_iseqs.items) |iseq| {
-        _ = try pool.put(alloc, iseq.name);
-        _ = try pool.put(alloc, iseq.origins.path);
-        for (iseq.symbols) |s| _ = try pool.put(alloc, s);
-        for (iseq.locals) |s| _ = try pool.put(alloc, s);
-        for (iseq.outer_vars) |s| _ = try pool.put(alloc, s);
-        for (iseq.outer_writes) |s| _ = try pool.put(alloc, s);
-        for (iseq.reassigned) |s| _ = try pool.put(alloc, s);
-        for (iseq.kw_names) |s| _ = try pool.put(alloc, s);
-        for (iseq.call_infos) |ci| {
-            _ = try pool.put(alloc, ci.name);
-            for (ci.kw_names) |kwn| _ = try pool.put(alloc, kwn);
-        }
-        for (iseq.consts) |c| {
-            switch (c) {
-                .str => |x| _ = try pool.put(alloc, x.bytes),
-                .regexp => |x| _ = try pool.put(alloc, x.bytes),
-                .class => |name| _ = try pool.put(alloc, name),
-                .method => |name| _ = try pool.put(alloc, name),
-                else => {},
-            }
-        }
     }
 
     var payload = PayloadWriter.init(alloc);
@@ -264,31 +275,31 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
         }
         const children_offset = try payload.writeSlice(u32, child_indices);
 
-        // Symbols indices
+        // Symbols refs
         const sym_indices = try alloc.alloc(u32, iseq.symbols.len);
-        for (iseq.symbols, sym_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.symbols, sym_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const symbols_offset = try payload.writeSlice(u32, sym_indices);
 
-        // Locals indices
+        // Locals refs
         const local_indices = try alloc.alloc(u32, iseq.locals.len);
-        for (iseq.locals, local_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.locals, local_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const locals_offset = try payload.writeSlice(u32, local_indices);
 
         const outer_indices = try alloc.alloc(u32, iseq.outer_vars.len);
-        for (iseq.outer_vars, outer_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.outer_vars, outer_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const outer_vars_offset = try payload.writeSlice(u32, outer_indices);
 
         const outer_write_indices = try alloc.alloc(u32, iseq.outer_writes.len);
-        for (iseq.outer_writes, outer_write_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.outer_writes, outer_write_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const outer_writes_offset = try payload.writeSlice(u32, outer_write_indices);
 
         const reassigned_indices = try alloc.alloc(u32, iseq.reassigned.len);
-        for (iseq.reassigned, reassigned_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.reassigned, reassigned_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const reassigned_offset = try payload.writeSlice(u32, reassigned_indices);
 
-        // Keyword names indices
+        // Keyword names refs
         const kw_indices = try alloc.alloc(u32, iseq.kw_names.len);
-        for (iseq.kw_names, kw_indices) |s, *idx| idx.* = pool.map.get(s).?;
+        for (iseq.kw_names, kw_indices) |s, *idx| idx.* = try encodeSym(&sym_pool, alloc, s);
         const kw_names_offset = try payload.writeSlice(u32, kw_indices);
 
         // Origins byte programs
@@ -300,10 +311,10 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
             const serialized_ci = try alloc.alloc(SerializedCallInfo, iseq.call_infos.len);
             for (iseq.call_infos, serialized_ci) |ci, *sci| {
                 const ci_kw_indices = try alloc.alloc(u32, ci.kw_names.len);
-                for (ci.kw_names, ci_kw_indices) |kwn, *slot| slot.* = pool.map.get(kwn).?;
+                for (ci.kw_names, ci_kw_indices) |kwn, *slot| slot.* = try encodeSym(&sym_pool, alloc, kwn);
                 const ci_kw_offset = try payload.writeSlice(u32, ci_kw_indices);
                 sci.* = .{
-                    .name_str = pool.map.get(ci.name).?,
+                    .name_str = try encodeSym(&sym_pool, alloc, ci.name),
                     .argc = ci.argc,
                     .flags = @bitCast(ci.flags),
                     .kw_names_offset = ci_kw_offset,
@@ -319,7 +330,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
             for (iseq.consts, serialized_c) |c, *sc| {
                 switch (c) {
                     .imm => |v| sc.* = .{ .tag = 0, .val_or_len = v.raw() },
-                    .str => |x| sc.* = .{ .tag = 1, .extra1 = @intCast(@intFromEnum(x.enc)), .str_or_offset = pool.map.get(x.bytes).? },
+                    .str => |x| sc.* = .{ .tag = 1, .extra1 = @intCast(@intFromEnum(x.enc)), .str_or_offset = try lit_pool.put(alloc, x.bytes) },
                     .big => |x| {
                         const digits_off = try payload.writeSlice(u64, x.digits);
                         sc.* = .{
@@ -335,10 +346,10 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                         .tag = 5,
                         .extra1 = @intCast(@intFromEnum(x.enc)),
                         .extra2 = @as(u8, @bitCast(x.options)),
-                        .str_or_offset = pool.map.get(x.bytes).?,
+                        .str_or_offset = try lit_pool.put(alloc, x.bytes),
                     },
-                    .class => |name| sc.* = .{ .tag = 6, .str_or_offset = pool.map.get(name).? },
-                    .method => |name| sc.* = .{ .tag = 7, .str_or_offset = pool.map.get(name).? },
+                    .class => |name| sc.* = .{ .tag = 6, .str_or_offset = try encodeSym(&sym_pool, alloc, name) },
+                    .method => |name| sc.* = .{ .tag = 7, .str_or_offset = try encodeSym(&sym_pool, alloc, name) },
                 }
             }
             break :blk try payload.writeSlice(SerializedConst, serialized_c);
@@ -346,7 +357,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
 
         const arity = iseq.meta.arity;
         rec.* = .{
-            .name_str = pool.map.get(iseq.name).?,
+            .name_str = try encodeSym(&sym_pool, alloc, iseq.name),
             .words_offset = words_offset,
             .words_len = @intCast(iseq.words.len),
             .consts_offset = consts_offset,
@@ -370,7 +381,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
             .reassigned_offset = reassigned_offset,
             .reassigned_len = @intCast(iseq.reassigned.len),
             .locals_in_env = @intFromBool(iseq.locals_in_env),
-            .origin_path_str = pool.map.get(iseq.origins.path).?,
+            .origin_path_str = try encodeSym(&sym_pool, alloc, iseq.origins.path),
             .origin_prog_offset = origin_prog_offset,
             .origin_prog_len = @intCast(iseq.origins.program.len),
             .node_prog_offset = node_prog_offset,
@@ -417,19 +428,9 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
     const header_offset = out.items.len;
     try out.appendNTimes(alloc, 0, @sizeOf(Header));
 
-    // 2. String table (offsets array + bytes)
-    try alignOut(alloc, &out, 4);
-    const strings_offset: u32 = @intCast(out.items.len);
-    const str_offsets = try alloc.alloc(u32, pool.list.items.len + 1);
-    var str_pos: u32 = 0;
-    for (pool.list.items, 0..) |s, i| {
-        str_offsets[i] = str_pos;
-        str_pos += @intCast(s.len);
-    }
-    str_offsets[pool.list.items.len] = str_pos;
-    try out.appendSlice(alloc, std.mem.sliceAsBytes(str_offsets));
-    for (pool.list.items) |s| try out.appendSlice(alloc, s);
-    const strings_size: u32 = @intCast(out.items.len - strings_offset);
+    // 2. Non-preset symbol table & literal string table
+    const sym_tbl = try writeStringTable(alloc, &out, &sym_pool);
+    const str_tbl = try writeStringTable(alloc, &out, &lit_pool);
 
     // 3. ISeq records table (8-byte aligned)
     try alignOut(alloc, &out, 8);
@@ -453,9 +454,12 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
         .target_hash = target_hash,
         .root_count = @intCast(roots.len),
         .iseq_count = @intCast(all_iseqs.items.len),
-        .string_count = @intCast(pool.list.items.len),
-        .strings_offset = strings_offset,
-        .strings_size = strings_size,
+        .symbol_count = @intCast(sym_pool.list.items.len),
+        .string_count = @intCast(lit_pool.list.items.len),
+        .symbols_offset = sym_tbl.offset,
+        .symbols_size = sym_tbl.size,
+        .strings_offset = str_tbl.offset,
+        .strings_size = str_tbl.size,
         .iseqs_offset = iseqs_offset,
         .iseqs_size = iseqs_size,
         .roots_offset = roots_offset,
@@ -501,18 +505,70 @@ pub const DeserializeError = error{
     OutOfMemory,
 };
 
+fn readStringTable(alloc: std.mem.Allocator, bytes: []const u8, offset: u32, count: u32) DeserializeError![]const []const u8 {
+    const offsets_size = (@as(usize, count) + 1) * @sizeOf(u32);
+    if (@as(usize, offset) + offsets_size > bytes.len) return error.CorruptBytecode;
+    const offsets: [*]const u32 = @ptrCast(@alignCast(bytes.ptr + offset));
+    const bytes_start = @as(usize, offset) + offsets_size;
+    const out = try alloc.alloc([]const u8, count);
+    for (0..count) |i| {
+        const start = offsets[i];
+        const end = offsets[i + 1];
+        if (bytes_start + end > bytes.len or start > end) return error.CorruptBytecode;
+        out[i] = bytes[bytes_start + start .. bytes_start + end];
+    }
+    return out;
+}
+
+inline fn resolveSymName(sym_strings: []const []const u8, ref: u32) DeserializeError![]const u8 {
+    if ((ref & preset_sym_bit) != 0) {
+        const idx = ref & ~preset_sym_bit;
+        if (idx >= symbol.builtin_preset.names.len) return error.CorruptBytecode;
+        return symbol.builtin_preset.names[idx];
+    }
+    if (ref >= sym_strings.len) return error.CorruptBytecode;
+    return sym_strings[ref];
+}
+
+inline fn resolveSymId(sym_lut: []const SymbolId, ref: u32) DeserializeError!SymbolId {
+    if ((ref & preset_sym_bit) != 0) {
+        const idx = ref & ~preset_sym_bit;
+        if (idx >= symbol.builtin_preset.names.len) return error.CorruptBytecode;
+        return @fromBackingInt(idx);
+    }
+    if (ref >= sym_lut.len) return error.CorruptBytecode;
+    return sym_lut[ref];
+}
+
+fn fillSymIds(dst: []SymbolId, sym_lut: []const SymbolId, payload: []const u8, offset: u32) DeserializeError!void {
+    if (dst.len == 0) return;
+    if (@as(usize, offset) + dst.len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+    const refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + offset));
+    for (dst, 0..) |*slot, i| {
+        slot.* = try resolveSymId(sym_lut, refs[i]);
+    }
+}
+
 /// Deserialize a binary byte buffer into an array of root `EncodedISeq`s.
 /// Strings and byte slices in the returned ISeqs point directly into `bytes`.
-fn readNames(alloc: std.mem.Allocator, payload: []const u8, strings: []const []const u8, offset: u32, len: u32) DeserializeError![]const []const u8 {
+fn readNames(alloc: std.mem.Allocator, payload: []const u8, sym_strings: []const []const u8, offset: u32, len: u32) DeserializeError![]const []const u8 {
     if (len == 0) return &.{};
-    if (offset + len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+    if (@as(usize, offset) + @as(usize, len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
     const indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + offset));
     const list = try alloc.alloc([]const u8, len);
-    for (0..len) |o| list[o] = strings[indices[o]];
+    for (0..len) |o| list[o] = try resolveSymName(sym_strings, indices[o]);
     return list;
 }
 
-pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeError![]const EncodedISeq {
+const ParsedHeader = struct {
+    bytes: []const u8,
+    header: *const Header,
+    records: []const ISeqRecord,
+    root_indices: []const u32,
+    payload: []const u8,
+};
+
+fn parseHeader(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeError!ParsedHeader {
     var bytes = raw_bytes;
     if (@intFromPtr(bytes.ptr) % 8 != 0) {
         const aligned = try alloc.alignedAlloc(u8, .@"8", raw_bytes.len);
@@ -525,106 +581,73 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
     if (header.version != CurrentVersion) return error.IncompatibleVersion;
     if (header.target_hash != computeTargetHash()) return error.IncompatibleTargetHash;
 
-    const str_count = header.string_count;
-    const offsets_size = (str_count + 1) * @sizeOf(u32);
-    if (header.strings_offset + offsets_size > bytes.len) return error.CorruptBytecode;
-
-    const str_offsets: [*]const u32 = @ptrCast(@alignCast(bytes.ptr + header.strings_offset));
-    const str_bytes_start = header.strings_offset + offsets_size;
-
-    const strings = try alloc.alloc([]const u8, str_count);
-    for (0..str_count) |i| {
-        const start = str_offsets[i];
-        const end = str_offsets[i + 1];
-        if (str_bytes_start + end > bytes.len) return error.CorruptBytecode;
-        strings[i] = bytes[str_bytes_start + start .. str_bytes_start + end];
-    }
-
-    if (header.iseqs_offset + header.iseq_count * @sizeOf(ISeqRecord) > bytes.len) return error.CorruptBytecode;
+    if (@as(usize, header.iseqs_offset) + @as(usize, header.iseq_count) * @sizeOf(ISeqRecord) > bytes.len) return error.CorruptBytecode;
     const records: [*]const ISeqRecord = @ptrCast(@alignCast(bytes.ptr + header.iseqs_offset));
 
-    const payload = bytes[header.payload_offset..];
-    if (header.payload_offset + header.payload_size > bytes.len) return error.CorruptBytecode;
+    if (@as(usize, header.roots_offset) + @as(usize, header.root_count) * @sizeOf(u32) > bytes.len) return error.CorruptBytecode;
+    const root_indices: [*]const u32 = @ptrCast(@alignCast(bytes.ptr + header.roots_offset));
+
+    if (@as(usize, header.payload_offset) + @as(usize, header.payload_size) > bytes.len) return error.CorruptBytecode;
+    return .{
+        .bytes = bytes,
+        .header = header,
+        .records = records[0..header.iseq_count],
+        .root_indices = root_indices[0..header.root_count],
+        .payload = bytes[header.payload_offset..][0..header.payload_size],
+    };
+}
+
+pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeError![]const EncodedISeq {
+    const parsed = try parseHeader(alloc, raw_bytes);
+    const header = parsed.header;
+    const sym_strings = try readStringTable(alloc, parsed.bytes, header.symbols_offset, header.symbol_count);
+    const strings = try readStringTable(alloc, parsed.bytes, header.strings_offset, header.string_count);
+    const payload = parsed.payload;
 
     const iseqs = try alloc.alloc(EncodedISeq, header.iseq_count);
-    for (0..header.iseq_count) |i| {
-        const rec = records[i];
-
-        // Words
+    for (parsed.records, 0..) |rec, i| {
         const words: []const u64 = if (rec.words_len == 0) &.{} else blk: {
-            if (rec.words_offset + rec.words_len * @sizeOf(u64) > payload.len) return error.CorruptBytecode;
+            if (@as(usize, rec.words_offset) + @as(usize, rec.words_len) * @sizeOf(u64) > payload.len) return error.CorruptBytecode;
             const ptr: [*]const u64 = @ptrCast(@alignCast(payload.ptr + rec.words_offset));
             break :blk ptr[0..rec.words_len];
         };
 
-        // Catches
         const catches: []const CatchEntry = if (rec.catches_len == 0) &.{} else blk: {
-            if (rec.catches_offset + rec.catches_len * @sizeOf(CatchEntry) > payload.len) return error.CorruptBytecode;
+            if (@as(usize, rec.catches_offset) + @as(usize, rec.catches_len) * @sizeOf(CatchEntry) > payload.len) return error.CorruptBytecode;
             const ptr: [*]const CatchEntry = @ptrCast(@alignCast(payload.ptr + rec.catches_offset));
             break :blk ptr[0..rec.catches_len];
         };
 
-        // Children
         const children = if (rec.children_len == 0) &[_]EncodedISeq{} else blk: {
-            if (rec.children_offset + rec.children_len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+            if (@as(usize, rec.children_offset) + @as(usize, rec.children_len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
             const child_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.children_offset));
             const list = try alloc.alloc(EncodedISeq, rec.children_len);
             for (0..rec.children_len) |c| {
+                if (child_indices[c] >= i) return error.CorruptBytecode;
                 list[c] = iseqs[child_indices[c]];
             }
             break :blk list;
         };
 
-        // Symbols
-        const symbols = if (rec.symbols_len == 0) &[_][]const u8{} else blk: {
-            if (rec.symbols_offset + rec.symbols_len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
-            const sym_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.symbols_offset));
-            const list = try alloc.alloc([]const u8, rec.symbols_len);
-            for (0..rec.symbols_len) |s| list[s] = strings[sym_indices[s]];
-            break :blk list;
-        };
+        const symbols = try readNames(alloc, payload, sym_strings, rec.symbols_offset, rec.symbols_len);
+        const locals = try readNames(alloc, payload, sym_strings, rec.locals_offset, rec.locals_len);
+        const outer_vars = try readNames(alloc, payload, sym_strings, rec.outer_vars_offset, rec.outer_vars_len);
+        const outer_writes = try readNames(alloc, payload, sym_strings, rec.outer_writes_offset, rec.outer_writes_len);
+        const reassigned = try readNames(alloc, payload, sym_strings, rec.reassigned_offset, rec.reassigned_len);
+        const kw_names = try readNames(alloc, payload, sym_strings, rec.kw_names_offset, rec.kw_names_len);
 
-        // Locals
-        const locals = if (rec.locals_len == 0) &[_][]const u8{} else blk: {
-            if (rec.locals_offset + rec.locals_len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
-            const loc_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.locals_offset));
-            const list = try alloc.alloc([]const u8, rec.locals_len);
-            for (0..rec.locals_len) |l| list[l] = strings[loc_indices[l]];
-            break :blk list;
-        };
-
-        const outer_vars = try readNames(alloc, payload, strings, rec.outer_vars_offset, rec.outer_vars_len);
-        const outer_writes = try readNames(alloc, payload, strings, rec.outer_writes_offset, rec.outer_writes_len);
-        const reassigned = try readNames(alloc, payload, strings, rec.reassigned_offset, rec.reassigned_len);
-
-        // Keyword names
-        const kw_names = if (rec.kw_names_len == 0) &[_][]const u8{} else blk: {
-            if (rec.kw_names_offset + rec.kw_names_len * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
-            const kw_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.kw_names_offset));
-            const list = try alloc.alloc([]const u8, rec.kw_names_len);
-            for (0..rec.kw_names_len) |k| list[k] = strings[kw_indices[k]];
-            break :blk list;
-        };
-
-        // Origins
         const origins_prog = if (rec.origin_prog_len == 0) "" else payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
         const node_prog = if (rec.node_prog_len == 0) "" else payload[rec.node_prog_offset..][0..rec.node_prog_len];
 
-        // Call Infos
         const call_infos = if (rec.call_infos_len == 0) &[_]CallInfoEntry{} else blk: {
-            if (rec.call_infos_offset + rec.call_infos_len * @sizeOf(SerializedCallInfo) > payload.len) return error.CorruptBytecode;
+            if (@as(usize, rec.call_infos_offset) + @as(usize, rec.call_infos_len) * @sizeOf(SerializedCallInfo) > payload.len) return error.CorruptBytecode;
             const sci_ptr: [*]const SerializedCallInfo = @ptrCast(@alignCast(payload.ptr + rec.call_infos_offset));
             const list = try alloc.alloc(CallInfoEntry, rec.call_infos_len);
             for (0..rec.call_infos_len) |ci_idx| {
                 const sci = sci_ptr[ci_idx];
-                const ci_kw_names = if (sci.kw_names_len == 0) &[_][]const u8{} else kwn_blk: {
-                    const kwn_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + sci.kw_names_offset));
-                    const kwn_list = try alloc.alloc([]const u8, sci.kw_names_len);
-                    for (0..sci.kw_names_len) |k| kwn_list[k] = strings[kwn_indices[k]];
-                    break :kwn_blk kwn_list;
-                };
+                const ci_kw_names = try readNames(alloc, payload, sym_strings, sci.kw_names_offset, sci.kw_names_len);
                 list[ci_idx] = .{
-                    .name = strings[sci.name_str],
+                    .name = try resolveSymName(sym_strings, sci.name_str),
                     .argc = sci.argc,
                     .flags = @bitCast(sci.flags),
                     .kw_names = ci_kw_names,
@@ -633,9 +656,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
             break :blk list;
         };
 
-        // Consts
         const consts = if (rec.consts_len == 0) &[_]lir.Immediate{} else blk: {
-            if (rec.consts_offset + rec.consts_len * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
+            if (@as(usize, rec.consts_offset) + @as(usize, rec.consts_len) * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
             const sc_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + rec.consts_offset));
             const list = try alloc.alloc(lir.Immediate, rec.consts_len);
             for (0..rec.consts_len) |c_idx| {
@@ -655,8 +677,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                         .enc = @enumFromInt(sc.extra1),
                         .options = @bitCast(@as(u8, @truncate(sc.extra2))),
                     } },
-                    6 => .{ .class = strings[sc.str_or_offset] },
-                    7 => .{ .method = strings[sc.str_or_offset] },
+                    6 => .{ .class = try resolveSymName(sym_strings, sc.str_or_offset) },
+                    7 => .{ .method = try resolveSymName(sym_strings, sc.str_or_offset) },
                     else => return error.CorruptBytecode,
                 };
             }
@@ -666,7 +688,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         const m = rec.meta;
         const ar = m.arity;
         iseqs[i] = .{
-            .name = strings[rec.name_str],
+            .name = try resolveSymName(sym_strings, rec.name_str),
             .words = words,
             .consts = consts,
             .children = children,
@@ -680,7 +702,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
             .outer_writes = outer_writes,
             .reassigned = reassigned,
             .origins = .{
-                .path = strings[rec.origin_path_str],
+                .path = try resolveSymName(sym_strings, rec.origin_path_str),
                 .program = origins_prog,
                 .node_program = node_prog,
             },
@@ -713,26 +735,268 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         };
     }
 
-    if (header.roots_offset + header.root_count * @sizeOf(u32) > bytes.len) return error.CorruptBytecode;
-    const root_indices: [*]const u32 = @ptrCast(@alignCast(bytes.ptr + header.roots_offset));
     const roots = try alloc.alloc(EncodedISeq, header.root_count);
-    for (0..header.root_count) |r| {
-        roots[r] = iseqs[root_indices[r]];
+    for (parsed.root_indices, roots) |r_idx, *slot| {
+        if (r_idx >= header.iseq_count) return error.CorruptBytecode;
+        slot.* = iseqs[r_idx];
     }
     return roots;
 }
 
-/// Materialize a serialized bytecode image into heap `RISeq` cells on `rt`.
-/// Returns the array of root instruction sequences, held in `scope`.
+/// Materialize a serialized bytecode image directly into heap `RISeq` cells on `rt`
+/// in a single post-order pass: preset symbols skip interning, non-preset symbols and
+/// literal fstrings are deduplicated once per image, and no intermediate `EncodedISeq`
+/// slices are allocated. Returns root `Ref`s held in `scope`.
 pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []const u8) ![]Ref {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const scratch = arena.allocator();
 
-    const roots = try deserialize(scratch, bytes);
-    const iseqs = try alloc.alloc(Ref, roots.len);
-    for (roots, iseqs) |root, *slot| {
-        slot.* = scope.holdRef(try vm_interp.loadISeq(alloc, rt, root));
+    const parsed = try parseHeader(scratch, bytes);
+    const header = parsed.header;
+    const sym_strings = try readStringTable(scratch, parsed.bytes, header.symbols_offset, header.symbol_count);
+    const strings = try readStringTable(scratch, parsed.bytes, header.strings_offset, header.string_count);
+    const payload = parsed.payload;
+
+    // Intern each unique non-preset symbol once for the whole binary image.
+    const sym_lut = try scratch.alloc(SymbolId, sym_strings.len);
+    for (sym_strings, sym_lut) |name, *slot| {
+        slot.* = try rt.intern(name);
+    }
+
+    // Reserve root Ref slots in caller's `scope` before opening the nested `load_scope`
+    // so `load_scope.release()` unwinds cleanly in LIFO order.
+    const iseqs = try alloc.alloc(Ref, header.root_count);
+    for (iseqs) |*slot| slot.* = scope.holdRef(Value.qnil);
+
+    const load_scope = rt.newScope();
+    defer load_scope.release();
+
+    const built_iseqs = load_scope.hold(ArrayBuffer, try ArrayBuffer.init(rt, header.iseq_count));
+
+    // Cache one fstring per literal string index so repeated literals across ISeqs
+    // skip fstring hashing/lookup on subsequent occurrences.
+    const fstring_cache = load_scope.hold(ArrayBuffer, if (strings.len == 0)
+        Value.absent
+    else blk: {
+        const buf = try ArrayBuffer.init(rt, strings.len);
+        const ab = buf.cast(ArrayBuffer);
+        for (0..strings.len) |_| ab.push(rt.heap, Value.absent);
+        break :blk buf;
+    });
+    const fstring_enc = try scratch.alloc(u8, strings.len);
+    @memset(fstring_enc, 0xff);
+
+    for (parsed.records, 0..) |rec, i| {
+        const item_scope = rt.newScope();
+        defer item_scope.release();
+
+        const words: []const u64 = if (rec.words_len == 0) &.{} else blk: {
+            if (@as(usize, rec.words_offset) + @as(usize, rec.words_len) * @sizeOf(u64) > payload.len) return error.CorruptBytecode;
+            const ptr: [*]const u64 = @ptrCast(@alignCast(payload.ptr + rec.words_offset));
+            break :blk ptr[0..rec.words_len];
+        };
+
+        const catches: []const CatchEntry = if (rec.catches_len == 0) &.{} else blk: {
+            if (@as(usize, rec.catches_offset) + @as(usize, rec.catches_len) * @sizeOf(CatchEntry) > payload.len) return error.CorruptBytecode;
+            const ptr: [*]const CatchEntry = @ptrCast(@alignCast(payload.ptr + rec.catches_offset));
+            break :blk ptr[0..rec.catches_len];
+        };
+
+        const children_ref = item_scope.holdRef(if (rec.children_len == 0)
+            Value.absent
+        else
+            try ArrayBuffer.init(rt, rec.children_len));
+        if (rec.children_len > 0) {
+            if (@as(usize, rec.children_offset) + @as(usize, rec.children_len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+            const child_indices: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.children_offset));
+            const dst = children_ref.get().cast(ArrayBuffer);
+            const built = built_iseqs.ptr();
+            for (0..rec.children_len) |c| {
+                if (child_indices[c] >= i) return error.CorruptBytecode;
+                dst.push(rt.heap, built.get(child_indices[c]));
+            }
+        }
+
+        const consts_ref = item_scope.holdRef(if (rec.consts_len == 0)
+            Value.absent
+        else
+            try ArrayBuffer.init(rt, rec.consts_len));
+        if (rec.consts_len > 0) {
+            if (@as(usize, rec.consts_offset) + @as(usize, rec.consts_len) * @sizeOf(SerializedConst) > payload.len) return error.CorruptBytecode;
+            const sc_ptr: [*]const SerializedConst = @ptrCast(@alignCast(payload.ptr + rec.consts_offset));
+            for (0..rec.consts_len) |c_idx| {
+                const sc = sc_ptr[c_idx];
+                const val: Value = switch (sc.tag) {
+                    0 => Value.fromRaw(sc.val_or_len),
+                    1 => blk_str: {
+                        const idx = sc.str_or_offset;
+                        if (idx >= strings.len) return error.CorruptBytecode;
+                        if (fstring_enc[idx] == sc.extra1) {
+                            break :blk_str fstring_cache.ptr().get(idx);
+                        }
+                        const s = try fstring.internBytes(rt, strings[idx], @enumFromInt(sc.extra1));
+                        if (fstring_enc[idx] == 0xff) {
+                            fstring_enc[idx] = sc.extra1;
+                            rt.heap.writeRef(fstring_cache.get(), &fstring_cache.ptr().slice()[idx], s);
+                        }
+                        break :blk_str s;
+                    },
+                    2 => blk_big: {
+                        const digits_len = sc.val_or_len;
+                        if (@as(usize, sc.str_or_offset) + digits_len * @sizeOf(u64) > payload.len) return error.CorruptBytecode;
+                        const dptr: [*]const u64 = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
+                        break :blk_big try RBignum.fromDigits(rt, dptr[0..digits_len], sc.extra1 != 0);
+                    },
+                    3 => try RFloat.init(rt, @bitCast(sc.val_or_len)),
+                    4 => encoding.REncoding.of(rt, @enumFromInt(sc.extra1)),
+                    5 => blk_re: {
+                        if (sc.str_or_offset >= strings.len) return error.CorruptBytecode;
+                        const pat = try rt.newFrozenStringIn(strings[sc.str_or_offset], @enumFromInt(sc.extra1));
+                        break :blk_re try RRegexp.init(rt, pat, @bitCast(@as(u8, @truncate(sc.extra2))));
+                    },
+                    6, 7 => Value.fromSymbolId(try resolveSymId(sym_lut, sc.str_or_offset)),
+                    else => return error.CorruptBytecode,
+                };
+                consts_ref.get().cast(ArrayBuffer).push(rt.heap, val);
+            }
+        }
+
+        const call_infos_ref = item_scope.holdRef(if (rec.call_infos_len == 0)
+            Value.absent
+        else
+            try ArrayBuffer.init(rt, rec.call_infos_len));
+        if (rec.call_infos_len > 0) {
+            if (@as(usize, rec.call_infos_offset) + @as(usize, rec.call_infos_len) * @sizeOf(SerializedCallInfo) > payload.len) return error.CorruptBytecode;
+            const sci_ptr: [*]const SerializedCallInfo = @ptrCast(@alignCast(payload.ptr + rec.call_infos_offset));
+            for (0..rec.call_infos_len) |ci_idx| {
+                const sci = sci_ptr[ci_idx];
+                const info: CallInfo = .{
+                    .name = try resolveSymId(sym_lut, sci.name_str),
+                    .argc = sci.argc,
+                    .flags = @bitCast(sci.flags),
+                };
+                const val = if (sci.kw_names_len == 0)
+                    info.toValue()
+                else blk_ci: {
+                    if (@as(usize, sci.kw_names_offset) + @as(usize, sci.kw_names_len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+                    const kw_refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + sci.kw_names_offset));
+                    const kw_slice = kw_refs[0..sci.kw_names_len];
+                    for (sci_ptr[0..ci_idx], 0..) |earlier, j| {
+                        if (earlier.kw_names_len == sci.kw_names_len and
+                            earlier.name_str == sci.name_str and
+                            earlier.argc == sci.argc and
+                            earlier.flags == sci.flags)
+                        {
+                            const earlier_refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + earlier.kw_names_offset));
+                            if (std.mem.eql(u32, earlier_refs[0..earlier.kw_names_len], kw_slice)) {
+                                break :blk_ci call_infos_ref.get().cast(ArrayBuffer).get(j);
+                            }
+                        }
+                    }
+                    const rci = try RCallInfo.initUnfilled(rt.heap, info, sci.kw_names_len);
+                    for (rci.kwNames(), kw_slice) |*slot, ref| slot.* = try resolveSymId(sym_lut, ref);
+                    break :blk_ci Value.fromHeapPtr(rci);
+                };
+                call_infos_ref.get().cast(ArrayBuffer).push(rt.heap, val);
+            }
+        }
+
+        const kw_names_ref = item_scope.holdRef(if (rec.kw_names_len == 0)
+            Value.absent
+        else
+            try ArrayBuffer.init(rt, rec.kw_names_len));
+        if (rec.kw_names_len > 0) {
+            if (@as(usize, rec.kw_names_offset) + @as(usize, rec.kw_names_len) * @sizeOf(u32) > payload.len) return error.CorruptBytecode;
+            const kw_refs: [*]const u32 = @ptrCast(@alignCast(payload.ptr + rec.kw_names_offset));
+            const dst = kw_names_ref.get().cast(ArrayBuffer);
+            for (0..rec.kw_names_len) |k| {
+                dst.push(rt.heap, Value.fromSymbolId(try resolveSymId(sym_lut, kw_refs[k])));
+            }
+        }
+
+        const origins_prog = if (rec.origin_prog_len == 0) "" else payload[rec.origin_prog_offset..][0..rec.origin_prog_len];
+        const node_prog = if (rec.node_prog_len == 0) "" else payload[rec.node_prog_offset..][0..rec.node_prog_len];
+
+        const origin_path: SymbolId = if (rec.origin_prog_len == 0)
+            @fromBackingInt(0)
+        else
+            try resolveSymId(sym_lut, rec.origin_path_str);
+        const absolute_path: SymbolId = if (rec.origin_prog_len != 0 and
+            std.mem.startsWith(u8, rt.shared.symbols.nameOf(origin_path), "(eval at "))
+            @fromBackingInt(0)
+        else
+            origin_path;
+
+        const m = rec.meta;
+        const ar = m.arity;
+        const meta: Meta = .{
+            .arity = .{
+                .required = ar.required,
+                .post = ar.post,
+                .optional = ar.optional,
+                .kw_required = ar.kw_required,
+                .kw_optional = ar.kw_optional,
+                .kw_req_mask = ar.kw_req_mask,
+                .has_rest = ar.has_rest,
+                .forwards = ar.forwards,
+                .lambda = ar.lambda,
+                .kw_rest = ar.kw_rest,
+                .has_block = ar.has_block,
+                .packs = ar.packs,
+            },
+            .locals_in_env = rec.locals_in_env != 0,
+            .locals_escape = m.locals_escape,
+            .is_method = m.is_method,
+            .qualify_owner = m.qualify_owner,
+            .block_level = m.block_level,
+            .leaf = @bitCast(m.leaf),
+            .leaf_val = Value.fromRaw(m.leaf_val),
+            .trusted = m.trusted,
+            .sealed = m.sealed,
+            .lock = @enumFromInt(m.lock),
+            .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
+        };
+
+        const obj = try RISeq.initUnfilled(
+            rt,
+            try resolveSymId(sym_lut, rec.name_str),
+            origin_path,
+            absolute_path,
+            words,
+            consts_ref.get(),
+            children_ref.get(),
+            catches,
+            call_infos_ref.get(),
+            kw_names_ref.get(),
+            origins_prog,
+            node_prog,
+            .{
+                .sym_len = rec.symbols_len,
+                .local_len = rec.locals_len,
+                .outer_len = rec.outer_vars_len,
+                .outer_write_len = rec.outer_writes_len,
+                .reassigned_len = rec.reassigned_len,
+            },
+            meta,
+            rt.cISeq,
+        );
+        try fillSymIds(obj.symbolIds(), sym_lut, payload, rec.symbols_offset);
+        try fillSymIds(obj.localIds(), sym_lut, payload, rec.locals_offset);
+        try fillSymIds(obj.outerIds(), sym_lut, payload, rec.outer_vars_offset);
+        try fillSymIds(obj.outerWriteIds(), sym_lut, payload, rec.outer_writes_offset);
+        try fillSymIds(obj.reassignedIds(), sym_lut, payload, rec.reassigned_offset);
+
+        built_iseqs.ptr().push(rt.heap, Value.fromHeapPtr(obj));
+    }
+
+    for (parsed.root_indices, iseqs) |r_idx, *slot| {
+        if (r_idx >= header.iseq_count) return error.CorruptBytecode;
+        var val = built_iseqs.ptr().get(r_idx);
+        if (build_options.lift_round_trip) {
+            val = try vm_interp.roundTrip(alloc, rt, val, lir.num_regs);
+        }
+        slot.set(val);
     }
     return iseqs;
 }
@@ -831,7 +1095,36 @@ test "iseq_binary round-trips an iseq field for field" {
         \\Foo.new.bar(1, 2, 3, key: 4) { |t, **| t }
     ;
     const iseq = try Compiler.compileISeq(scratch, code, "round_trip.rb", .{});
-    const roots = try deserialize(scratch, try dump(scratch, &.{iseq}));
+    const bytes = try dump(scratch, &.{iseq});
+    const roots = try deserialize(scratch, bytes);
     try testing.expectEqual(1, roots.len);
     try testing.expectEqualDeep(iseq, roots[0]);
+
+    // Direct `load` executes identically and bakes preset symbols without emitting
+    // them into the non-preset symbol table.
+    const header: *const Header = @ptrCast(@alignCast(bytes.ptr));
+    try testing.expect(header.symbol_count < 20);
+
+    const vm = try Process.init(testing.allocator);
+    defer vm.deinit(testing.allocator);
+    var scope = vm.newScope();
+    defer scope.release();
+    const iseq_refs = try load(testing.allocator, vm.runtime(), &scope, bytes);
+    defer testing.allocator.free(iseq_refs);
+    vm_interp.link(vm.runtime(), iseq_refs[0].get().cast(RISeq));
+    const res = scope.hold(@import("array.zig").RArray, try vm.eval(iseq_refs[0].get()));
+    try testing.expectEqual(Value.fromInt(6), try res.ptr().get(0));
+    try testing.expectEqual(@as(f64, 1.5), (try res.ptr().get(1)).floatValue());
+    try testing.expectEqualStrings("str", (try res.ptr().get(2)).cast(RString).slice());
+    try testing.expectEqualStrings("sym", vm.runtime().id2name((try res.ptr().get(3)).toSymbolId()));
+    try testing.expect((try res.ptr().get(3)).toSymbolId().isStatic());
+    const re = scope.holdRef(try res.ptr().get(4));
+    try testing.expect(re.get().isLayout(.regexp));
+    const src_v = try vm.runtime().funcall(re.get(), try vm.runtime().intern("source"), &.{});
+    try testing.expectEqualStrings("re+", src_v.cast(RString).slice());
+    const subject = scope.holdRef(try vm.runtime().newString("REEE"));
+    try testing.expectEqual(Value.fromInt(0), try vm.runtime().funcall(re.get(), try vm.runtime().intern("=~"), &.{subject.get()}));
+    try testing.expectEqual(Value.fromInt(2), try res.ptr().get(7));
 }
+
+const RString = @import("string.zig").RString;

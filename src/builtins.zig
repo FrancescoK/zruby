@@ -158,8 +158,11 @@ pub fn load(vm: *VM, precompiled_bytes: []const u8) !void {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const encoded = try iseq_binary.deserialize(alloc, precompiled_bytes);
-    try loadEncoded(alloc, vm, encoded);
+    var scope = vm.rt.newScope();
+    defer scope.release();
+    const iseqs = try iseq_binary.load(alloc, vm.rt, &scope, precompiled_bytes);
+    for (iseqs) |iseq| _ = try vm.eval(iseq.get());
+    for (iseqs) |iseq| vm_interp.link(vm.rt, iseq.get().cast(RISeq));
 }
 
 const testing = std.testing;

@@ -6192,7 +6192,7 @@ pub fn encodeWithRegs(mem: std.mem.Allocator, rt: *Runtime, func: *Function, reg
     return try roundTrip(mem, rt, iseq, regs);
 }
 
-fn roundTrip(mem: std.mem.Allocator, rt: *Runtime, iseq: Value, regs: usize) !Value {
+pub fn roundTrip(mem: std.mem.Allocator, rt: *Runtime, iseq: Value, regs: usize) !Value {
     const scope = rt.newScope();
     defer scope.release();
     const held = scope.holdRef(iseq);

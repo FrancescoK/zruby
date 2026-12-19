@@ -964,16 +964,30 @@ pub const Runtime = struct {
     /// `enc` matters only for a name with non-ASCII bytes; an ASCII name's symbol is
     /// UTF-8. Allocates; `string` may point into the heap.
     pub fn internWithEncoding(self: *Runtime, string: []const u8, enc: encoding.Enc) !SymbolId {
+        return self.internKind(string, enc, false);
+    }
+
+    pub fn internDynamic(self: *Runtime, string: []const u8) !SymbolId {
+        return self.internKind(string, .utf_8, true);
+    }
+
+    pub fn internDynamicWithEncoding(self: *Runtime, string: []const u8, enc: encoding.Enc) !SymbolId {
+        return self.internKind(string, enc, true);
+    }
+
+    fn internKind(self: *Runtime, string: []const u8, enc: encoding.Enc, dynamic: bool) !SymbolId {
         const syms = &self.shared.symbols;
         if (syms.lookup(string)) |id| return id;
         // Copied first: making the String can move a heap `string`.
         const owned = try self.mem.dupe(u8, string);
-        if (coderange.searchNonAscii(owned) == null) return syms.insert(self.mem, owned, Value.absent);
+        if (coderange.searchNonAscii(owned) == null) {
+            return if (dynamic) syms.insertDynamic(self.mem, owned, Value.absent) else syms.insert(self.mem, owned, Value.absent);
+        }
         const str = self.newFrozenStringIn(owned, enc) catch |err| {
             self.mem.free(owned);
             return err;
         };
-        return syms.insert(self.mem, owned, str);
+        return if (dynamic) syms.insertDynamic(self.mem, owned, str) else syms.insert(self.mem, owned, str);
     }
 
     /// The symbol's frozen String, what `Symbol#name` returns: the same object every
@@ -2763,14 +2777,14 @@ pub const Runtime = struct {
     /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
     pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
         if (v.isSymbol()) return v.toSymbolId();
-        if (v.isString()) return self.intern(v.cast(RString).slice());
+        if (v.isString()) return self.internDynamicWithEncoding(v.cast(RString).slice(), v.encodingIndex());
         const scope = self.newScope();
         defer scope.release();
         const obj = scope.holdRef(v);
         const id_to_str = try self.intern("to_str");
         if (try object.RObject.checkRespondTo(self, obj.get(), Value.fromSymbolId(id_to_str))) {
             const res = try self.dispatch(id_to_str, obj.get(), &.{});
-            if (res.isString()) return self.intern(res.cast(RString).slice());
+            if (res.isString()) return self.internDynamicWithEncoding(res.cast(RString).slice(), res.encodingIndex());
             const obj_cls = self.nameOfClassOf(obj.get());
             const res_cls = self.nameOfClassOf(res);
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
