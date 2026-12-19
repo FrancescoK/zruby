@@ -237,7 +237,7 @@ pub const RISeq = extern struct {
         const kw = scope.holdRef(kw_names);
         const cls = scope.holdRef(class);
 
-        const origin_path: SymbolId = if (origins.program.len == 0) @fromBackingInt(0) else try rt.intern(origins.path);
+        const origin_path: SymbolId = if (origins.path.len == 0) @fromBackingInt(0) else try rt.intern(origins.path);
         const absolute_path: SymbolId = if (std.mem.startsWith(u8, origins.path, "(eval at ")) @fromBackingInt(0) else origin_path;
 
         const obj = try initUnfilled(
@@ -518,6 +518,16 @@ pub const RISeq = extern struct {
         for (self.childSlice()) |child| {
             const c = child.cast(RISeq);
             if (c.origin_path == orig) c.setAbsolutePathTree(abs_id);
+        }
+    }
+
+    pub fn setPathTree(self: *RISeq, path_id: SymbolId) void {
+        const orig = self.origin_path;
+        self.origin_path = path_id;
+        self.absolute_path = path_id;
+        for (self.childSlice()) |child| {
+            const c = child.cast(RISeq);
+            if (c.origin_path == orig) c.setPathTree(path_id);
         }
     }
 

@@ -467,11 +467,16 @@ fn printVersion(io: std.Io) !void {
     try w.flush();
 }
 
-fn applyFeatureList(rt: *Runtime, list: []const u8, enabled: bool) void {
+fn applyFeatureList(rt: *Runtime, gems_enabled: *bool, list: []const u8, enabled: bool) void {
     var feat_it = std.mem.splitScalar(u8, list, ',');
     while (feat_it.next()) |feat| {
         if (std.mem.eql(u8, feat, "frozen-string-literal") or std.mem.eql(u8, feat, "frozen_string_literal")) {
             rt.frozen_string_literal = enabled;
+        } else if (std.mem.eql(u8, feat, "gems") or std.mem.eql(u8, feat, "gem")) {
+            gems_enabled.* = enabled;
+        } else if (std.mem.eql(u8, feat, "all")) {
+            rt.frozen_string_literal = enabled;
+            gems_enabled.* = enabled;
         }
     }
 }
@@ -510,8 +515,12 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\--disable-frozen-string-literal  String literals are mutable where no magic comment says.
         \\--enable <str>...                Enable comma-separated Ruby features (e.g. frozen-string-literal, gems).
         \\--disable <str>...               Disable comma-separated Ruby features (e.g. frozen-string-literal, gems).
-        \\--disable-gems                   Accepted for compatibility (RubyGems is not loaded).
-        \\--enable-gems                    Accepted for compatibility.
+        \\--disable-gems                   Do not load RubyGems at startup.
+        \\--enable-gems                    Load RubyGems at startup (default).
+        \\--disable-gem                    Alias for --disable-gems.
+        \\--enable-gem                     Alias for --enable-gems.
+        \\--disable-all                    Disable all optional features.
+        \\--enable-all                     Enable all optional features.
         \\
     ++ (if (profile)
         \\-o, --out <str>  Write a Firefox Profiler profile here instead of printing a table.
@@ -591,21 +600,32 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     defer vm.deinit(gpa);
     signal.installDefaults(vm.runtime());
 
-    // Apply `--enable`/`--disable` frozen-string-literal flags in CLI order so the last flag wins.
+    // Apply `--enable`/`--disable` flags in CLI order so the last flag wins.
+    var gems_enabled = true;
     while (flag_iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--") or arg.len <= 1 or arg[0] != '-') break;
         if (std.mem.eql(u8, arg, "--enable-frozen-string-literal")) {
             vm.runtime().frozen_string_literal = true;
         } else if (std.mem.eql(u8, arg, "--disable-frozen-string-literal")) {
             vm.runtime().frozen_string_literal = false;
+        } else if (std.mem.eql(u8, arg, "--enable-gems") or std.mem.eql(u8, arg, "--enable-gem")) {
+            gems_enabled = true;
+        } else if (std.mem.eql(u8, arg, "--disable-gems") or std.mem.eql(u8, arg, "--disable-gem")) {
+            gems_enabled = false;
+        } else if (std.mem.eql(u8, arg, "--enable-all")) {
+            vm.runtime().frozen_string_literal = true;
+            gems_enabled = true;
+        } else if (std.mem.eql(u8, arg, "--disable-all")) {
+            vm.runtime().frozen_string_literal = false;
+            gems_enabled = false;
         } else if (std.mem.startsWith(u8, arg, "--enable=")) {
-            applyFeatureList(vm.runtime(), arg["--enable=".len..], true);
+            applyFeatureList(vm.runtime(), &gems_enabled, arg["--enable=".len..], true);
         } else if (std.mem.startsWith(u8, arg, "--disable=")) {
-            applyFeatureList(vm.runtime(), arg["--disable=".len..], false);
+            applyFeatureList(vm.runtime(), &gems_enabled, arg["--disable=".len..], false);
         } else if (std.mem.eql(u8, arg, "--enable")) {
-            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), list, true);
+            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), &gems_enabled, list, true);
         } else if (std.mem.eql(u8, arg, "--disable")) {
-            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), list, false);
+            if (flag_iter.next()) |list| applyFeatureList(vm.runtime(), &gems_enabled, list, false);
         } else if (takesSeparateValue(arg, profile)) {
             _ = flag_iter.next();
         }
@@ -753,9 +773,14 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     const scope = vm.newScope();
     defer scope.release();
     var failure = scope.holdRef(Value.qnil);
-    for (res.args.r) |lib| {
-        failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
-        if (e.rt != null) break;
+    if (gems_enabled) {
+        failure = scope.holdRef(try vm.requireRescue("rubygems", E.capture, data));
+    }
+    if (e.rt == null) {
+        for (res.args.r) |lib| {
+            failure = scope.holdRef(try vm.requireRescue(lib, E.capture, data));
+            if (e.rt != null) break;
+        }
     }
     if (e.rt == null) {
         const compiled = if (eval.len != 0)

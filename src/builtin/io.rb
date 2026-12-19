@@ -1502,8 +1502,8 @@ module Kernel
     else
       level = Primitive.coerce_to(uplevel, :long)
       raise ArgumentError, "negative level (#{level})" if level < 0
-      loc = caller_locations(level + 1, 1)&.first
-      loc&.path ? "#{loc.path}:#{loc.lineno}: warning: " : "warning: "
+      loc = Primitive.rb_caller_locations(level, true)
+      loc ? "#{loc[0]}:#{loc[1]}: warning: " : "warning: "
     end
     msgs.flatten.each do |msg|
       s = if Primitive.rb_builtin_is_string(msg) then msg else msg.to_s end

@@ -566,6 +566,31 @@ fn transcodeDataSource(b: *std.Build) std.Build.LazyPath {
     return out_dir.path(b, "transcode_data.zig");
 }
 
+/// The minimal RubyGems subset loaded on `require "rubygems"` (matching CRuby's
+/// boot set); commands, installer, resolver, etc. stay autoloaded from disk.
+const rubygems_boot_lib = [_][]const u8{
+    "rubygems.rb",
+    "rubygems/defaults.rb",
+    "rubygems/deprecate.rb",
+    "rubygems/errors.rb",
+    "rubygems/target_rbconfig.rb",
+    "rubygems/win_platform.rb",
+    "rubygems/util/atomic_file_writer.rb",
+    "rubygems/unknown_command_spell_checker.rb",
+    "rubygems/exceptions.rb",
+    "rubygems/basic_specification.rb",
+    "rubygems/stub_specification.rb",
+    "rubygems/platform.rb",
+    "rubygems/specification_record.rb",
+    "rubygems/version.rb",
+    "rubygems/requirement.rb",
+    "rubygems/specification.rb",
+    "rubygems/util.rb",
+    "rubygems/content_address.rb",
+    "rubygems/dependency.rb",
+    "rubygems/core_ext/kernel_gem.rb",
+};
+
 fn builtinsDataSource(
     b: *std.Build,
     host: std.Build.ResolvedTarget,
@@ -620,6 +645,10 @@ fn builtinsDataSource(
     });
     const run = b.addRunArtifact(gen);
     const out_dir = run.addOutputDirectoryArg("builtins_data");
+    for (rubygems_boot_lib) |rel| {
+        run.addArgs(&.{ "--embed", rel });
+        run.addFileArg(b.path(b.pathJoin(&.{ "test/cruby/lib", rel })));
+    }
     for (builtinRubySources(b)) |rel| run.addFileArg(b.path(rel));
     return out_dir.path(b, "builtins_data.zig");
 }

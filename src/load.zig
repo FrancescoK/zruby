@@ -115,8 +115,8 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
         rt.scheduler.current.top_wrapper = .qnil;
     }
 
-    if (rt.shared.embedded.find(path)) |entry| {
-        return loadEmbedded(rt, entry, wrap, &scope);
+    if (findEmbedded(rt, path)) |entry| {
+        return loadEmbedded(rt, entry, path, wrap, &scope);
     }
 
     if (namesDylibFile(path)) {
@@ -155,7 +155,7 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     return .qtrue;
 }
 
-fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, wrap: ?handle.Ref, scope: *handle.Scope) Error!Value {
+fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, path: []const u8, wrap: ?handle.Ref, scope: *handle.Scope) Error!Value {
     try checkWrapArg(rt, wrap);
 
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -163,13 +163,13 @@ fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, wrap: ?handle.Ref, scope: *
 
     const iseqs = iseq_binary.load(arena.allocator(), rt, scope, rt.shared.embedded.slice(entry)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return rt.raisef(rt.eLoadError, "cannot load embedded {s} ({t})", .{ entry.path, err }),
+        else => return rt.raisef(rt.eLoadError, "cannot load embedded {s} ({t})", .{ path, err }),
     };
-    if (iseqs.len != 1) return rt.raisef(rt.eLoadError, "corrupt embedded {s}", .{entry.path});
+    if (iseqs.len != 1) return rt.raisef(rt.eLoadError, "corrupt embedded {s}", .{path});
     const iseq = iseqs[0];
 
-    const abs_id = try rt.intern(entry.path);
-    iseq.get().cast(RISeq).setAbsolutePathTree(abs_id);
+    const path_id = try rt.intern(path);
+    iseq.get().cast(RISeq).setPathTree(path_id);
 
     if (wrap) |w| {
         if (w.get().isTruthy()) {
@@ -238,8 +238,8 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
     const caller = rt.shared.symbols.nameOf(iseq.origin_path);
     const feature = feature_arg.cast(RString).slice();
 
-    if (rt.shared.embedded.find(caller)) |entry| {
-        const dir = std.fs.path.dirname(entry.path) orelse "";
+    if (findEmbedded(rt, caller) != null) {
+        const dir = std.fs.path.dirname(caller) orelse "";
         var resbuf: [std.fs.max_path_bytes * 2]u8 = undefined;
         var fba = std.heap.FixedBufferAllocator.init(&resbuf);
         const resolved = std.fs.path.resolve(fba.allocator(), &.{ dir, feature }) catch
@@ -390,8 +390,10 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
     const feature = featbuf[0..feature_in.len];
 
     const named_direct = exact_arg.isTruthy() or namesRubyFile(feature) or namesDylibFile(feature);
-    if (try resolveEmbedded(rt, feature, named_direct)) |found| return found;
-    if (isPathish(feature)) return resolve(rt, feature, named_direct);
+    if (isPathish(feature)) {
+        if (try resolveEmbedded(rt, feature, named_direct)) |found| return found;
+        return resolve(rt, feature, named_direct);
+    }
 
     const scope = rt.newScope();
     defer scope.release();
@@ -419,17 +421,31 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
     return .qnil;
 }
 
+fn findEmbedded(rt: *Runtime, candidate: []const u8) ?embedded.Entry {
+    if (rt.shared.embedded.find(candidate)) |entry| return entry;
+    if (rt.shared.lib_dir) |lib_dir| {
+        if (candidate.len > lib_dir.len + 1 and
+            std.mem.startsWith(u8, candidate, lib_dir) and
+            candidate[lib_dir.len] == '/')
+        {
+            return rt.shared.embedded.find(candidate[lib_dir.len + 1 ..]);
+        }
+    }
+    return null;
+}
+
 fn resolveEmbedded(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!?Value {
-    if (rt.shared.embedded.find(candidate)) |entry| {
-        return try rt.newString(entry.path);
+    if (findEmbedded(rt, candidate) != null) {
+        return try rt.newString(candidate);
     }
     if (!named_direct) {
         var with_ext: [std.fs.max_path_bytes]u8 = undefined;
         if (candidate.len + 3 < with_ext.len) {
             @memcpy(with_ext[0..candidate.len], candidate);
             @memcpy(with_ext[candidate.len..][0..3], ".rb");
-            if (rt.shared.embedded.find(with_ext[0 .. candidate.len + 3])) |entry| {
-                return try rt.newString(entry.path);
+            const cand_rb = with_ext[0 .. candidate.len + 3];
+            if (findEmbedded(rt, cand_rb) != null) {
+                return try rt.newString(cand_rb);
             }
         }
     }

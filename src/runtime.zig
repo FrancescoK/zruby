@@ -1748,7 +1748,8 @@ pub const Runtime = struct {
 
     /// The installed library directory, `<prefix>/lib/zruby/<RUBY_VERSION>`, found
     /// from the running binary at `<prefix>/bin`. It goes after any `-I`, where
-    /// CRuby puts its own `rubylibdir`.
+    /// CRuby puts its own `rubylibdir`, marked with `@gem_prelude_index` so
+    /// `Gem.load_path_insert_index` inserts activated gems ahead of stdlib.
     pub fn pushLibraryPath(self: *Runtime, io: std.Io) !void {
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const n = std.process.executablePath(io, &exe_buf) catch return;
@@ -1756,8 +1757,26 @@ pub const Runtime = struct {
         const prefix = std.fs.path.dirname(bin) orelse return;
 
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = std.fmt.bufPrint(&buf, "{s}/lib/zruby/{s}", .{ prefix, version.ruby_version }) catch return;
-        try self.pushLoadPath(dir);
+        const raw_dir = std.fmt.bufPrint(&buf, "{s}/lib/zruby/{s}", .{ prefix, version.ruby_version }) catch return;
+        var path_z: [std.fs.max_path_bytes]u8 = undefined;
+        var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dir: []const u8 = if (raw_dir.len < path_z.len) blk: {
+            @memcpy(path_z[0..raw_dir.len], raw_dir);
+            path_z[raw_dir.len] = 0;
+            break :blk if (std.c.realpath(@ptrCast(&path_z), &real_buf)) |p| std.mem.span(p) else raw_dir;
+        } else raw_dir;
+
+        if (self.shared.lib_dir) |old| self.mem.free(old);
+        self.shared.lib_dir = try self.mem.dupe(u8, dir);
+
+        const scope = self.newScope();
+        defer scope.release();
+        const load_path = scope.holdRef(self.globalGet(.@"$LOAD_PATH"));
+        if (!load_path.get().isArray()) return;
+        const str = scope.holdRef(try self.newString(dir));
+        const mark_id = try self.intern("@gem_prelude_index");
+        try str.get().writeIvarInternal(self, mark_id, str.get());
+        try load_path.get().cast(RArray).push(self, str.get());
     }
 
     fn pushLoadPath(self: *Runtime, dir: []const u8) !void {

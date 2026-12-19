@@ -177,6 +177,14 @@ pub fn compileSplitFeatures(
     return .{ .eager = eager_encoded, .lazy = lazy_encoded };
 }
 
+/// Compile a non-builtin Ruby file (stdlib or gem) into a `Runtime`-free `EncodedISeq`.
+pub fn compileUserFile(alloc: std.mem.Allocator, path: []const u8, source: []const u8) !EncodedISeq {
+    var scratch_arena = std.heap.ArenaAllocator.init(alloc);
+    defer scratch_arena.deinit();
+    const func = try function_mod.compileScope(scratch_arena.allocator(), path, source);
+    return try vm_interp.compileISeq(alloc, func, lir.num_regs);
+}
+
 /// Compile builtin features into `Runtime`-free `EncodedISeq`s in `alloc`.
 pub fn compileFeatures(alloc: std.mem.Allocator, feat_list: []const Feature, prims: []const primitive.Builtin) ![]const EncodedISeq {
     const split = try compileSplitFeatures(alloc, feat_list, &.{}, prims);

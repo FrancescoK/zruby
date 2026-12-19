@@ -974,6 +974,8 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             },
             .locals_in_env = rec.locals_in_env != 0,
             .locals_escape = m.locals_escape,
+            .backref_slot = m.backref_slot,
+            .backref_depth = m.backref_depth,
             .is_method = m.is_method,
             .qualify_owner = m.qualify_owner,
             .block_level = m.block_level,

@@ -28,7 +28,7 @@ class TestKernelRequire < ZRuby::TestCase
   end
 
   def test_require_load_and_require_relative_are_module_functions
-    refute defined?(Gem)
+    assert_equal "constant", defined?(Gem)
     obj = Object.new
 
     [:require, :require_relative, :load].each do |name|
@@ -45,7 +45,11 @@ class TestKernelRequire < ZRuby::TestCase
     assert_raise(NoMethodError) { obj.load __FILE__ }
   end
 
-  # Runs last (sorted alphabetically) because requiring rubygems redefines Kernel#require.
+  def test_disable_gems_skips_rubygems_at_boot
+    out = IO.popen([RbConfig.ruby, "run", "--disable-gems", "-e", "p [defined?(Gem), Kernel.public_methods(false).include?(:require)]"], &:read)
+    assert_equal "[nil, true]\n", out
+  end
+
   def test_unicode_normalize_after_requiring_rubygems
     require "rubygems"
     refute defined?(::UnicodeNormalize::REGEXP_C)

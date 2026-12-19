@@ -84,6 +84,10 @@ pub const Process = struct {
             embedded.fromGenerated(builtins_data.test_lazy_builtins_blob, &builtins_data.test_lazy_builtins_entries)
         else
             embedded.fromGenerated(builtins_data.release_lazy_builtins_blob, &builtins_data.release_lazy_builtins_entries);
+        shared.embedded = if (primitive.test_builtins)
+            embedded.fromGenerated(builtins_data.test_embedded_blob, &builtins_data.test_embedded_entries)
+        else
+            embedded.fromGenerated(builtins_data.release_embedded_blob, &builtins_data.release_embedded_entries);
         const quiet_boot = @hasField(Gc, "gc_stress") and !options.stress_boot;
         const gc_stress = if (quiet_boot) gc.gc_stress else false;
         if (quiet_boot) gc.gc_stress = false;
