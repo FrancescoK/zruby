@@ -72,7 +72,7 @@ class Ractor
       name = name.to_str.dup.freeze
     end
     args = args.map { |a| Primitive.rb_ractor_copy(a) }
-    native = Primitive.rb_getiv(block, :__symbol__) || Primitive.rb_getiv(block, :__method__)
+    native = Primitive.rb_is_symbol_proc(block) || Primitive.rb_getiv(block, :__method__)
     Primitive.rb_ractor_new(block, args, name, !native)
   end
 

@@ -388,9 +388,8 @@ fn procRefined(rt: *Runtime, self: Value, args: []const Value) Error!Value {
     for (args) |arg| {
         try ensureModule(rt, arg);
     }
-    const sym_id = try rt.intern("__symbol__");
     const meth_id = try rt.intern("__method__");
-    if (!self.readIvarInternal(rt, sym_id).isNil() or !self.readIvarInternal(rt, meth_id).isNil()) {
+    if (self.cast(RBlock).isSymbolProc() or !self.readIvarInternal(rt, meth_id).isNil()) {
         return rt.raiseWith(rt.eArgumentError, "Proc#refined is only supported for Ruby blocks");
     }
 
@@ -496,10 +495,9 @@ pub fn primitiveCallWithCref(rt: *Runtime, recv: Value, name: Value, cref: Value
     return rt.dispatchEntryWithBlock(mv, id, r.get(), &.{}, .qnil);
 }
 
-pub fn primitiveIsSymbolProc(rt: *Runtime, proc_v: Value) Error!Value {
+pub fn primitiveIsSymbolProc(_: *Runtime, proc_v: Value) Error!Value {
     if (!proc_v.isLayout(.block)) return Value.qfalse;
-    const sym_id = try rt.intern("__symbol__");
-    return Value.fromBool(!proc_v.readIvarInternal(rt, sym_id).isNil());
+    return Value.fromBool(proc_v.cast(RBlock).isSymbolProc());
 }
 
 const testing = std.testing;

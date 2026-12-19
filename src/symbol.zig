@@ -5,6 +5,26 @@ const Value = @import("value.zig").Value;
 /// Interned symbol identifier. The named variants occupy fixed ids `0..known_names.len`
 /// in `builtin_preset`, so VM code can `switch` on or compare well-known symbols directly
 /// without string lookups or per-`Runtime` `id_*` fields.
+///
+/// SymbolId (u32):
+///
+///   31  29 28 27                                               0
+///  +------+--+--------------------------------------------------+
+///  | 000  | D|                     index (28b)                  |
+///  +------+--+--------------------------------------------------+
+///     |     |                        |
+///     |     |                        +-- D=0 (static):  0..known_names..preset..staticCount
+///     |     |                            D=1 (dynamic): 0..dynamicCount
+///     |     +-- dynamic_bit (1 << 28): 0 = static, 1 = dynamic
+///     +-- always 0 so every SymbolId fits in shape.Edge's 29-bit ivar payload
+///
+/// Inside a 64-bit Value ((id << 8) | 0x0c):
+///
+///   63             40 39       37 36 35                       8 7        0
+///  +-----------------+-----------+--+--------------------------+----------+
+///  |       0         |    000    | D|        index (28b)       |   0x0c   |
+///  +-----------------+-----------+--+--------------------------+----------+
+///                     \_______________ SymbolId ______________/  SYMBOL_TAG
 pub const SymbolId = enum(u32) {
     // Core protocol / VM dispatch ids
     initialize,
@@ -717,4 +737,38 @@ test "static and dynamic symbols stay separated while preserving Ruby identity" 
         \\[o.instance_variable_get(name), o.instance_variables.first.to_s].inspect
     );
     try testing.expectEqualStrings("[99, \"@dyn_ivar_123\"]", iv.cast(RString).slice());
+}
+
+test "Symbol#to_proc uses paged static LUT only for static symbols" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+    const RBlock = @import("method.zig").RBlock;
+    const ArrayBuffer = @import("array.zig").ArrayBuffer;
+    const primitive = @import("primitive.zig");
+
+    const p_static = try vm.evalString(mem, ":sparse_user_sym_for_lut_test.to_proc");
+    try testing.expect(p_static.cast(RBlock).isSymbolProc());
+
+    const id = try rt.intern("sparse_user_sym_for_lut_test");
+    try testing.expect(id.isStatic());
+    const idx = id.staticIndex();
+    try testing.expectEqual(p_static, primitive.symLutGet(rt.sym_proc_cache, idx, 0));
+    try testing.expect(primitive.symLutGet(rt.sym_proc_cache, idx, 1).isLayout(.block));
+    try testing.expect(primitive.symLutGet(rt.sym_proc_cache, idx, 2).isLayout(.block));
+
+    // Only the single page containing `idx` should be allocated in the directory.
+    const dir = rt.sym_proc_cache.cast(ArrayBuffer);
+    var allocated_pages: usize = 0;
+    for (dir.slice()) |entry| {
+        if (entry.isHeapObject()) allocated_pages += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), allocated_pages);
+    const dir_len_before = dir.len;
+
+    // A dynamic symbol proc works but skips the paged LUT.
+    const p_dyn = try vm.evalString(mem, "(\"dyn_to_proc_\" + \"99\").to_sym.to_proc");
+    try testing.expect(p_dyn.cast(RBlock).isSymbolProc());
+    try testing.expectEqual(dir_len_before, rt.sym_proc_cache.cast(ArrayBuffer).len);
 }

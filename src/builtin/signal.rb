@@ -47,7 +47,7 @@ module Signal
       end
     end
     if command.is_a?(Proc) && !Ractor.main?
-      native = Primitive.rb_getiv(command, :__symbol__) || Primitive.rb_getiv(command, :__method__)
+      native = Primitive.rb_is_symbol_proc(command) || Primitive.rb_getiv(command, :__method__)
       command = Primitive.rb_proc_isolate(command) unless native
     end
     Primitive.rb_signal_trap(signo, kind, command)

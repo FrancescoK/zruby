@@ -3045,7 +3045,7 @@ pub const VM = struct {
                     switch (found.visibility) {
                         .public => break :hidden,
                         .private => {},
-                        .protected => if (self.rt.isKindOf(self.ec.stack[fp + frame_self], found.owner)) break :hidden,
+                        .protected => if (self.ec.stack[fp + frame_self] != Value.absent and self.rt.isKindOf(self.ec.stack[fp + frame_self], found.owner)) break :hidden,
                     }
                     if (self.rt.findMethodMissing(regs[0])) |m| {
                         missing = info.name;
@@ -3427,7 +3427,25 @@ pub const VM = struct {
                     },
                     .block_call => {
                         self.ec.sp = sp;
-                        const b_lambda = regs[lir.arg(0)].cast(RBlock).isLambda();
+                        const blk_recv = regs[lir.arg(0)];
+                        const br = blk_recv.cast(RBlock);
+                        const fast: ?Value = if (!info.flags.has_block and !info.flags.has_splat and
+                            !info.flags.has_kw and !info.flags.has_kwsplat and !info.flags.has_forward)
+                            switch (given) {
+                                1 => symbolFastBlock(self.rt, br, 1),
+                                2 => symbolFastBlock(self.rt, br, 2),
+                                else => null,
+                            }
+                        else
+                            null;
+                        if (fast) |f| {
+                            self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = @intCast(given + 1) }, f, .qnil, cursor) catch |err| {
+                                try self.intoHandler(err, cursor, entry_sp);
+                                continue :vm v.step(publish, pc);
+                            };
+                            continue :vm v.step(publish, pc);
+                        }
+                        const b_lambda = br.isLambda();
                         const kw_info = if (info.flags.has_forward) CallInfo.fromValue(self.forwardedCall(fp)) else info;
                         const kwsplat = !cc.kw_consumed and (kw_info.flags.has_kw or kw_info.flags.has_kwsplat);
                         const bound = self.bindBlockArgs(cc.base_sp, sp, regs[lir.arg(0)], b_lambda, given, kwsplat) catch |err| {
@@ -3726,8 +3744,19 @@ pub const VM = struct {
                 const x: InvokeBlock = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
 
-                const blk0 = regs[lir.blk_transfer];
-                const b0 = blk0.cast(RBlock);
+                var blk0 = regs[lir.blk_transfer];
+                var b0 = blk0.cast(RBlock);
+                if (x.splat == 0 and x.kwsplat == 0 and x.pair == 0) {
+                    const fast: ?Value = switch (x.argc) {
+                        2 => symbolFastBlock(self.rt, b0, 1),
+                        3 => symbolFastBlock(self.rt, b0, 2),
+                        else => null,
+                    };
+                    if (fast) |f| {
+                        blk0 = f;
+                        b0 = blk0.cast(RBlock);
+                    }
+                }
                 const iseq0 = b0.iseq.cast(RISeq);
                 const bar = iseq0.arity;
                 const lambda = b0.isLambda();
@@ -4359,7 +4388,13 @@ pub const VM = struct {
         if (c_dirty) self.rt.shared.c_handles.syncDirty(self.ec.c_dirty_strings.items);
         defer if (c_dirty) self.rt.shared.c_handles.refreshDirty(self.ec.c_dirty_strings.items);
         const b = blk.cast(RBlock);
-        return self.callISeqMethodWithBlock(blk, b.self, args, .qnil);
+        const fast: ?Value = switch (args.len) {
+            1 => symbolFastBlock(self.rt, b, 1),
+            2 => symbolFastBlock(self.rt, b, 2),
+            else => null,
+        };
+        const target = fast orelse blk;
+        return self.callISeqMethodWithBlock(target, target.cast(RBlock).self, args, .qnil);
     }
 
     pub fn callISeqMethodWithBlock(self: *VM, method: Value, recv: Value, args: []const Value, blk: Value) RtError!Value {
@@ -6190,6 +6225,67 @@ pub fn encodeWithRegs(mem: std.mem.Allocator, rt: *Runtime, func: *Function, reg
     const iseq = try encodeOnce(mem, rt, func, regs);
     if (!build_options.lift_round_trip) return iseq;
     return try roundTrip(mem, rt, iseq, regs);
+}
+
+inline fn symbolFastBlock(rt: *const Runtime, b: *const RBlock, comptime arity: u8) ?Value {
+    if (!b.isSymbolProc() or !b.self.isSymbol()) return null;
+    if (b.cref.isCref() and b.cref.cast(RCRef).has_refinements) return null;
+    const id = b.self.toSymbolId();
+    if (!id.isStatic()) return null;
+    const fast = primitive.symLutGet(rt.sym_proc_cache, id.staticIndex(), arity);
+    return if (fast.isHeapObject()) fast else null;
+}
+
+/// Build a minimal `RISeq` for a static `Symbol#to_proc` specialized to 1 arg (`r.sym`)
+/// or 2 args (`r.sym(a)`), avoiding `*args` array allocation and `public_send`.
+pub fn buildSymbolProcISeq(rt: *Runtime, sym: SymbolId, comptime arity: u8) RtError!Value {
+    comptime std.debug.assert(arity == 1 or arity == 2);
+    const scope = rt.newScope();
+    defer scope.release();
+
+    const ci_buf = scope.hold(ArrayBuffer, try ArrayBuffer.init(rt, 1));
+    const ci = (CallInfo{
+        .name = sym,
+        .argc = arity,
+        .flags = .{},
+    }).toValue();
+    ci_buf.ptr().push(rt.heap, ci);
+
+    const words1 = [_]u64{
+        @bitCast(Mov{ .op = .mov, .dst = @intCast(lir.arg(0)), .src = @intCast(lir.arg(1)) }),
+        @bitCast(Call{ .op = .call, .ci = 0, .simple = true }),
+        @bitCast(Leave{ .op = .leave, .src = @intCast(lir.ret) }),
+    };
+    const words2 = [_]u64{
+        @bitCast(Mov{ .op = .mov, .dst = @intCast(lir.arg(0)), .src = @intCast(lir.arg(1)) }),
+        @bitCast(Mov{ .op = .mov, .dst = @intCast(lir.arg(1)), .src = @intCast(lir.arg(2)) }),
+        @bitCast(Call{ .op = .call, .ci = 0, .simple = true }),
+        @bitCast(Leave{ .op = .leave, .src = @intCast(lir.ret) }),
+    };
+    const words: []const u64 = if (arity == 1) &words1 else &words2;
+
+    const iseq = try RISeq.init(
+        rt,
+        sym,
+        words,
+        Value.absent,
+        Value.absent,
+        &.{},
+        &.{},
+        ci_buf.get(),
+        Value.absent,
+        .{ .path = "<internal:symbol>" },
+        .{
+            .arity = .{ .required = arity, .lambda = true },
+            .trusted = true,
+        },
+        rt.cISeq,
+    );
+    if (!build_options.lift_round_trip) return iseq;
+    return roundTrip(rt.mem, rt, iseq, lir.num_regs) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.NotImplemented,
+    };
 }
 
 pub fn roundTrip(mem: std.mem.Allocator, rt: *Runtime, iseq: Value, regs: usize) !Value {
