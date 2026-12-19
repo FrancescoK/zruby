@@ -212,6 +212,24 @@ class MatchData
     h
   end
 
+  # For hash patterns (`case m in {year:}`). Keys are taken in order until the
+  # first one that isn't a group name, as CRuby does.
+  # @frozen
+  #: (Array[Symbol]?) -> Hash[Symbol, String?]
+  def deconstruct_keys keys
+    return named_captures(symbolize_names: true) if nil.equal?(keys)
+    raise TypeError, "wrong argument type #{keys.class} (expected Array)" unless ::Array === keys
+    all = names
+    h = {}
+    return h if all.size < keys.size
+    keys.each do |key|
+      raise TypeError, "wrong argument type #{key.class} (expected Symbol)" unless ::Symbol === key
+      return h unless all.include?(key.name)
+      h[key] = self[key]
+    end
+    h
+  end
+
   # @frozen
   #: (untyped, ?untyped) -> (String | Array[String?])?
   def [] index, length = nil
