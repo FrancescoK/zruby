@@ -1,1 +1,0 @@
-fails:Numeric#rect is an alias of Numeric#rectangular

@@ -738,6 +738,146 @@ class Numeric
   end
 
   # @frozen
+  #: () -> bool
+  def zero?
+    Primitive.send(self, :==, 0) ? true : false
+  end
+
+  # @frozen
+  #: () -> bool
+  def positive?
+    Primitive.send(self, :>, 0) ? true : false
+  end
+
+  # @frozen
+  #: () -> bool
+  def negative?
+    Primitive.send(self, :<, 0) ? true : false
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def eql? other
+    return false unless self.class === other && other.class.equal?(self.class)
+    Primitive.send(self, :==, other) ? true : false
+  end
+
+  # @frozen
+  #: (?Integer) -> (Integer | Float)
+  def floor ndigits = 0
+    coerce_step_float(self).floor(ndigits)
+  end
+
+  # @frozen
+  #: (?Integer) -> (Integer | Float)
+  def ceil ndigits = 0
+    coerce_step_float(self).ceil(ndigits)
+  end
+
+  # @frozen
+  #: (?Integer, ?half: (Symbol | String)?) -> (Integer | Float)
+  def round ndigits = 0, half: nil
+    coerce_step_float(self).round(ndigits, half: half)
+  end
+
+  # @frozen
+  #: (?Integer) -> (Integer | Float)
+  def truncate ndigits = 0
+    coerce_step_float(self).truncate(ndigits)
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def div other
+    raise ZeroDivisionError, "divided by 0" if 0 == other
+    Primitive.send(self, :/, other).floor
+  end
+
+  # @rbs!
+  #   def modulo: (untyped) -> untyped
+
+  # @frozen
+  #: (untyped) -> untyped
+  def % other
+    Primitive.send(self, :-, other * Primitive.send(self, :div, other))
+  end
+
+  # @frozen
+  alias modulo %
+
+  # @frozen
+  #: (untyped) -> [untyped, untyped]
+  def divmod other
+    [Primitive.send(self, :div, other), Primitive.send(self, :%, other)]
+  end
+
+  # @frozen
+  #: (untyped) -> untyped
+  def remainder other
+    x = self
+    y = other
+    x, y = coerce_pair(other) unless other.is_a?(Numeric)
+    z = Primitive.send(x, :%, y)
+    if !(z == 0) && ((Primitive.send(x, :<, 0) && y > 0) || (Primitive.send(x, :>, 0) && y < 0))
+      return x if y.is_a?(Float) && y.infinite?
+      return z - y
+    end
+    z
+  end
+
+  # @frozen
+  #: (untyped) -> Float
+  def fdiv other
+    coerce_step_float(self) / other
+  end
+
+  # @frozen
+  #: (untyped) -> (Rational | Float)
+  def quo other
+    return Primitive.send(self, :fdiv, other) if other.is_a?(Float)
+    unless Primitive.rb_respond_to(self, :to_r)
+      raise TypeError, "can't convert #{self.class} into Rational"
+    end
+    r = Primitive.send(self, :to_r)
+    unless r.is_a?(Rational)
+      raise TypeError, "can't convert #{self.class} to Rational (#{self.class}#to_r gives #{r.class})"
+    end
+    r / other
+  end
+
+  # @frozen
+  #: () -> Numeric
+  def -@
+    zero, num = Primitive.send(0, :coerce_pair, self)
+    zero - num
+  end
+
+  # @frozen
+  #: () -> Integer
+  def numerator
+    Primitive.send(self, :to_r).numerator
+  end
+
+  # @frozen
+  #: () -> Integer
+  def denominator
+    Primitive.send(self, :to_r).denominator
+  end
+
+  # @frozen
+  #: () -> [Numeric, Numeric]
+  def polar
+    [Primitive.send(self, :abs), Primitive.send(self, :arg)]
+  end
+
+  # @frozen
+  #: (Symbol) -> bot
+  def singleton_method_added name
+    Primitive.send(singleton_class, :remove_method, name)
+    raise TypeError, "can't define singleton method \"#{name}\" for #{self.class}"
+  end
+
+  # @frozen
   #: (*untyped, **untyped) ?{ (Numeric) -> untyped } -> untyped
   def step *args, **kwargs, &block
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
@@ -760,7 +900,7 @@ class Numeric
       if (limit.nil? || limit.is_a?(Numeric)) && by.is_a?(Numeric)
         return Primitive.send(Enumerator::ArithmeticSequence, :create, self, limit, by, false, self, :step, args, kwargs)
       end
-      return to_enum(:step, limit, by)
+      return to_enum(:step, limit, by) { by > 0; nil }
     end
 
     by_pos = by > 0

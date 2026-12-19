@@ -88,6 +88,14 @@ pub const SymbolId = enum(u32) {
     it,
     @"%it",
 
+    // Method table hooks
+    method_added,
+    method_removed,
+    method_undefined,
+    singleton_method_added,
+    singleton_method_removed,
+    singleton_method_undefined,
+
     _,
 
     /// Bit 28 distinguishes dynamic symbols from dense static IDs while keeping
