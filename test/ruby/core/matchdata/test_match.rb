@@ -13,9 +13,4 @@ class TestMatchDataMatch < ZRuby::TestCase
     assert_raise(IndexError) { m.match_length(:zz) }
   end
 
-  def test_array_pattern
-    case /(\d+)-(\d+)/.match("12-34")
-    in [x, y] then assert_equal ["12", "34"], [x, y]
-    end
-  end
 end

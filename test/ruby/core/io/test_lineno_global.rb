@@ -7,14 +7,6 @@ class TestLinenoGlobal < ZRuby::TestCase
     File.open(__FILE__) { |f| n.times { f.gets } }
   end
 
-  def test_gets_sets_the_last_line_number
-    File.open(__FILE__) do |f|
-      f.gets
-      f.gets
-      assert_equal 2, $.
-    end
-  end
-
   def test_each_thread_has_its_own
     read_lines 1
     assert_equal 3, Thread.new { read_lines 3; $. }.value

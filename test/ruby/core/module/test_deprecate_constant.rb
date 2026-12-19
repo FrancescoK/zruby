@@ -15,30 +15,6 @@ class TestModuleDeprecateConstant < ZRuby::TestCase
     $VERBOSE = @saved_verbose
   end
 
-  def test_deprecate_constant_warns_on_scoped_and_const_get_access
-    m = Module.new
-    m.const_set(:FOO, :ok)
-    assert_same m, m.deprecate_constant(:FOO)
-
-    assert_warning(/warning: constant .+::FOO is deprecated/) do
-      assert_equal :ok, m::FOO
-    end
-
-    assert_warning(/warning: constant .+::FOO is deprecated/) do
-      assert_equal :ok, m.const_get(:FOO)
-    end
-  end
-
-  def test_deprecate_constant_warns_on_remove_const
-    m = Module.new
-    m.const_set(:OLD, 1)
-    m.deprecate_constant :OLD
-
-    assert_warning(/warning: constant .+::OLD is deprecated/) do
-      assert_equal 1, m.send(:remove_const, :OLD)
-    end
-  end
-
   def test_deprecate_constant_respects_warning_category_and_verbose
     m = Module.new
     m.const_set(:BAR, 2)

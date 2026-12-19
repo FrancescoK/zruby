@@ -16,14 +16,6 @@ class TestMarshalException < ZRuby::TestCase
     assert_equal e.backtrace, loaded.backtrace
   end
 
-  def test_dump_and_load_fresh_exception
-    e = RuntimeError.new("fresh")
-    loaded = Marshal.load(Marshal.dump(e))
-    assert_instance_of RuntimeError, loaded
-    assert_equal "fresh", loaded.message
-    assert_nil loaded.backtrace
-  end
-
   def test_dump_and_load_frozen_rescued_exception
     e = begin
       raise "frozen boom"

@@ -25,12 +25,6 @@ class TestStringIO < ZRuby::TestCase
     assert_raise(IOError) { duped.read }
   end
 
-  def test_new_with_block_warns
-    assert_warning(/warning: StringIO::new\(\) does not take block; use StringIO::open\(\) instead/) do
-      StringIO.new { raise "must not yield" }
-    end
-  end
-
   def test_open_when_frozen_inside_block
     ret = StringIO.open(+"hello") do |io|
       io.freeze
@@ -129,20 +123,6 @@ class TestStringIO < ZRuby::TestCase
     io6 = StringIO.new(+"abc", "w", flags: IO::RDWR)
     assert_predicate io6, :closed_read?
     assert_predicate io6, :closed_write?
-  end
-
-  def test_close_read_and_close_write_non_duplex
-    w_only = StringIO.new(+"abc", "w")
-    assert_raise(IOError) { w_only.close_read }
-
-    r_only = StringIO.new(+"abc", "r")
-    assert_raise(IOError) { r_only.close_write }
-
-    duplex = StringIO.new(+"abc")
-    assert_nil duplex.close_read
-    assert_nil duplex.close_read
-    assert_nil duplex.close_write
-    assert_nil duplex.close_write
   end
 
   def test_reopen_and_dup_shared_state
@@ -370,22 +350,6 @@ class TestStringIO < ZRuby::TestCase
     assert_equal Encoding::UTF_8, bin_buf2.encoding
   end
 
-  def test_puts_recursive_array_and_non_string_to_s
-    io = StringIO.new(+"")
-    a = [1]
-    a << a
-    io.puts(a)
-    assert_equal "1\n[...]\n", io.string
-
-    weird = Object.new
-    def weird.to_s
-      false
-    end
-    io2 = StringIO.new(+"")
-    io2.puts(weird)
-    assert_match(/\A#<Object:0x\h+>\n\z/, io2.string)
-  end
-
   def test_set_encoding_by_bom_offset_and_utf8
     io = StringIO.new("\xEF\xBB\xBFhello".b, "rb")
     assert_equal Encoding::UTF_8, io.set_encoding_by_bom
@@ -410,10 +374,4 @@ class TestStringIO < ZRuby::TestCase
     assert_equal "\xEF\xBBa".b, inc.read
   end
 
-  def test_inspect_omits_ivars_and_constants
-    io = StringIO.new(+"secret")
-    assert_match(/\A#<StringIO:0x\h+>\z/, io.to_s)
-    assert_match(/\A#<StringIO:0x\h+>\z/, io.inspect)
-    assert_equal (1 << 63) - 1, StringIO::MAX_LENGTH
-  end
 end

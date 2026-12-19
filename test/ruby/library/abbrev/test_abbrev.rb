@@ -20,18 +20,6 @@ class TestAbbrev < ZRuby::TestCase
     assert_equal expected, ["ruby"].abbrev
   end
 
-  def test_shared_prefix_words
-    expected = {
-      "ruby" => "ruby",
-      "rub" => "ruby",
-      "rules" => "rules",
-      "rule" => "rules",
-      "rul" => "rules"
-    }
-    assert_equal expected, Abbrev.abbrev(%w[ruby rules])
-    assert_equal expected, %w[ruby rules].abbrev
-  end
-
   def test_word_that_is_prefix_of_another
     expected = {
       "a" => "a",

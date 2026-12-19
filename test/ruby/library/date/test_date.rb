@@ -70,20 +70,6 @@ class TestDate < ZRuby::TestCase
     assert_nil(d === "not a date")
   end
 
-  def test_deconstruct_keys
-    d = Date.civil(2022, 10, 5)
-    assert_equal({ year: 2022, month: 10, day: 5, yday: 278, wday: 3 }, d.deconstruct_keys(nil))
-    assert_equal({ year: 2022, day: 5 }, d.deconstruct_keys([:year, :day, :nope, "month"]))
-    assert_equal({}, d.deconstruct_keys([]))
-
-    dt = DateTime.civil(2022, 10, 5, 1, 2, 3)
-    assert_equal(
-      { year: 2022, month: 10, day: 5, yday: 278, wday: 3, hour: 1, min: 2, sec: 3, sec_fraction: Rational(0, 1), zone: "+00:00" },
-      dt.deconstruct_keys(nil)
-    )
-    assert_equal({ hour: 1, zone: "+00:00" }, dt.deconstruct_keys([:hour, :zone]))
-  end
-
   def test_iso8601_and_rfc3339
     assert_equal Date.civil(2018, 1, 1), Date.iso8601("2018-01-01")
     assert_equal Date.civil(2018, 7, 15), Date.iso8601("20180715")

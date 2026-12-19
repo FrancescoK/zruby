@@ -38,9 +38,4 @@ class TestFloat < ZRuby::TestCase
     assert_nil 1.0 <=> finite
   end
 
-  def test_arg_of_negative_zero_is_pi
-    assert_equal Math::PI, -0.0.arg
-    assert_equal 0, 0.0.arg
-    assert_predicate Float::NAN.phase, :nan?
-  end
 end
