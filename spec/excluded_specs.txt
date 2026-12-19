@@ -9,11 +9,9 @@ timeout	spec/ruby/core/thread/raise_spec.rb
 timeout	spec/ruby/core/thread/report_on_exception_spec.rb
 crash	spec/ruby/core/thread/status_spec.rb
 crash	spec/ruby/core/thread/to_s_spec.rb
-load_error	spec/ruby/language/defined_spec.rb
 load_error	spec/ruby/language/for_spec.rb
 load_error	spec/ruby/language/next_spec.rb
 load_error	spec/ruby/language/numbered_parameters_spec.rb
-load_error	spec/ruby/language/precedence_spec.rb
 load_error	spec/ruby/language/predefined_spec.rb
 load_error	spec/ruby/language/regexp_spec.rb
 load_error	spec/ruby/language/rescue_spec.rb

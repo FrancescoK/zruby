@@ -50,6 +50,7 @@ pub const DefinedKind = enum(u8) {
     method,
     gvar,
     cvar,
+    zsuper,
 };
 
 pub const InstructionName = enum {
@@ -892,7 +893,7 @@ pub const Instruction = union(InstructionName) {
 
             .defined => |x| switch (x.kind) {
                 .constant => Effect.readOnly(.Constant),
-                .ivar, .func, .method, .cvar => Effect.readOnly(.Heap),
+                .ivar, .func, .method, .cvar, .zsuper => Effect.readOnly(.Heap),
                 // Raises from a non-main Ractor, like a read.
                 .gvar => Effect.readWrite(.Heap, .Raise),
             },

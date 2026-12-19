@@ -2638,7 +2638,8 @@ pub const Compiler = struct {
         return try cc.compileDefinedValue(scope, node.*.value);
     }
 
-    fn definedRunsReceiver(value: *const c.pm_node_t) bool {
+    fn definedRunsReceiver(value_in: *const c.pm_node_t) bool {
+        const value = definedOperand(value_in);
         if (value.*.type != c.PM_CALL_NODE) return false;
         const call: *const c.pm_call_node_t = @ptrCast(@alignCast(value));
         const recv = call.*.receiver orelse return false;
@@ -2696,8 +2697,9 @@ pub const Compiler = struct {
         return try scope.pushPhi(exits.nils);
     }
 
-    fn compileDefinedExpr(cc: *Compiler, scope: *Scope, value: *const c.pm_node_t, exits: *DefinedExits) !*Insn {
-        if (staticDefined(value)) |answer| return try scope.pushLoadString(answer, .utf_8);
+    fn compileDefinedExpr(cc: *Compiler, scope: *Scope, value_in: *const c.pm_node_t, exits: *DefinedExits) !*Insn {
+        if (staticDefined(value_in)) |answer| return try scope.pushLoadString(answer, .utf_8);
+        const value = definedOperand(value_in);
         return switch (value.*.type) {
             c.PM_CONSTANT_PATH_NODE => blk: {
                 const read: *const c.pm_constant_path_node_t = @ptrCast(@alignCast(value));
@@ -2767,6 +2769,17 @@ pub const Compiler = struct {
                 try cc.definedPrecheckValue(scope, try scope.pushLoadBlock(), exits);
                 break :blk try scope.pushLoadString("yield", .utf_8);
             },
+            // A block passed to `super` makes it an expression.
+            c.PM_SUPER_NODE, c.PM_FORWARDING_SUPER_NODE => blk: {
+                const block: ?*const c.pm_node_t = if (value.*.type == c.PM_SUPER_NODE) b: {
+                    const sup: *const c.pm_super_node_t = @ptrCast(@alignCast(value));
+                    const b = sup.*.block orelse break :b null;
+                    break :b if (c.PM_NODE_TYPE(b) == c.PM_BLOCK_ARGUMENT_NODE) null else b;
+                } else @ptrCast(@as(*const c.pm_forwarding_super_node_t, @ptrCast(@alignCast(value))).*.block);
+                if (block != null) break :blk try scope.pushLoadString("expression", .utf_8);
+                const self_op = try scope.readSelf();
+                break :blk try scope.pushDefinedNode(self_op, self_op, "super", .zsuper);
+            },
             // `$1`, `$&` and the rest are defined while the frame's match has them.
             c.PM_NUMBERED_REFERENCE_READ_NODE, c.PM_BACK_REFERENCE_READ_NODE => blk: {
                 try cc.definedPrecheckValue(scope, try cc.compileNode(scope, value), exits);
@@ -2799,14 +2812,125 @@ pub const Compiler = struct {
     }
 
     /// The `defined?` answers known without running anything.
-    fn staticDefined(node: *const c.pm_node_t) ?[]const u8 {
+    /// `(x)` and a bare `begin x end` answer for `x`.
+    fn definedOperand(node_in: *const c.pm_node_t) *const c.pm_node_t {
+        var node = node_in;
+        while (true) {
+            const stmts: ?*const c.pm_statements_node_t = switch (node.*.type) {
+                c.PM_PARENTHESES_NODE => blk: {
+                    const parens: *const c.pm_parentheses_node_t = @ptrCast(@alignCast(node));
+                    const body = parens.*.body orelse return node;
+                    if (c.PM_NODE_TYPE(body) != c.PM_STATEMENTS_NODE) return body;
+                    break :blk @ptrCast(@alignCast(body));
+                },
+                c.PM_BEGIN_NODE => blk: {
+                    const begin: *const c.pm_begin_node_t = @ptrCast(@alignCast(node));
+                    if (begin.*.rescue_clause != null or begin.*.else_clause != null or begin.*.ensure_clause != null) return node;
+                    break :blk begin.*.statements;
+                },
+                else => return node,
+            };
+            const list = stmts orelse return node;
+            if (list.*.body.size != 1) return node;
+            node = list.*.body.nodes[0];
+        }
+    }
+
+    fn staticDefined(node_in: *const c.pm_node_t) ?[]const u8 {
+        const node = definedOperand(node_in);
         return switch (node.*.type) {
             c.PM_LOCAL_VARIABLE_READ_NODE, c.PM_IT_LOCAL_VARIABLE_READ_NODE => "local-variable",
             c.PM_SELF_NODE => "self",
             c.PM_NIL_NODE => "nil",
             c.PM_TRUE_NODE => "true",
             c.PM_FALSE_NODE => "false",
-            c.PM_INTEGER_NODE, c.PM_FLOAT_NODE, c.PM_STRING_NODE, c.PM_SYMBOL_NODE => "expression",
+            // Left by `definedOperand` only when empty or holding several statements.
+            c.PM_PARENTHESES_NODE => if (@as(*const c.pm_parentheses_node_t, @ptrCast(@alignCast(node))).*.body == null) "nil" else "expression",
+            c.PM_BEGIN_NODE => blk: {
+                const begin: *const c.pm_begin_node_t = @ptrCast(@alignCast(node));
+                const bare = begin.*.rescue_clause == null and begin.*.else_clause == null and begin.*.ensure_clause == null;
+                break :blk if (bare and begin.*.statements == null) "nil" else "expression";
+            },
+            c.PM_CALL_AND_WRITE_NODE,
+            c.PM_CALL_OPERATOR_WRITE_NODE,
+            c.PM_CALL_OR_WRITE_NODE,
+            c.PM_CLASS_VARIABLE_AND_WRITE_NODE,
+            c.PM_CLASS_VARIABLE_OPERATOR_WRITE_NODE,
+            c.PM_CLASS_VARIABLE_OR_WRITE_NODE,
+            c.PM_CLASS_VARIABLE_WRITE_NODE,
+            c.PM_CONSTANT_AND_WRITE_NODE,
+            c.PM_CONSTANT_OPERATOR_WRITE_NODE,
+            c.PM_CONSTANT_OR_WRITE_NODE,
+            c.PM_CONSTANT_PATH_AND_WRITE_NODE,
+            c.PM_CONSTANT_PATH_OPERATOR_WRITE_NODE,
+            c.PM_CONSTANT_PATH_OR_WRITE_NODE,
+            c.PM_CONSTANT_PATH_WRITE_NODE,
+            c.PM_CONSTANT_WRITE_NODE,
+            c.PM_GLOBAL_VARIABLE_AND_WRITE_NODE,
+            c.PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE,
+            c.PM_GLOBAL_VARIABLE_OR_WRITE_NODE,
+            c.PM_GLOBAL_VARIABLE_WRITE_NODE,
+            c.PM_INDEX_AND_WRITE_NODE,
+            c.PM_INDEX_OPERATOR_WRITE_NODE,
+            c.PM_INDEX_OR_WRITE_NODE,
+            c.PM_INSTANCE_VARIABLE_AND_WRITE_NODE,
+            c.PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE,
+            c.PM_INSTANCE_VARIABLE_OR_WRITE_NODE,
+            c.PM_INSTANCE_VARIABLE_WRITE_NODE,
+            c.PM_LOCAL_VARIABLE_AND_WRITE_NODE,
+            c.PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE,
+            c.PM_LOCAL_VARIABLE_OR_WRITE_NODE,
+            c.PM_LOCAL_VARIABLE_WRITE_NODE,
+            c.PM_MULTI_WRITE_NODE,
+            => "assignment",
+            c.PM_ALIAS_GLOBAL_VARIABLE_NODE,
+            c.PM_ALIAS_METHOD_NODE,
+            c.PM_AND_NODE,
+            c.PM_BREAK_NODE,
+            c.PM_CASE_MATCH_NODE,
+            c.PM_CASE_NODE,
+            c.PM_CLASS_NODE,
+            c.PM_DEF_NODE,
+            c.PM_DEFINED_NODE,
+            c.PM_FLIP_FLOP_NODE,
+            c.PM_FLOAT_NODE,
+            c.PM_FOR_NODE,
+            c.PM_IF_NODE,
+            c.PM_IMAGINARY_NODE,
+            c.PM_INTEGER_NODE,
+            c.PM_INTERPOLATED_MATCH_LAST_LINE_NODE,
+            c.PM_INTERPOLATED_REGULAR_EXPRESSION_NODE,
+            c.PM_INTERPOLATED_STRING_NODE,
+            c.PM_INTERPOLATED_SYMBOL_NODE,
+            c.PM_INTERPOLATED_X_STRING_NODE,
+            c.PM_LAMBDA_NODE,
+            c.PM_MATCH_LAST_LINE_NODE,
+            c.PM_MATCH_PREDICATE_NODE,
+            c.PM_MATCH_REQUIRED_NODE,
+            c.PM_MATCH_WRITE_NODE,
+            c.PM_MODULE_NODE,
+            c.PM_NEXT_NODE,
+            c.PM_OR_NODE,
+            c.PM_POST_EXECUTION_NODE,
+            c.PM_RANGE_NODE,
+            c.PM_RATIONAL_NODE,
+            c.PM_REDO_NODE,
+            c.PM_REGULAR_EXPRESSION_NODE,
+            c.PM_RESCUE_MODIFIER_NODE,
+            c.PM_RETRY_NODE,
+            c.PM_RETURN_NODE,
+            c.PM_SINGLETON_CLASS_NODE,
+            c.PM_SOURCE_ENCODING_NODE,
+            c.PM_SOURCE_FILE_NODE,
+            c.PM_SOURCE_LINE_NODE,
+            c.PM_STRING_NODE,
+            c.PM_SYMBOL_NODE,
+            c.PM_UNDEF_NODE,
+            c.PM_UNLESS_NODE,
+            c.PM_UNTIL_NODE,
+            c.PM_WHILE_NODE,
+            c.PM_X_STRING_NODE,
+            => "expression",
             else => null,
         };
     }

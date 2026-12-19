@@ -2881,7 +2881,7 @@ pub const VM = struct {
             .defined => {
                 const x: Defined = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                regs[x.dst] = definedValue(self.rt, x.kind, regs[x.on], regs[x.caller], v.iseq.symbolIds()[x.sym]) catch |err| {
+                regs[x.dst] = definedValue(self.rt, x.kind, regs[x.on], regs[x.caller], v.iseq.symbolIds()[x.sym], self.ec.stack[fp + frame_method]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4777,7 +4777,7 @@ pub const Op = opEnum: {
     break :opEnum @Enum(u8, .nonexhaustive, &nm, &values);
 };
 
-fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id: SymbolId) !Value {
+fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id: SymbolId, running_code: Value) !Value {
     const present = switch (kind) {
         // Mirror `get_constant`'s lookup (see `Runtime.constLookup`): a bare constant
         // arrives with `on` = the cref and walks the lexical scope + ancestors, while a
@@ -4803,6 +4803,16 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
             }
         else
             false,
+        // Found the way a `super` call from this frame finds its target.
+        .zsuper => blk: {
+            const running = if (running_code.isLayout(.block)) running_code.cast(RBlock).home else running_code;
+            if (!running.isLayout(.method)) break :blk false;
+            const recv_class = rt.classOf(on);
+            const start = rt.superStartInChain(recv_class, running) orelse break :blk false;
+            const rm = running.cast(RMethod);
+            const entry = rt.findInstanceMethodWithCref(start, rm.body().original_id, method_mod.codeCref(running_code), rm.def) orelse break :blk false;
+            break :blk entry.cast(RMethod).body().kind != .zsuper or rt.resolveZSuper(recv_class, entry) != null;
+        },
     };
     if (!present) return Value.qnil;
     return rt.newFrozenString(switch (kind) {
@@ -4811,6 +4821,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
         .gvar => "global-variable",
         .cvar => "class variable",
         .func, .method => "method",
+        .zsuper => "super",
     });
 }
 
