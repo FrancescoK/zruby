@@ -166,6 +166,8 @@ class Regexp
 end
 
 class MatchData
+  alias deconstruct captures
+
   # @frozen
   #: (*untyped) -> Array[String?]
   def values_at *indexes
