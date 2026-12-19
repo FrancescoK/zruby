@@ -26,9 +26,12 @@ class TestWarning < ZRuby::TestCase
   def test_parser_warning_and_deprecated_gvar
     captured = []
     capturing = true
+    raise_on_warn = false
     mod = Module.new do
       define_method :warn do |msg, category: nil|
-        if capturing
+        if raise_on_warn
+          raise "warn failed"
+        elsif capturing
           captured << [msg, category]
           :non_nil_from_override
         else
@@ -93,6 +96,23 @@ class TestWarning < ZRuby::TestCase
       assert_equal 1, captured.size
       assert captured[0][0].include?(":#{dash_f_line}: warning: non-nil '$-F' is deprecated")
       assert_equal :deprecated, captured[0][1]
+
+      captured.clear
+      alias $zruby_test_fs $;
+      alias_fs_line = __LINE__ + 1
+      $zruby_test_fs = ";"
+      assert_equal 1, captured.size
+      assert captured[0][0].include?(":#{alias_fs_line}: warning: non-nil '$zruby_test_fs' is deprecated")
+      assert_equal :deprecated, captured[0][1]
+
+      $; = nil
+      raise_on_warn = true
+      begin
+        assert_raise(RuntimeError) { $; = "," }
+        assert_nil $;
+      ensure
+        raise_on_warn = false
+      end
 
       captured.clear
       Warning[:experimental] = true

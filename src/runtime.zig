@@ -1456,7 +1456,7 @@ pub const Runtime = struct {
         };
     }
 
-    pub fn rubyGlobalSet(self: *Runtime, id: SymbolId, val: Value) Error!void {
+    pub fn rubyGlobalSet(self: *Runtime, id: SymbolId, val: Value, caller_pc: ?usize) Error!void {
         const scope = self.newScope();
         defer scope.release();
         const held = scope.holdRef(val);
@@ -1482,11 +1482,14 @@ pub const Runtime = struct {
             // `Primitive.rb_gvar_check` for this store; do not run the setter twice.
             if (globalSetter(id) == null) {
                 if (globalSetter(target)) |setter| {
-                    const checked = try self.applyGlobalSetter(self.shared.symbols.nameOf(id), setter, held.get());
-                    try self.globalSet(target, checked);
-                    return;
+                    held.set(try self.applyGlobalSetter(self.shared.symbols.nameOf(id), setter, held.get()));
                 }
             }
+        }
+        if (target == .@"$;" and !held.get().isNil()) {
+            const msg = try std.fmt.allocPrint(self.mem, "non-nil '{s}' is deprecated", .{self.shared.symbols.nameOf(id)});
+            defer self.mem.free(msg);
+            try self.warnCategory("deprecated", msg, caller_pc);
         }
         try self.globalSet(target, held.get());
     }
@@ -1596,15 +1599,8 @@ pub const Runtime = struct {
             .string => if (!v.isNil() and !v.isString()) {
                 return self.raisef(self.eTypeError, "value of {s} must be String", .{display_name});
             },
-            .string_or_regexp => {
-                if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
-                    return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
-                }
-                if (!v.isNil()) {
-                    const msg = try std.fmt.allocPrint(self.mem, "non-nil '{s}' is deprecated", .{display_name});
-                    defer self.mem.free(msg);
-                    try self.warnCategory("deprecated", msg);
-                }
+            .string_or_regexp => if (!v.isNil() and !v.isString() and !(v.isHeapObject() and v.header().bits.layout == .regexp)) {
+                return self.raisef(self.eTypeError, "value of {s} must be String or Regexp", .{display_name});
             },
             .writer => {
                 if (!try RObject.respondTo(self, held.get(), Value.fromSymbolId(.write), false)) {
@@ -2009,6 +2005,10 @@ pub const Runtime = struct {
     /// class, the entry allocation can move the def, and the table insert can move
     /// the entry.
     pub fn defineEntry(self: *Runtime, class: Value, id: SymbolId, spec: DefSpec, visibility: RMethod.Visibility) !void {
+        return self.defineEntryAt(class, id, spec, visibility, null);
+    }
+
+    pub fn defineEntryAt(self: *Runtime, class: Value, id: SymbolId, spec: DefSpec, visibility: RMethod.Visibility, caller_pc: ?usize) !void {
         // A visibility change keeps the body, and natives are only defined from Zig.
         switch (spec) {
             .zsuper, .native, .cext, .frame_special => {},
@@ -2061,7 +2061,7 @@ pub const Runtime = struct {
             const method_name = self.id2name(id);
             const msg = try std.fmt.allocPrint(self.mem, "Redefining '{s}#{s}' disables interpreter and JIT optimizations", .{ owner_name, method_name });
             defer self.mem.free(msg);
-            try self.warnCategory("performance", msg);
+            try self.warnCategory("performance", msg, caller_pc);
         }
 
         // A final method can't land above something that already overrides it.
@@ -2276,10 +2276,10 @@ pub const Runtime = struct {
     }
 
     pub fn aliasMethod(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId) !void {
-        return self.aliasMethodWithLock(class, alias_id, original_id, .none);
+        return self.aliasMethodWithLock(class, alias_id, original_id, .none, null);
     }
 
-    pub fn aliasMethodWithLock(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId, lock: Lock) !void {
+    pub fn aliasMethodWithLock(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId, lock: Lock, caller_pc: ?usize) !void {
         if (class.isFrozen()) return self.raiseFrozen(class);
 
         var chain = class;
@@ -2299,15 +2299,16 @@ pub const Runtime = struct {
         const inherited: Lock = if (self.booting) orig.cast(RMethod).lock else .none;
         const effective = lock.merge(inherited);
 
-        return self.defineEntry(
+        return self.defineEntryAt(
             class,
             alias_id,
             .{ .existing = .{ .def = orig.cast(RMethod).def, .lock = effective } },
             visi orelse orig.cast(RMethod).visibility,
+            caller_pc,
         );
     }
 
-    pub fn defineISeqMethod(self: *Runtime, cref: Value, id: SymbolId, is: Value) !void {
+    pub fn defineISeqMethod(self: *Runtime, cref: Value, id: SymbolId, is: Value, caller_pc: ?usize) !void {
         const target = try cref.cast(RCRef).definitionTarget(self);
 
         if (target.isFrozen()) return self.raiseFrozen(target);
@@ -2325,30 +2326,33 @@ pub const Runtime = struct {
             const cr = scope.holdRef(cref);
             const seq = scope.holdRef(is);
 
-            try self.defineEntry(
+            try self.defineEntryAt(
                 tgt.get(),
                 id,
                 .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
                 visibility,
+                caller_pc,
             );
             const sclass = scope.holdRef(try self.singletonClassOf(tgt.get()));
-            try self.defineEntry(
+            try self.defineEntryAt(
                 sclass.get(),
                 id,
                 .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
                 .public,
+                caller_pc,
             );
         } else {
-            return self.defineEntry(
+            return self.defineEntryAt(
                 target,
                 id,
                 .{ .iseq = .{ .iseq = is, .cref = cref } },
                 visibility,
+                caller_pc,
             );
         }
     }
 
-    pub fn defineSingletonISeqMethod(self: *Runtime, recv: Value, id: SymbolId, cref: Value, is: Value) !void {
+    pub fn defineSingletonISeqMethod(self: *Runtime, recv: Value, id: SymbolId, cref: Value, is: Value, caller_pc: ?usize) !void {
         if (recv.isHeapObject() and recv.isFrozen()) return self.raiseFrozen(recv);
 
         const scope = self.newScope();
@@ -2358,11 +2362,12 @@ pub const Runtime = struct {
         const seq = scope.holdRef(is);
         const meta = scope.holdRef(try self.singletonClassOf(rec.get()));
         // `def obj.name` is public whatever the scope's default visibility.
-        return self.defineEntry(
+        return self.defineEntryAt(
             meta.get(),
             id,
             .{ .iseq = .{ .iseq = seq.get(), .cref = cr.get() } },
             .public,
+            caller_pc,
         );
     }
 
@@ -3746,11 +3751,7 @@ pub const Runtime = struct {
         defer scope.release();
         const owner = scope.holdRef(owner_in);
 
-        const saved_pc = self.ec().pc;
-        if (caller_pc) |pc| self.ec().pc = pc;
-        defer self.ec().pc = saved_pc;
-
-        const infos = try interp.resolveStack(self.mem, self.ec());
+        const infos = try interp.resolveStackAt(self.mem, self.ec(), caller_pc);
         defer self.mem.free(infos);
         const at: ?interp.FrameInfo = for (infos) |info| {
             const p = info.path orelse continue;
@@ -3769,7 +3770,7 @@ pub const Runtime = struct {
 
     /// Emits a categorized warning through `Warning.emit_category` with the first
     /// non-internal Ruby caller frame's location, honoring `$VERBOSE` and `Warning[category]`.
-    pub fn warnCategory(self: *Runtime, category: []const u8, message: []const u8) Error!void {
+    pub fn warnCategory(self: *Runtime, category: []const u8, message: []const u8, caller_pc: ?usize) Error!void {
         if (self.booting or self.mWarning == Value.absent) return;
         if (self.globalGet(.@"$VERBOSE") == Value.qnil) return;
 
@@ -3779,7 +3780,7 @@ pub const Runtime = struct {
         const cat_sym = Value.fromSymbolId(try self.intern(category));
         if (!(try self.callRuby(self.mWarning, "[]", &.{cat_sym})).isTruthy()) return;
 
-        const infos = try interp.resolveStack(self.mem, self.ec());
+        const infos = try interp.resolveStackAt(self.mem, self.ec(), caller_pc);
         defer self.mem.free(infos);
         const at: ?interp.FrameInfo = for (infos) |info| {
             const p = info.path orelse continue;

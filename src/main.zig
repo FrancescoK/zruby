@@ -653,7 +653,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         try vm.globalSet(.@"$VERBOSE", level);
         if (level == Value.qtrue) {
             const rt = vm.runtime();
-            _ = try rt.callRuby(rt.mWarning, "[]=", &.{ Value.fromSymbolId(try vm.intern("deprecated")), Value.qtrue });
+            const dep = Value.fromSymbolId(try vm.intern("deprecated"));
+            _ = try rt.callRuby(rt.mWarning, "[]=", &.{ dep, Value.qtrue });
         }
     }
 

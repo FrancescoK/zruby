@@ -271,8 +271,12 @@ pub const ExecutionContext = struct {
     }
 
     pub fn recordStack(self: *const ExecutionContext, out: []StackFrame) StackRecord {
+        return self.recordStackAt(out, null);
+    }
+
+    pub fn recordStackAt(self: *const ExecutionContext, out: []StackFrame, top_pc: ?usize) StackRecord {
         var fp = self.fp orelse return .{ .len = 0, .status = .complete };
-        var pc: ?usize = if (self.pc == no_pc) null else self.pc;
+        var pc: ?usize = top_pc orelse if (self.pc == no_pc) null else self.pc;
         var n: usize = 0;
         while (true) {
             if (fp + frame_header_len > self.stack.len) return .{ .len = n, .status = .corrupt };
@@ -329,11 +333,15 @@ pub fn frameInfo(f: StackFrame) FrameInfo {
 /// `ec` (or one parked behind it): the result holds no heap references, so the caller
 /// may allocate while it uses it. Caller frees with `mem`.
 pub fn resolveStack(mem: std.mem.Allocator, ec: *const ExecutionContext) ![]FrameInfo {
+    return resolveStackAt(mem, ec, null);
+}
+
+pub fn resolveStackAt(mem: std.mem.Allocator, ec: *const ExecutionContext, top_pc: ?usize) ![]FrameInfo {
     var cap: usize = 64;
     while (true) : (cap *= 2) {
         const frames = try mem.alloc(StackFrame, cap);
         defer mem.free(frames);
-        const rec = ec.recordStack(frames);
+        const rec = ec.recordStackAt(frames, top_pc);
         if (rec.status == .truncated) continue;
         const out = try mem.alloc(FrameInfo, rec.len);
         for (frames[0..rec.len], out) |f, *info| info.* = frameInfo(f);
@@ -2298,10 +2306,7 @@ pub const VM = struct {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
-                if (!publish) self.ec.pc = pc;
-                const aliased = self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock);
-                if (!publish) self.ec.pc = ExecutionContext.no_pc;
-                aliased catch |err| {
+                self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock, pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -2889,10 +2894,7 @@ pub const VM = struct {
                 const x: InvokeBuiltin = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
                 self.ec.fp = fp;
-                if (!publish) self.ec.pc = pc;
-                const called = primitive.table[x.index].func(self.rt, regs[0..x.argc]);
-                if (!publish) self.ec.pc = ExecutionContext.no_pc;
-                const result = called catch |err| {
+                const result = primitive.table[x.index].func(self.rt, regs[0..x.argc]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3490,10 +3492,7 @@ pub const VM = struct {
                 // Through `intoHandler`, not a bare `try`: defining on a frozen class
                 // raises, and a raise that skips the rescue table is uncatchable.
                 const cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                if (!publish) self.ec.pc = pc;
-                const defined = self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child]);
-                if (!publish) self.ec.pc = ExecutionContext.no_pc;
-                defined catch |err| {
+                self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3506,10 +3505,7 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 // Defines on `recv`'s singleton class; `cref` is the method body's
                 // lexical scope. Both read before the allocating call.
-                if (!publish) self.ec.pc = pc;
-                const defined = self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child]);
-                if (!publish) self.ec.pc = ExecutionContext.no_pc;
-                defined catch |err| {
+                self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4078,10 +4074,7 @@ pub const VM = struct {
             .strglobal => {
                 const x: SetGlobal = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                if (!publish) self.ec.pc = pc;
-                const wrote = self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]);
-                if (!publish) self.ec.pc = ExecutionContext.no_pc;
-                wrote catch |err| {
+                self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
