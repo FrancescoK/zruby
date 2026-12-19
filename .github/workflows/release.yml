@@ -1,41 +1,68 @@
 name: Release
 
 on:
-  workflow_run: # zizmor: ignore[dangerous-triggers] -- gated below to successful Test runs from pushes to main; fork PRs never publish.
-    workflows: [Test]
-    types: [completed]
-    branches: [main]
+  schedule:
+    # 08:00 UTC (midnight PST).
+    - cron: "0 8 * * *"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_sha || github.sha }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
-
-env:
-  # workflow_run's github.sha is main's tip, not the commit Test passed.
-  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   version:
     name: version
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read # look up latest passing Test run on main.
+      contents: read # check existing releases.
     outputs:
+      publish: ${{ steps.version.outputs.publish }}
+      sha: ${{ steps.version.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
     steps:
-      # One job stamps the time so every matrix build agrees on it.
-      - name: Calculate version
+      # One job picks the commit and stamps the time so every matrix build agrees on them.
+      - name: Select commit and version
         id: version
-        run: echo "version=$(date -u +%Y-%m-%d-%H%M)+${SHA::7}" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            sha="$HEAD_SHA"
+          else
+            sha=$(gh api "repos/$GH_REPO/actions/workflows/test.yml/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty')
+            if [ -z "$sha" ]; then
+              echo "No successful Test run on main; skipping release."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            already_released=$(gh api "repos/$GH_REPO/releases?per_page=20" \
+              | jq -r --arg sha "$sha" 'any(.[]; .target_commitish == $sha)')
+            if [ "$already_released" = "true" ]; then
+              echo "Commit $sha already released; skipping."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=$(date -u +%Y-%m-%d-%H%M)+${sha::7}" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.name }})
     needs: version
+    if: needs.version.outputs.publish == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -51,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SHA }}
+          ref: ${{ needs.version.outputs.sha }}
           submodules: recursive
           persist-credentials: false
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -105,6 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ needs.version.outputs.sha }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           gh release create "v$VERSION" dist/* \
