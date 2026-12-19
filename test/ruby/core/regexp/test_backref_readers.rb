@@ -24,6 +24,27 @@ class TestBackrefReaders < ZRuby::TestCase
     assert_equal "k", pr.call
   end
 
+  def test_a_proc_reads_the_match_after_its_method_returns
+    assert_equal "s", escaped_reader.call
+  end
+
+  def test_nested_blocks_share_the_methods_match
+    [1].each { [2].each { "nn" =~ /(n)/ } }
+    assert_equal "n", $1
+    "q" =~ /(q)/
+    assert_equal [["q"]], [1].map { [2].map { $1 } }
+  end
+
+  def test_assigning_the_match
+    m = "zz".match(/(z)/)
+    "aa" =~ /(a)/
+    $~ = m
+    assert_equal "z", $1
+    $~ = nil
+    assert_nil $1
+    assert_raise(TypeError) { $~ = 1 }
+  end
+
   def test_regexp_last_match
     "abc" =~ /(c)/
     assert_equal "c", Regexp.last_match(1)
@@ -60,6 +81,17 @@ class TestBackrefReaders < ZRuby::TestCase
     assert_equal "ax", (+"a1").gsub!(/\d/, "x")
     assert_equal ["a", "-", "b"], "a-b".partition(/-/)
     assert_equal ["a-b", "-", "c"], "a-b-c".rpartition(/-/)
+    assert_equal ["héllo w", "ö", "rld"], "héllo wörld".rpartition(/ö/)
+    assert_equal ["", "", "abc"], "abc".rpartition(/z/)
+  end
+
+  def test_substitutions_that_match_nothing
+    s = +"abc"
+    assert_equal "abc", s.sub(/z/, "y")
+    assert_equal "abc", s.gsub(/z/) { "y" }
+    refute s.sub(/z/, "y").equal?(s)
+    assert_nil s.sub!(/z/, "y")
+    assert_nil s.gsub!(/z/) { "y" }
   end
 
   def test_a_callee_match_leaves_the_callers_alone
@@ -74,6 +106,11 @@ class TestBackrefReaders < ZRuby::TestCase
   end
 
   private
+
+  def escaped_reader
+    "esc" =~ /(s)/
+    proc { $1 }
+  end
 
   def match_y
     "yy" =~ /(y)/

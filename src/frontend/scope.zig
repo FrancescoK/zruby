@@ -185,9 +185,11 @@ pub const Scope = struct {
     locals_in_env: bool = false,
     // `eval` or `binding` is called here, which can refer to locals
     locals_escape: bool = false,
-    /// Something here or in a block inside can read `$~`, so matches made for this
-    /// frame record it. Frames without it skip the `MatchData`.
-    reads_backref: bool = false,
+    /// A lifted function's `backrefAt`, which its scope chain no longer shows.
+    lifted_backref: ?BackrefAt = null,
+    /// This frame's own `$~` slot. Matches store into the env from outside, so the
+    /// env is the only copy: a spill never writes it from SSA.
+    own_backref: ?u16 = null,
     /// `eval` or `binding` here or in a block inside reads this frame's env where
     /// no `getlocal` shows it, so a spill stores every local.
     env_read_unseen: bool = false,
@@ -493,7 +495,10 @@ pub const Scope = struct {
         cfg_ptr.self_types = self.self_types;
         cfg_ptr.lock = self.lock;
         cfg_ptr.locals_escape = self.locals_escape;
-        cfg_ptr.reads_backref = self.reads_backref;
+        if (self.backrefAt()) |at| {
+            cfg_ptr.backref_slot = at.slot;
+            cfg_ptr.backref_depth = at.depth;
+        }
         cfg_ptr.is_method = self.is_method;
         cfg_ptr.qualify_owner = self.qualify_owner;
         cfg_ptr.block_level = self.block_level;
@@ -627,7 +632,6 @@ pub const Scope = struct {
     }
 
     pub fn pushInvokeBuiltin(self: *Scope, index: u16, name: []const u8, args: []const *Insn) !*Insn {
-        if (std.mem.eql(u8, name, "rb_backref_get")) self.markReadsBackref();
         return try self.pushInsn(.{ .invokebuiltin = .{
             .index = index,
             .name = name,
@@ -1106,19 +1110,24 @@ pub const Scope = struct {
         } });
     }
 
-    /// This scope and the blocks it sits in, out to its method, can read `$~`.
-    pub fn markReadsBackref(self: *Scope) void {
-        var s = self;
-        while (true) {
-            s.reads_backref = true;
-            if (!s.is_block) break;
-            s = s.parent orelse break;
-        }
-    }
+    /// `$~` is a hidden local of a method that reads it, which its blocks reach
+    /// through their envs.
+    pub const backref_local = "$~";
 
-    pub fn pushGetBackref(self: *Scope, which: regexp.Backref) !*Insn {
-        self.markReadsBackref();
-        return try self.pushInsn(.{ .getbackref = .{ .which = which } });
+    pub const BackrefAt = struct { slot: u16, depth: u8 };
+
+    /// Where code in this scope finds its frame's `$~`, or null when the method
+    /// never reads it and matches made for it keep nothing.
+    pub fn backrefAt(self: *Scope) ?BackrefAt {
+        if (self.lifted_backref) |at| return at;
+        var s = self;
+        var depth: u8 = 0;
+        while (true) {
+            if (s.localSlotNamed(backref_local)) |slot| return .{ .slot = slot, .depth = depth };
+            if (!s.is_block) return null;
+            s = s.parent orelse return null;
+            depth = std.math.add(u8, depth, 1) catch return null;
+        }
     }
 
     pub fn pushToRegexp(self: *Scope, val: *Insn, options: regexp.Options, enc: ?encoding.Enc) !*Insn {

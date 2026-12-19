@@ -717,7 +717,20 @@ pub const RRegexp = struct {
         const bytes = subject.cast(RString).slice();
         const w = encoding.chars.Walker.init(subject.encodingIndex(), subject.coderange());
         const from = w.offsetOf(bytes, @intCast(pos_i));
-        return regRindexAtByte(rt, re_val, subject, from, false);
+        return regRindexAtByte(rt, re_val, subject, from, .chars);
+    }
+
+    /// `Primitive.rb_reg_rindex_match(re, str, pos)`: `rindex`, answering the
+    /// `MatchData` rather than where it starts.
+    pub fn builtinRegRindexMatch(rt: *Runtime, re_val: Value, subject: Value, pos_char: Value) Error!Value {
+        const pos_i = pos_char.toInt();
+        if (pos_i < 0) {
+            _ = try rt.setBackref(Value.qnil);
+            return Value.qnil;
+        }
+        const bytes = subject.cast(RString).slice();
+        const w = encoding.chars.Walker.init(subject.encodingIndex(), subject.coderange());
+        return regRindexAtByte(rt, re_val, subject, w.offsetOf(bytes, @intCast(pos_i)), .match);
     }
 
     pub fn builtinRegByterindex(rt: *Runtime, re_val: Value, subject: Value, pos_byte: Value) Error!Value {
@@ -726,10 +739,10 @@ pub const RRegexp = struct {
             _ = try rt.setBackref(Value.qnil);
             return Value.qnil;
         }
-        return regRindexAtByte(rt, re_val, subject, @intCast(pos_i), true);
+        return regRindexAtByte(rt, re_val, subject, @intCast(pos_i), .bytes);
     }
 
-    fn regRindexAtByte(rt: *Runtime, re_val: Value, subject: Value, from: usize, return_bytes: bool) Error!Value {
+    fn regRindexAtByte(rt: *Runtime, re_val: Value, subject: Value, from: usize, want: enum { chars, bytes, match }) Error!Value {
         const re = try castRegexp(rt, re_val);
         const scope = rt.newScope();
         defer scope.release();
@@ -749,8 +762,9 @@ pub const RRegexp = struct {
             const bytes = sub_h.get().cast(RString).slice();
             const w = encoding.chars.Walker.init(sub_h.get().encodingIndex(), sub_h.get().coderange());
             if (pos == @as(c.OnigPosition, @intCast(off))) {
+                if (want == .match) return rt.setBackref(try RMatchData.init(rt, re_h.get(), sub_h.get(), &region));
                 if (rt.wantsBackref()) _ = try rt.setBackref(try RMatchData.init(rt, re_h.get(), sub_h.get(), &region));
-                const out = if (return_bytes or w.single) off else w.count(bytes[0..off]);
+                const out = if (want == .bytes or w.single) off else w.count(bytes[0..off]);
                 return Value.fromInt(@intCast(out));
             }
             if (off == 0 or off > bytes.len) break;
@@ -996,16 +1010,30 @@ pub fn backrefGet(rt: *Runtime) Error!Value {
 
 /// `$~ = m`.
 pub fn backrefSet(rt: *Runtime, m: Value) Error!Value {
+    return rt.setBackref(try backrefCheck(rt, m));
+}
+
+/// `Primitive.rb_backref_check(m)`: what `$~ = m` stores. Only a `MatchData` or nil.
+pub fn backrefCheck(rt: *Runtime, m: Value) Error!Value {
     if (!m.isNil() and !m.isLayout(.match_data)) {
         return rt.raisef(rt.eTypeError, "wrong argument type {s} (expected MatchData)", .{rt.nameOfClassOf(m)});
     }
-    return rt.setBackref(m);
+    return m;
+}
+
+/// `Primitive.rb_backref_part(m, which)`: `$1`, `$&` and the rest, out of `m`,
+/// which is `$~`. `which` is a `Backref`.
+pub fn backrefPart(rt: *Runtime, m: Value, which: Value) Error!Value {
+    return backrefPartOf(rt, m, @bitCast(@as(u16, @intCast(which.toInt()))));
 }
 
 /// Read a backref global. `nil` whenever there is no match, or the group did not
 /// participate — these never raise.
 pub fn readBackref(rt: *Runtime, which: Backref) Error!Value {
-    const m = rt.backref();
+    return backrefPartOf(rt, rt.backref(), which);
+}
+
+fn backrefPartOf(rt: *Runtime, m: Value, which: Backref) Error!Value {
     if (!m.isHeapObject()) return Value.qnil;
     return switch (which.kind) {
         .group => m.cast(RMatchData).group(rt, which.n),
@@ -1166,6 +1194,7 @@ fn substOnce(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     if (pos < hay.len) try out.appendSlice(rt.mem, hay[pos..]);
 
     try setLastMatch(rt, recv, pattern, last, &last_region);
+    if (last == null) return Value.qnil;
     return try rt.newStringIn(out.items, idx);
 }
 

@@ -235,10 +235,22 @@ Foo.new.hi
 
 Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizations on local variables that CRuby cannot.
 
-### `Regexp.last_match` must be called by name
+### `$~` is a local variable
 
-A regular expression match only records `$~` for a method that can read it: one that uses `$~`, `$1` and the other match globals, calls `Regexp.last_match`, or calls `eval` or `binding`.
-Everywhere else, matches skip building the `MatchData`, so `=~` costs about what `match?` does.
+ZRuby treats `$~` as a hidden local variable of the method that uses it, and `$1`, `$&` and the other match globals read from it.
+A method only has one if it uses the match globals, calls `Regexp.last_match`, or calls `eval` or `binding`.
+Matches made anywhere else skip building the `MatchData`, so `=~` costs about what `match?` does.
+
+Like any local, it's shared by the blocks in the method, including one that a `Thread` or `Fiber` runs.
+In CRuby a thread starts with its own `$~`, but in ZRuby a match in the thread changes the method's:
+
+```ruby
+def check
+  "foo" =~ /(o+)/
+  Thread.new { "bar" =~ /(a)/ }.join
+  $1 # CRuby: "oo", ZRuby: "a"
+end
+```
 
 Calling `Regexp.last_match` some other way, like through `send` or a `Method` object, doesn't count, and finds nothing:
 
@@ -249,7 +261,7 @@ def word
 end
 ```
 
-Call it by name, or use the `MatchData` from `match`:
+In both cases, use the `MatchData` from `match` instead:
 
 ```ruby
 def word
