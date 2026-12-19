@@ -190,25 +190,25 @@ class MatchData
     result
   end
 
-  # The capture as an Integer, read like String#to_i, or nil when it doesn't
-  # start with a number (CRuby 4.1).
   # @frozen
   #: (untyped, ?Integer) -> Integer?
   def integer_at index, base = 10
-    # Like CRuby's NUM2INT: a Float is truncated.
+    named = !Primitive.rb_builtin_is_fixnum(index)
+    if named
+      raise IndexError, "undefined group name reference: #{index}" unless Primitive.rb_builtin_is_string(index) || ::Symbol === index
+      s = self[index]
+    end
     base = ::Float === base ? base.to_i : Primitive.coerce_to(base, :int)
     raise ArgumentError, "invalid radix #{base}" if base < 0
-    if Primitive.rb_builtin_is_fixnum(index)
+    unless named
       n = size
       return nil if index >= n
       if index < 0
         index += n
         return nil if index <= 0
       end
-    elsif !(Primitive.rb_builtin_is_string(index) || ::Symbol === index)
-      raise IndexError, "undefined group name reference: #{index}"
+      s = self[index]
     end
-    s = self[index]
     return nil if nil.equal?(s)
     Primitive.rb_int_parse_lenient(s, base)
   end

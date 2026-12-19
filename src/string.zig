@@ -438,8 +438,6 @@ pub const RString = extern struct {
         return (try parseInteger(rt, str, base, strict.isTruthy())) orelse Value.qnil;
     }
 
-    /// `to_i`, except nil when no number starts the string, as CRuby's lenient
-    /// `rb_int_parse_cstr` does for `MatchData#integer_at`.
     pub fn builtinIntParseLenient(rt: *Runtime, str: Value, base_arg: Value) Error!Value {
         const base = try toIndex(rt, base_arg);
         if (base < 0 or base == 1 or base > 36) return rt.raisef(rt.eArgumentError, "invalid radix {d}", .{base});
@@ -447,9 +445,6 @@ pub const RString = extern struct {
         return (try parseInteger(rt, str, base, false)).?;
     }
 
-    /// CRuby's lenient parse up to its first digit: running out of input while
-    /// skipping spaces, a sign or a base prefix is no number, and so is a first
-    /// character that isn't a digit when nothing came before it.
     fn startsNumber(bytes: []const u8, base_arg: u8) bool {
         var s = bytes;
         while (s.len > 0 and std.ascii.isWhitespace(s[0])) {

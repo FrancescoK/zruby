@@ -17,5 +17,6 @@ class TestMatchDataIntegerAt < ZRuby::TestCase
     assert_nil m.integer_at(5)
     assert_equal 1, m.integer_at(0, 2.9)
     assert_raise(ArgumentError) { m.integer_at(0, 37) }
+    assert_raise(IndexError) { /(?<a>\d)/.match("1").integer_at(:missing, -1) }
   end
 end
