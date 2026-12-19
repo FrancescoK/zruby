@@ -298,6 +298,9 @@ pub const Function = struct {
     owns_origins: bool = false,
 
     pooled_names: []const []const u8 = &.{},
+    /// Literal symbol names seen in `&:sym` or `:sym.to_proc` across this compile unit,
+    /// attached to the root `Function` so load time can prebuild their fast blocks.
+    sym_procs: []const []const u8 = &.{},
 
     /// The graph after each pass, when the compile asked for it.
     pass_log: ?*PassLog = null,
@@ -1986,6 +1989,9 @@ pub const Function = struct {
 
         for (self.pooled_names) |name| self.mem.free(name);
         self.mem.free(self.pooled_names);
+
+        for (self.sym_procs) |name| self.mem.free(name);
+        self.mem.free(self.sym_procs);
 
         for (self.blocks) |blk| {
             blk.deinit(self.mem);

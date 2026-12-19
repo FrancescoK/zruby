@@ -1121,6 +1121,14 @@ pub const RBlock = struct {
         self.header.bits.payload.block.isolated = 1;
     }
 
+    pub fn isSymbolProc(self: *const RBlock) bool {
+        return self.header.bits.payload.block.symbol_proc == 1;
+    }
+
+    pub fn markSymbolProc(self: *RBlock) void {
+        self.header.bits.payload.block.symbol_proc = 1;
+    }
+
     fn procLambdaP(_: *Runtime, self: Value) Value {
         return Value.fromBool(self.cast(RBlock).isLambda());
     }

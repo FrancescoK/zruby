@@ -91,7 +91,7 @@ class Proc
   def parameters lambda: nil
     m = Primitive.rb_getiv(self, :__method__)
     return m.parameters unless m.nil?
-    return [[:req], [:rest]] if Primitive.rb_getiv(self, :__symbol__)
+    return [[:req], [:rest]] if Primitive.rb_is_symbol_proc(self)
     Primitive.rb_proc_parameters(self, lambda.nil? ? lambda? : lambda)
   end
 
@@ -107,7 +107,7 @@ class Proc
   def source_location
     m = Primitive.rb_getiv(self, :__method__)
     return m.source_location unless m.nil?
-    return nil if Primitive.rb_getiv(self, :__symbol__)
+    return nil if Primitive.rb_is_symbol_proc(self)
     Primitive.rb_proc_source_location(self)
   end
 

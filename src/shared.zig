@@ -25,6 +25,7 @@ pub const Shared = struct {
     main_ractor: ?*RactorState = null,
 
     symbols: symbol.SymbolTable = .{ .preset = &symbol.builtin_preset },
+    sym_fast: symbol.SymbolFastLut = .{},
     shapes: ShapeTree,
     // A `WeakList` of the classes used in the shape tree.
     bound_type_classes: Value = Value.absent,
@@ -147,6 +148,7 @@ pub const Shared = struct {
         }
         self.forEachValueField(ctx, visit);
         self.symbols.forEachRoot(ctx, visit);
+        self.sym_fast.forEachRoot(ctx, visit);
         self.c_handles.forEachRoot(ctx, visit);
     }
 
@@ -291,6 +293,7 @@ pub const Shared = struct {
         self.ractor_states.deinit(mem);
         if (self.environ_initialized) self.environ_map.deinit();
         self.transcoders.deinit(mem);
+        self.sym_fast.deinit(mem);
         self.symbols.deinit(mem);
         self.shapes.deinit(mem);
         mem.destroy(self);

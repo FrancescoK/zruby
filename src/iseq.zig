@@ -92,17 +92,22 @@ pub const RCallInfo = struct {
     kw_len: u16,
 
     pub fn init(mem: *Heap, ci: CallInfo, kw_names: []const SymbolId) !Value {
-        const cell = try mem.allocCell(RCallInfo.cellSize(kw_names.len));
+        const obj = try initUnfilled(mem, ci, kw_names.len);
+        @memcpy(obj.kwNames(), kw_names);
+        return Value.fromHeapPtr(obj);
+    }
+
+    pub fn initUnfilled(mem: *Heap, ci: CallInfo, kw_len: usize) !*RCallInfo {
+        const cell = try mem.allocCell(RCallInfo.cellSize(kw_len));
         const obj: *RCallInfo = @ptrCast(cell.ptr);
         obj.* = .{
             .header = .{ .bits = .{ .layout = .call_info } },
             .name = ci.name,
             .argc = ci.argc,
             .flags = ci.flags,
-            .kw_len = @intCast(kw_names.len),
+            .kw_len = @intCast(kw_len),
         };
-        @memcpy(obj.kwNames(), kw_names);
-        return Value.fromHeapPtr(obj);
+        return obj;
     }
 
     pub fn cellSize(kw_len: usize) usize {
@@ -197,6 +202,14 @@ pub const RISeq = extern struct {
         std.debug.assert(@offsetOf(Self, "header") == 0);
     }
 
+    pub const DirectCounts = struct {
+        sym_len: usize,
+        local_len: usize,
+        outer_len: usize,
+        outer_write_len: usize,
+        reassigned_len: usize,
+    };
+
     pub fn init(
         rt: *Runtime,
         name: SymbolId,
@@ -222,31 +235,88 @@ pub const RISeq = extern struct {
         const origin_path: SymbolId = if (origins.program.len == 0) @fromBackingInt(0) else try rt.intern(origins.path);
         const absolute_path: SymbolId = if (std.mem.startsWith(u8, origins.path, "(eval at ")) @fromBackingInt(0) else origin_path;
 
+        const obj = try initUnfilled(
+            rt,
+            name,
+            origin_path,
+            absolute_path,
+            words,
+            k.get(),
+            c.get(),
+            catches,
+            ci.get(),
+            kw.get(),
+            origins.program,
+            origins.node_program,
+            .{
+                .sym_len = symbols.len,
+                .local_len = meta.locals.len,
+                .outer_len = meta.outer_vars.len,
+                .outer_write_len = meta.outer_writes.len,
+                .reassigned_len = meta.reassigned.len,
+            },
+            meta,
+            cls.get(),
+        );
+        @memcpy(obj.symbolIds(), symbols);
+        @memcpy(obj.localIds(), meta.locals);
+        @memcpy(obj.outerIds(), meta.outer_vars);
+        @memcpy(obj.outerWriteIds(), meta.outer_writes);
+        @memcpy(obj.reassignedIds(), meta.reassigned);
+        return Value.fromHeapPtr(obj);
+    }
+
+    /// Allocate an `RISeq` whose inline `SymbolId` tables will be populated directly
+    /// by the caller (used by `iseq_binary.load` to avoid temporary `[]SymbolId` buffers).
+    pub fn initUnfilled(
+        rt: *Runtime,
+        name: SymbolId,
+        origin_path: SymbolId,
+        absolute_path: SymbolId,
+        words: []const u64,
+        consts: Value,
+        children: Value,
+        catches: []const CatchEntry,
+        call_infos: Value,
+        kw_names: Value,
+        origin_prog: []const u8,
+        node_prog: []const u8,
+        counts: DirectCounts,
+        meta: Meta,
+        class: Value,
+    ) !*RISeq {
+        const scope = rt.newScope();
+        defer scope.release();
+        const k = scope.holdRef(consts);
+        const c = scope.holdRef(children);
+        const ci = scope.holdRef(call_infos);
+        const kw = scope.holdRef(kw_names);
+        const cls = scope.holdRef(class);
+
         const cell = try rt.heap.allocCell(RISeq.cellSize(
             words.len,
             catches.len,
-            symbols.len,
-            meta.locals.len + meta.outer_vars.len + meta.outer_writes.len + meta.reassigned.len,
-            origins.program.len,
-            origins.node_program.len,
+            counts.sym_len,
+            counts.local_len + counts.outer_len + counts.outer_write_len + counts.reassigned_len,
+            origin_prog.len,
+            node_prog.len,
         ));
         const obj: *RISeq = @ptrCast(cell.ptr);
-        // The three reference slots default to `absent`, so the cell is traceable
-        // from here on even though the stores below have not happened yet.
+        // The reference slots default to `absent`, so the cell is traceable from here on.
         obj.* = .{
             .header = .{ .bits = .{ .layout = .iseq }, .class = cls.get() },
             .name = name,
             .origin_path = origin_path,
             .absolute_path = absolute_path,
-            .sym_len = @intCast(symbols.len),
+            .sym_len = @intCast(counts.sym_len),
             .catch_len = @intCast(catches.len),
-            .origin_len = @intCast(origins.program.len),
-            .node_len = @intCast(origins.node_program.len),
+            .origin_len = @intCast(origin_prog.len),
+            .node_len = @intCast(node_prog.len),
             .arity = meta.arity,
-            .local_len = @intCast(meta.locals.len),
-            .outer_len = @intCast(meta.outer_vars.len),
-            .outer_write_len = @intCast(meta.outer_writes.len),
-            .reassigned_len = @intCast(meta.reassigned.len),
+            .local_len = @intCast(counts.local_len),
+            .outer_len = @intCast(counts.outer_len),
+            .outer_write_len = @intCast(counts.outer_write_len),
+            .reassigned_len = @intCast(counts.reassigned_len),
             .locals_in_env = meta.locals_in_env,
             .locals_escape = meta.locals_escape,
             .is_method = meta.is_method,
@@ -262,18 +332,13 @@ pub const RISeq = extern struct {
         };
         @memcpy(obj.insns(), words);
         @memcpy(obj.catchTable(), catches);
-        @memcpy(obj.symbolIds(), symbols);
-        @memcpy(obj.localIds(), meta.locals);
-        @memcpy(obj.outerIds(), meta.outer_vars);
-        @memcpy(obj.outerWriteIds(), meta.outer_writes);
-        @memcpy(obj.reassignedIds(), meta.reassigned);
-        @memcpy(obj.originProgram(), origins.program);
-        @memcpy(obj.nodeProgram(), origins.node_program);
+        @memcpy(obj.originProgram(), origin_prog);
+        @memcpy(obj.nodeProgram(), node_prog);
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.consts, k.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.children, c.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.call_infos, ci.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.kw_names, kw.get());
-        return Value.fromHeapPtr(obj);
+        return obj;
     }
 
     /// Total cell size for the five inline regions, aligned for the next object.

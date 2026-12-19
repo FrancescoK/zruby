@@ -364,7 +364,7 @@ fn lookupHash(
         hash_h.* = scope.holdRef(h);
     }
     const h = hash_h.*.?;
-    const key_id = try rt.internWithEncoding(name, fmt_enc);
+    const key_id = try rt.internDynamicWithEncoding(name, fmt_enc);
     const key_sym = Value.fromSymbolId(key_id);
     if (try h.get().cast(RHash).get(rt, key_sym)) |val| return val;
     const default_val = try RHash.aref(rt, h.get(), key_sym);

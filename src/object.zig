@@ -443,7 +443,7 @@ pub const ObjectHeader = extern struct {
         /// change; the source string keeps the literal's own encoding.
         regexp: bitpack struct(u16) { options: u8, enc: encoding.Enc },
         bignum: bitpack struct(u16) { negative: u1, _rest: u15 = 0 },
-        block: bitpack struct(u16) { lambda: u1 = 0, proc: u1 = 0, isolated: u1 = 0, _rest: u13 = 0 },
+        block: bitpack struct(u16) { lambda: u1 = 0, proc: u1 = 0, isolated: u1 = 0, symbol_proc: u1 = 0, _rest: u12 = 0 },
         data: bitpack struct(u16) { cext: u1 = 0, user_flags: u15 = 0 },
     };
 

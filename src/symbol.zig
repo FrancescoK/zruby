@@ -5,6 +5,26 @@ const Value = @import("value.zig").Value;
 /// Interned symbol identifier. The named variants occupy fixed ids `0..known_names.len`
 /// in `builtin_preset`, so VM code can `switch` on or compare well-known symbols directly
 /// without string lookups or per-`Runtime` `id_*` fields.
+///
+/// SymbolId (u32):
+///
+///   31  29 28 27                                               0
+///  +------+--+--------------------------------------------------+
+///  | 000  | D|                     index (28b)                  |
+///  +------+--+--------------------------------------------------+
+///     |     |                        |
+///     |     |                        +-- D=0 (static):  0..known_names..preset..staticCount
+///     |     |                            D=1 (dynamic): 0..dynamicCount
+///     |     +-- dynamic_bit (1 << 28): 0 = static, 1 = dynamic
+///     +-- always 0 so every SymbolId fits in shape.Edge's 29-bit ivar payload
+///
+/// Inside a 64-bit Value ((id << 8) | 0x0c):
+///
+///   63             40 39       37 36 35                       8 7        0
+///  +-----------------+-----------+--+--------------------------+----------+
+///  |       0         |    000    | D|        index (28b)       |   0x0c   |
+///  +-----------------+-----------+--+--------------------------+----------+
+///                     \_______________ SymbolId ______________/  SYMBOL_TAG
 pub const SymbolId = enum(u32) {
     // Core protocol / VM dispatch ids
     initialize,
@@ -70,8 +90,35 @@ pub const SymbolId = enum(u32) {
 
     _,
 
+    /// Bit 28 distinguishes dynamic symbols from dense static IDs while keeping
+    /// every `SymbolId` within `shape.Edge`'s 29-bit ivar payload.
+    pub const dynamic_bit: u32 = 1 << 28;
+
     pub fn toValue(self: SymbolId) Value {
         return Value.fromSymbolId(self);
+    }
+
+    pub inline fn isStatic(self: SymbolId) bool {
+        return (@backingInt(self) & dynamic_bit) == 0;
+    }
+
+    pub inline fn isDynamic(self: SymbolId) bool {
+        return (@backingInt(self) & dynamic_bit) != 0;
+    }
+
+    pub inline fn staticIndex(self: SymbolId) u32 {
+        std.debug.assert(self.isStatic());
+        return @backingInt(self);
+    }
+
+    pub inline fn dynamicIndex(self: SymbolId) u32 {
+        std.debug.assert(self.isDynamic());
+        return @backingInt(self) & ~dynamic_bit;
+    }
+
+    pub inline fn fromDynamicIndex(idx: u32) SymbolId {
+        std.debug.assert(idx < dynamic_bit);
+        return @fromBackingInt(dynamic_bit | idx);
     }
 };
 
@@ -138,15 +185,20 @@ pub const builtin_preset: Preset = .fromList(&known_names, @embedFile("builtin_s
 const no_preset: Preset = .{};
 
 /// Interned names. Lookups never lock: ids only ever get added, and an entry never
-/// moves once written. Adding a name takes `lock`.
+/// moves once written. Adding a name takes `lock`. Static ids (preset + source) stay
+/// dense from 0; dynamic ids (runtime `to_sym`, etc.) carry `SymbolId.dynamic_bit`.
 pub const SymbolTable = struct {
     preset: *const Preset = &no_preset,
-    /// Entries by id, preset ids included, in chunks that never move: chunk `k`
+    /// Static entries by id, preset ids included, in chunks that never move: chunk `k`
     /// holds `chunk_base << k` entries.
     chunks: [chunk_count]std.atomic.Value(?[*]Entry) = @splat(.init(null)),
-    /// Ids handed out past `preset`. Published after the entry is written.
+    /// Dynamic entries by `id.dynamicIndex()`, in the same chunk layout.
+    dynamic_chunks: [chunk_count]std.atomic.Value(?[*]Entry) = @splat(.init(null)),
+    /// Static ids handed out past `preset`. Published after the entry is written.
     added: std.atomic.Value(u32) = .init(0),
-    /// name -> id for the names past `preset`.
+    /// Dynamic ids handed out. Published after the entry is written.
+    dynamic_added: std.atomic.Value(u32) = .init(0),
+    /// name -> encoded slot for non-preset names (both static and dynamic).
     index: std.atomic.Value(?*Index) = .init(null),
     /// Indexes a grow replaced. A reader may still be probing one, so they live
     /// until `deinit`; each is half the size of the next.
@@ -164,9 +216,11 @@ pub const SymbolTable = struct {
     };
 
     const chunk_base: usize = 512;
-    const chunk_count = 32 - std.math.log2_int(usize, chunk_base);
+    const chunk_count = 29 - std.math.log2_int(usize, chunk_base);
+    const max_index: usize = SymbolId.dynamic_bit - 1;
 
-    /// Open addressing over ids + 1; 0 is an empty slot.
+    /// Open addressing over encoded slots: 0 is empty; static `i` is `i + 1`,
+    /// dynamic `i` is `SymbolId.dynamic_bit | (i + 1)`.
     const Index = struct {
         slots: []std.atomic.Value(u32),
 
@@ -184,10 +238,29 @@ pub const SymbolTable = struct {
         }
     };
 
+    inline fn encodeSlot(id: SymbolId) u32 {
+        return if (id.isDynamic())
+            SymbolId.dynamic_bit | (id.dynamicIndex() + 1)
+        else
+            id.staticIndex() + 1;
+    }
+
+    inline fn decodeSlot(v: u32) SymbolId {
+        std.debug.assert(v != 0);
+        return if ((v & SymbolId.dynamic_bit) != 0)
+            SymbolId.fromDynamicIndex((v & ~SymbolId.dynamic_bit) - 1)
+        else
+            @fromBackingInt(v - 1);
+    }
+
     pub fn deinit(self: *SymbolTable, mem: Allocator) void {
         const preset = self.preset.names.len;
-        for (preset..self.count()) |i| mem.free(self.entryAt(i).bytes);
+        for (preset..self.staticCount()) |i| mem.free(entryAtChunks(&self.chunks, i).bytes);
+        for (0..self.dynamicCount()) |i| mem.free(entryAtChunks(&self.dynamic_chunks, i).bytes);
         for (&self.chunks, 0..) |*c, k| {
+            if (c.raw) |p| mem.free(p[0 .. chunk_base << @intCast(k)]);
+        }
+        for (&self.dynamic_chunks, 0..) |*c, k| {
             if (c.raw) |p| mem.free(p[0 .. chunk_base << @intCast(k)]);
         }
         if (self.index.raw) |x| x.destroy(mem);
@@ -195,16 +268,32 @@ pub const SymbolTable = struct {
         self.retired.deinit(mem);
     }
 
-    /// Interns `name` with no String. For an ASCII name, or a table outside any
-    /// runtime; `Runtime.intern` makes the String a non-ASCII name needs.
+    /// Interns `name` as a static symbol with no String. For an ASCII name, or a table
+    /// outside any runtime; `Runtime.intern` makes the String a non-ASCII name needs.
     pub fn intern(self: *SymbolTable, mem: Allocator, name: []const u8) !SymbolId {
         if (self.lookup(name)) |id| return id;
         return self.insert(mem, try mem.dupe(u8, name), Value.absent);
     }
 
-    /// Adds `owned`, which the table takes, with `str` as its String, unless another
-    /// thread added it first: then `owned` is freed and that id returned.
+    /// Interns `name` as a dynamic symbol unless already present (preserving static
+    /// identity when a static symbol with the same name exists).
+    pub fn internDynamic(self: *SymbolTable, mem: Allocator, name: []const u8) !SymbolId {
+        if (self.lookup(name)) |id| return id;
+        return self.insertDynamic(mem, try mem.dupe(u8, name), Value.absent);
+    }
+
+    /// Adds `owned` as a static symbol, which the table takes, with `str` as its String,
+    /// unless another thread added it first: then `owned` is freed and that id returned.
     pub fn insert(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value) !SymbolId {
+        return self.insertKind(mem, owned, str, false);
+    }
+
+    /// Adds `owned` as a dynamic symbol unless already present.
+    pub fn insertDynamic(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value) !SymbolId {
+        return self.insertKind(mem, owned, str, true);
+    }
+
+    fn insertKind(self: *SymbolTable, mem: Allocator, owned: []const u8, str: Value, dynamic: bool) !SymbolId {
         errdefer mem.free(owned);
         self.acquire();
         defer self.lock.unlock();
@@ -212,46 +301,67 @@ pub const SymbolTable = struct {
             mem.free(owned);
             return id;
         }
-        const i = self.count();
-        if (i >= std.math.maxInt(u32)) return error.OutOfMemory;
         const index = try self.reserveIndex(mem);
-        const e = try self.ensureEntry(mem, i);
+        if (dynamic) {
+            const i: usize = self.dynamic_added.raw;
+            if (i >= max_index) return error.OutOfMemory;
+            const e = try ensureEntryIn(&self.dynamic_chunks, mem, i);
+            e.bytes = owned;
+            e.str.store(str, .monotonic);
+            const id = SymbolId.fromDynamicIndex(@intCast(i));
+            self.dynamic_added.store(@intCast(i + 1), .release);
+            put(index, owned, id);
+            return id;
+        }
+        const i = self.preset.names.len + self.added.raw;
+        if (i >= max_index) return error.OutOfMemory;
+        const e = try ensureEntryIn(&self.chunks, mem, i);
         e.bytes = owned;
         e.str.store(str, .monotonic);
+        const id: SymbolId = @fromBackingInt(@intCast(i));
         self.added.store(@intCast(i + 1 - self.preset.names.len), .release);
-        put(index, owned, @intCast(i));
-        return @fromBackingInt(@intCast(i));
+        put(index, owned, id);
+        return id;
     }
 
     pub fn nameOf(self: *const SymbolTable, id: SymbolId) []const u8 {
         std.debug.assert(self.isInterned(id));
-        const i: usize = @backingInt(id);
+        if (id.isDynamic()) return entryAtChunks(&self.dynamic_chunks, id.dynamicIndex()).bytes;
+        const i: usize = id.staticIndex();
         const preset = self.preset.names;
-        return if (i < preset.len) preset[i] else self.entryAt(i).bytes;
+        return if (i < preset.len) preset[i] else entryAtChunks(&self.chunks, i).bytes;
     }
 
     /// The symbol's String, or null when none has been made yet.
     pub fn stringOf(self: *const SymbolTable, id: SymbolId) ?Value {
         std.debug.assert(self.isInterned(id));
-        const c = self.chunks[chunkOf(@backingInt(id)).k].load(.acquire) orelse return null;
-        const v = c[chunkOf(@backingInt(id)).off].str.load(.acquire);
+        const chunks = if (id.isDynamic()) &self.dynamic_chunks else &self.chunks;
+        const idx: usize = if (id.isDynamic()) id.dynamicIndex() else id.staticIndex();
+        const at = chunkOf(idx);
+        const c = chunks[at.k].load(.acquire) orelse return null;
+        const v = c[at.off].str.load(.acquire);
         return if (v == Value.absent) null else v;
     }
 
     /// Records `str` as the symbol's String unless one is already there, and returns
     /// whichever won.
     pub fn publishString(self: *SymbolTable, mem: Allocator, id: SymbolId, str: Value) !Value {
-        const i: usize = @backingInt(id);
-        const e = if (self.chunks[chunkOf(i).k].load(.acquire)) |c| &c[chunkOf(i).off] else blk: {
+        const chunks = if (id.isDynamic()) &self.dynamic_chunks else &self.chunks;
+        const idx: usize = if (id.isDynamic()) id.dynamicIndex() else id.staticIndex();
+        const at = chunkOf(idx);
+        const e = if (chunks[at.k].load(.acquire)) |c| &c[at.off] else blk: {
             self.acquire();
             defer self.lock.unlock();
-            break :blk try self.ensureEntry(mem, i);
+            break :blk try ensureEntryIn(chunks, mem, idx);
         };
         return e.str.cmpxchgStrong(Value.absent, str, .acq_rel, .acquire) orelse str;
     }
 
     pub fn isInterned(self: *const SymbolTable, id: SymbolId) bool {
-        return @backingInt(id) < self.count();
+        return if (id.isDynamic())
+            id.dynamicIndex() < self.dynamicCount()
+        else
+            id.staticIndex() < self.staticCount();
     }
 
     pub fn lookup(self: *const SymbolTable, name: []const u8) ?SymbolId {
@@ -262,17 +372,36 @@ pub const SymbolTable = struct {
         while (true) : (at = (at + 1) & mask) {
             const v = index.slots[at].load(.acquire);
             if (v == 0) return null;
-            if (std.mem.eql(u8, self.entryAt(v - 1).bytes, name)) return @fromBackingInt(v - 1);
+            const id = decodeSlot(v);
+            const bytes = if (id.isDynamic())
+                entryAtChunks(&self.dynamic_chunks, id.dynamicIndex()).bytes
+            else
+                entryAtChunks(&self.chunks, id.staticIndex()).bytes;
+            if (std.mem.eql(u8, bytes, name)) return id;
         }
     }
 
-    pub fn count(self: *const SymbolTable) usize {
+    pub fn staticCount(self: *const SymbolTable) usize {
         return self.preset.names.len + self.added.load(.acquire);
+    }
+
+    pub fn dynamicCount(self: *const SymbolTable) usize {
+        return self.dynamic_added.load(.acquire);
+    }
+
+    pub fn count(self: *const SymbolTable) usize {
+        return self.staticCount() + self.dynamicCount();
     }
 
     /// Visits each symbol's String as a root slot.
     pub fn forEachRoot(self: *SymbolTable, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
         for (&self.chunks, 0..) |*c, k| {
+            const p = c.raw orelse continue;
+            for (p[0 .. chunk_base << @intCast(k)]) |*e| {
+                if (e.str.raw.isHeapObject()) visit(ctx, &e.str.raw);
+            }
+        }
+        for (&self.dynamic_chunks, 0..) |*c, k| {
             const p = c.raw orelse continue;
             for (p[0 .. chunk_base << @intCast(k)]) |*e| {
                 if (e.str.raw.isHeapObject()) visit(ctx, &e.str.raw);
@@ -290,25 +419,27 @@ pub const SymbolTable = struct {
         return .{ .k = k, .off = j - (chunk_base << @intCast(k)) };
     }
 
-    fn entryAt(self: *const SymbolTable, i: usize) *Entry {
+    fn entryAtChunks(chunks: *const [chunk_count]std.atomic.Value(?[*]Entry), i: usize) *Entry {
         const at = chunkOf(i);
-        return &self.chunks[at.k].load(.acquire).?[at.off];
+        return &chunks[at.k].load(.acquire).?[at.off];
     }
 
     /// Under `lock`.
-    fn ensureEntry(self: *SymbolTable, mem: Allocator, i: usize) !*Entry {
+    fn ensureEntryIn(chunks: *[chunk_count]std.atomic.Value(?[*]Entry), mem: Allocator, i: usize) !*Entry {
         const at = chunkOf(i);
-        if (self.chunks[at.k].raw) |c| return &c[at.off];
+        if (chunks[at.k].raw) |c| return &c[at.off];
         const c = try mem.alloc(Entry, chunk_base << @intCast(at.k));
         @memset(c, .{});
-        self.chunks[at.k].store(c.ptr, .release);
+        chunks[at.k].store(c.ptr, .release);
         return &c[at.off];
     }
 
     /// Under `lock`: an index with room for one more name, grown and republished
     /// first if it is half full.
     fn reserveIndex(self: *SymbolTable, mem: Allocator) !*Index {
-        const names = self.added.raw;
+        const static_added: usize = self.added.raw;
+        const dyn_added: usize = self.dynamic_added.raw;
+        const names = static_added + dyn_added;
         if (self.index.raw) |x| {
             if ((names + 1) * 2 <= x.slots.len) return x;
         }
@@ -319,21 +450,118 @@ pub const SymbolTable = struct {
         errdefer grown.destroy(mem);
         if (old != null) try self.retired.ensureUnusedCapacity(mem, 1);
         const preset = self.preset.names.len;
-        for (preset..preset + names) |i| put(grown, self.entryAt(i).bytes, @intCast(i));
+        for (preset..preset + static_added) |i| {
+            put(grown, entryAtChunks(&self.chunks, i).bytes, @fromBackingInt(@intCast(i)));
+        }
+        for (0..dyn_added) |i| {
+            put(grown, entryAtChunks(&self.dynamic_chunks, i).bytes, SymbolId.fromDynamicIndex(@intCast(i)));
+        }
         self.index.store(grown, .release);
         if (old) |x| self.retired.appendAssumeCapacity(x);
         return grown;
     }
 
-    fn put(index: *Index, name: []const u8, id: u32) void {
+    fn put(index: *Index, name: []const u8, id: SymbolId) void {
         const mask = index.slots.len - 1;
         var at = hashOf(name) & mask;
         while (index.slots[at].raw != 0) at = (at + 1) & mask;
-        index.slots[at].store(id + 1, .release);
+        index.slots[at].store(encodeSlot(id), .release);
     }
 
     fn hashOf(name: []const u8) usize {
         return @truncate(std.hash.Wyhash.hash(0, name));
+    }
+};
+
+/// Process-wide, lock-free 2-level paged LUT mapping static `SymbolId`s that appear
+/// as literal `&:sym` / `:sym.to_proc` to their prebuilt 1-arg and 2-arg fast
+/// `RBlock`s. Populated at ISeq load time; readers take no lock across Ractors
+/// but we do need to lock on insert because you can load code in a Ractor
+/// after boot
+pub const SymbolFastLut = struct {
+    const page_shift = 6;
+    const page_syms = 1 << page_shift;
+    const Page = [page_syms][2]std.atomic.Value(Value);
+
+    const dir_base: usize = 64;
+    const dir_chunk_count = (29 - page_shift) - std.math.log2_int(usize, dir_base);
+
+    dir_chunks: [dir_chunk_count]std.atomic.Value(?[*]std.atomic.Value(?*Page)) = @splat(.init(null)),
+    /// Serializes directory-chunk and page creation in `publish` when Ractors
+    /// concurrently load new ISeqs (`eval`/`require`); `get` never locks.
+    lock: std.atomic.Mutex = .unlocked,
+
+    pub inline fn get(self: *const SymbolFastLut, id: SymbolId, comptime arity: u8) ?Value {
+        comptime std.debug.assert(arity == 1 or arity == 2);
+        if (!id.isStatic()) return null;
+        const idx: usize = id.staticIndex();
+        const at = dirChunkOf(idx >> page_shift);
+        const chunk = self.dir_chunks[at.k].load(.acquire) orelse return null;
+        const page = chunk[at.off].load(.acquire) orelse return null;
+        const v = page[idx & (page_syms - 1)][arity - 1].load(.acquire);
+        return if (v.isHeapObject()) v else null;
+    }
+
+    pub fn publish(self: *SymbolFastLut, mem: Allocator, id: SymbolId, fast1: Value, fast2: Value) !void {
+        std.debug.assert(id.isStatic());
+        std.debug.assert(fast1.isHeapObject() and fast2.isHeapObject());
+        const idx: usize = id.staticIndex();
+        const at = dirChunkOf(idx >> page_shift);
+        const slot = idx & (page_syms - 1);
+
+        self.acquire();
+        defer self.lock.unlock();
+
+        const chunk = self.dir_chunks[at.k].raw orelse blk: {
+            const c = try mem.alloc(std.atomic.Value(?*Page), dir_base << @intCast(at.k));
+            @memset(c, .init(null));
+            self.dir_chunks[at.k].store(c.ptr, .release);
+            break :blk c.ptr;
+        };
+        const page = chunk[at.off].raw orelse blk: {
+            const p = try mem.create(Page);
+            for (p) |*pair| pair.* = .{ .init(Value.absent), .init(Value.absent) };
+            chunk[at.off].store(p, .release);
+            break :blk p;
+        };
+        if (page[slot][0].raw.isHeapObject()) return;
+        page[slot][1].store(fast2, .release);
+        page[slot][0].store(fast1, .release);
+    }
+
+    pub fn forEachRoot(self: *SymbolFastLut, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        for (&self.dir_chunks, 0..) |*c, k| {
+            const chunk = c.raw orelse continue;
+            for (chunk[0 .. dir_base << @intCast(k)]) |*p| {
+                const page = p.raw orelse continue;
+                for (page) |*pair| {
+                    if (pair[0].raw.isHeapObject()) visit(ctx, &pair[0].raw);
+                    if (pair[1].raw.isHeapObject()) visit(ctx, &pair[1].raw);
+                }
+            }
+        }
+    }
+
+    pub fn deinit(self: *SymbolFastLut, mem: Allocator) void {
+        for (&self.dir_chunks, 0..) |*c, k| {
+            const chunk = c.raw orelse continue;
+            const slice = chunk[0 .. dir_base << @intCast(k)];
+            for (slice) |*p| {
+                if (p.raw) |page| mem.destroy(page);
+            }
+            mem.free(slice);
+        }
+    }
+
+    fn acquire(self: *SymbolFastLut) void {
+        while (!self.lock.tryLock()) std.Thread.yield() catch {};
+    }
+
+    inline fn dirChunkOf(page_idx: usize) struct { k: usize, off: usize } {
+        if (page_idx < dir_base) return .{ .k = 0, .off = page_idx };
+        const j = page_idx + dir_base;
+        const k = std.math.log2_int(usize, j) - std.math.log2_int(usize, dir_base);
+        return .{ .k = k, .off = j - (dir_base << @intCast(k)) };
     }
 };
 
@@ -536,4 +764,132 @@ test "well-known SymbolIds occupy fixed prefix of builtin_preset with no duplica
         try testing.expectEqual(id, try rt.intern(expected));
         try testing.expectEqualStrings(expected, rt.shared.symbols.nameOf(id));
     }
+}
+
+test "static and dynamic symbols stay separated while preserving Ruby identity" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+
+    // Warm up `evalString` so its `"-e"` origin path is already interned.
+    _ = try vm.evalString(mem, "nil");
+
+    const static_before = rt.shared.symbols.staticCount();
+    const dyn_before = rt.shared.symbols.dynamicCount();
+
+    const s_lit = try vm.evalString(mem, ":static_sym_test_unique");
+    try testing.expect(s_lit.toSymbolId().isStatic());
+    try testing.expectEqual(static_before + 1, rt.shared.symbols.staticCount());
+    try testing.expectEqual(dyn_before, rt.shared.symbols.dynamicCount());
+
+    // Converting a String with the same name returns the existing static symbol.
+    const s_same = try vm.evalString(mem, "\"static_sym_test_unique\".to_sym");
+    try testing.expectEqual(s_lit, s_same);
+    try testing.expect(s_same.toSymbolId().isStatic());
+
+    // A brand-new runtime String#to_sym or interpolated symbol produces a dynamic symbol without growing staticCount.
+    const s_dyn = try vm.evalString(mem, "(\"dyn_sym_test_\" + \"123\").to_sym");
+    try testing.expect(s_dyn.toSymbolId().isDynamic());
+    const s_interp = try vm.evalString(mem, "n = 456; :\"interp_sym_test_#{n}\"");
+    try testing.expect(s_interp.toSymbolId().isDynamic());
+    try testing.expectEqual(static_before + 1, rt.shared.symbols.staticCount());
+    try testing.expectEqual(dyn_before + 2, rt.shared.symbols.dynamicCount());
+
+    // Later source referencing the same name preserves identity (`equal?`) with the dynamic symbol.
+    const eq = try vm.evalString(mem, "d = (\"dyn_sym_test_\" + \"123\").to_sym; e = eval(\":dyn_sym_test_123\"); [d.equal?(e), Symbol.all_symbols.include?(d), Symbol.all_symbols.include?(:static_sym_test_unique), d.to_s].inspect");
+    try testing.expectEqualStrings("[true, true, true, \"dyn_sym_test_123\"]", eq.cast(RString).slice());
+
+    // Dynamic symbols survive index growth and GC without growing staticCount.
+    _ = try vm.evalString(mem,
+        \\def make_dyn_syms count
+        \\  out = []
+        \\  i = 0
+        \\  while i < count
+        \\    out << "bulk_dyn_sym_#{i}".to_sym
+        \\    i += 1
+        \\  end
+        \\  out
+        \\end
+        \\make_dyn_syms(0)
+    );
+    const static_after_def = rt.shared.symbols.staticCount();
+    const dyn_before_bulk = rt.shared.symbols.dynamicCount();
+    const many = try vm.evalString(mem,
+        \\a = make_dyn_syms(600)
+        \\GC.start
+        \\[a[0].to_s, a[599].to_s, a[0].equal?("bulk_dyn_sym_0".to_sym), a.length].inspect
+    );
+    try testing.expectEqualStrings("[\"bulk_dyn_sym_0\", \"bulk_dyn_sym_599\", true, 600]", many.cast(RString).slice());
+    try testing.expectEqual(static_after_def, rt.shared.symbols.staticCount());
+    try testing.expectEqual(dyn_before_bulk + 600, rt.shared.symbols.dynamicCount());
+
+    // Dynamic symbol names work as ivar shape edges (fitting in Edge's u29 payload).
+    const iv = try vm.evalString(mem,
+        \\o = Object.new
+        \\name = "@dyn_ivar_#{123}"
+        \\o.instance_variable_set(name, 99)
+        \\[o.instance_variable_get(name), o.instance_variables.first.to_s].inspect
+    );
+    try testing.expectEqualStrings("[99, \"@dyn_ivar_123\"]", iv.cast(RString).slice());
+}
+
+test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites only" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const rt = vm.runtime();
+    const RBlock = @import("method.zig").RBlock;
+    const ArrayBuffer = @import("array.zig").ArrayBuffer;
+    const primitive = @import("primitive.zig");
+    const Runtime = @import("runtime.zig").Runtime;
+
+    // Defining (without calling) a method with literal `&:sym` and `:sym.to_proc`
+    // populates `Shared.sym_fast` at load time, before any runtime `to_proc` call.
+    _ = try vm.evalString(mem,
+        \\def unused_sym_proc_sites
+        \\  [].map(&:compile_time_amp_sym)
+        \\  :compile_time_call_sym.to_proc
+        \\end
+    );
+    const amp_id = try rt.intern("compile_time_amp_sym");
+    const call_id = try rt.intern("compile_time_call_sym");
+    try testing.expect(amp_id.isStatic());
+    try testing.expect(call_id.isStatic());
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(amp_id, 2).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 1).?.isLayout(.block));
+    try testing.expect(rt.shared.sym_fast.get(call_id, 2).?.isLayout(.block));
+
+    // A second Ractor sees the exact same prebuilt fast blocks lock-free.
+    const rt2 = try Runtime.initRactor(rt);
+    try testing.expectEqual(rt.shared.sym_fast.get(amp_id, 1), rt2.shared.sym_fast.get(amp_id, 1));
+    try testing.expectEqual(rt.shared.sym_fast.get(amp_id, 2), rt2.shared.sym_fast.get(amp_id, 2));
+
+    // Indirect static `sym.to_proc` caches only the Ruby Proc in `Runtime.sym_proc_cache`
+    // (1 sparse page) and does not populate `Shared.sym_fast` at runtime.
+    const p_indirect = try vm.evalString(mem, "s = :indirect_only_static_sym; s.to_proc");
+    try testing.expect(p_indirect.cast(RBlock).isSymbolProc());
+    const indirect_id = try rt.intern("indirect_only_static_sym");
+    try testing.expect(indirect_id.isStatic());
+    try testing.expectEqual(p_indirect, primitive.symLutGet(rt.sym_proc_cache, indirect_id.staticIndex()));
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(indirect_id, 1));
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(indirect_id, 2));
+
+    const pages = rt.sym_proc_cache.cast(ArrayBuffer);
+    var allocated_pages: usize = 0;
+    for (pages.slice()) |entry| {
+        if (entry.isHeapObject()) allocated_pages += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), allocated_pages);
+    const dir_len_before = pages.len;
+
+    // A dynamic symbol skips both caches, even if later literal source mentions `&:name`.
+    const p_dyn = try vm.evalString(mem, "(\"dyn_to_proc_\" + \"99\").to_sym.to_proc");
+    try testing.expect(p_dyn.cast(RBlock).isSymbolProc());
+    try testing.expectEqual(dir_len_before, rt.sym_proc_cache.cast(ArrayBuffer).len);
+    _ = try vm.evalString(mem, "def late_dyn_site; [].map(&:dyn_to_proc_99); end");
+    const dyn_id = try rt.intern("dyn_to_proc_99");
+    try testing.expect(dyn_id.isDynamic());
+    try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(dyn_id, 1));
 }

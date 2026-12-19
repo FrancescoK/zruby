@@ -72,6 +72,9 @@ pub const Compiler = struct {
     names: std.AutoHashMapUnmanaged(c.pm_constant_id_t, []const u8) = .empty,
     names_owned: bool = true,
     retired_names: std.ArrayList([]const u8) = .empty,
+    sym_procs: std.ArrayList([]const u8) = .empty,
+    sym_procs_set: std.StringHashMapUnmanaged(void) = .empty,
+    sym_procs_owned: bool = true,
 
     /// The atom `self` has inside the lexical class currently being compiled, or
     /// null at the top level / inside a module. A plain builtin `def` with no
@@ -387,6 +390,11 @@ pub const Compiler = struct {
         }
         self.names.deinit(allocator);
         self.retired_names.deinit(allocator);
+        if (self.sym_procs_owned) {
+            for (self.sym_procs.items) |name| allocator.free(name);
+        }
+        self.sym_procs.deinit(allocator);
+        self.sym_procs_set.deinit(allocator);
         var finals = self.finals.keyIterator();
         while (finals.next()) |key| allocator.free(key.*);
         self.finals.deinit(allocator);
@@ -445,7 +453,19 @@ pub const Compiler = struct {
         }
         root.pooled_names = names;
         cc.names_owned = false;
+
+        root.sym_procs = try cc.sym_procs.toOwnedSlice(cc.allocator);
+        cc.sym_procs_owned = false;
         return root;
+    }
+
+    fn recordSymProc(cc: *Compiler, name: []const u8) !void {
+        if (cc.sym_procs_set.contains(name)) return;
+        try cc.sym_procs.ensureUnusedCapacity(cc.allocator, 1);
+        const duped = try cc.allocator.dupe(u8, name);
+        errdefer cc.allocator.free(duped);
+        try cc.sym_procs_set.put(cc.allocator, duped, {});
+        cc.sym_procs.appendAssumeCapacity(duped);
     }
 
     fn compileNode(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) error{ NotImplementedError, OutOfMemory, SyntaxError, TypeError, UninitializedEnvSlot }!*Insn {
@@ -1213,6 +1233,9 @@ pub const Compiler = struct {
                 const ban: *const c.pm_block_argument_node_t = @ptrCast(@alignCast(blk_node));
                 // A bare `&` passes on the method's anonymous block.
                 const expr = ban.*.expression orelse break :blk try cc.anonymousParam(scope, blk_node, "&");
+                if (c.PM_NODE_TYPE(expr) == c.PM_SYMBOL_NODE) {
+                    try cc.recordSymProc(prism.Prism.unwrapSymbol(@ptrCast(@alignCast(expr))));
+                }
                 break :blk try cc.coerceToBlock(scope, try cc.compileNode(scope, expr));
             },
             else => error.NotImplementedError,
@@ -1747,6 +1770,12 @@ pub const Compiler = struct {
                 (node.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) == 0)
             {
                 return try cc.compileStaticString(scope, @ptrCast(@alignCast(recv)));
+            };
+        }
+
+        if (node.*.arguments == null and node.*.block == null and std.mem.eql(u8, method_name, "to_proc")) {
+            if (node.*.receiver) |recv| if (c.PM_NODE_TYPE(recv) == c.PM_SYMBOL_NODE) {
+                try cc.recordSymProc(prism.Prism.unwrapSymbol(@ptrCast(@alignCast(recv))));
             };
         }
 

@@ -86,7 +86,7 @@ pub fn primitiveParse(rt: *Runtime, source: Value, error_class: Value, nesting_c
             .null => Value.qnil,
             .string, .allocated_string => |bytes| blk: {
                 const is_key = stack.ptr().len() > 0 and (try stack.ptr().get(-1)).isHash();
-                if (is_key and flags & parse_symbolize_names != 0) break :blk Value.fromSymbolId(try rt.intern(bytes));
+                if (is_key and flags & parse_symbolize_names != 0) break :blk Value.fromSymbolId(try rt.internDynamic(bytes));
                 if (flags & parse_freeze != 0) break :blk try rt.newFrozenString(bytes);
                 break :blk try rt.newString(bytes);
             },

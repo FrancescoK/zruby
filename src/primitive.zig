@@ -5,6 +5,7 @@ const Runtime = runtime.Runtime;
 const Error = runtime.Error;
 const Value = @import("value.zig").Value;
 const RArray = @import("array.zig").RArray;
+const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RObject = @import("object.zig").RObject;
 const RException = @import("exception.zig").RException;
 const RString = @import("string.zig").RString;
@@ -310,8 +311,8 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_sym_all_symbols", symAllSymbols, .initOne(.array)),
     Builtin.of("rb_sym_inspect", symInspect, .initOne(.string)),
     Builtin.of("rb_sym_key_needs_quote", symKeyNeedsQuote, .initMany(&.{ .true_, .false_ })),
-    Builtin.of("rb_sym_proc_lookup", symProcLookup, .top),
-    Builtin.of("rb_sym_proc_store", symProcStore, .top),
+    Builtin.of("rb_sym_proc_lookup", symProcLookup, .initMany(&.{ .block, .nil })).leaf(),
+    Builtin.of("rb_sym_proc_store", symProcStore, .initOne(.block)),
     Builtin.of("rb_builtin_kwsplat_merge", hash.primKwsplatMerge, .top),
     Builtin.of("rb_forward_split_kw", hash.primForwardSplitKw, .top),
     Builtin.of("rb_hash_dup", hash.primHashDup, .initOne(.hash)),
@@ -479,7 +480,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_block_inherit_refinements", @import("refinement.zig").primitiveBlockInheritRefinements, .top),
     Builtin.of("rb_respond_to_with_cref", @import("refinement.zig").primitiveRespondToWithCref, .top),
     Builtin.of("rb_call_with_cref", @import("refinement.zig").primitiveCallWithCref, .top),
-    Builtin.of("rb_is_symbol_proc", @import("refinement.zig").primitiveIsSymbolProc, .top),
+    Builtin.of("rb_is_symbol_proc", @import("refinement.zig").primitiveIsSymbolProc, .initMany(&.{ .true_, .false_ })).leaf(),
     Builtin.of("rb_instance_exec", method.primitiveInstanceExec, .initOne(.block)),
     Builtin.of("rb_module_exec", method.primitiveModuleExec, .initOne(.block)),
     Builtin.of("rb_proc_new", method.primitiveProcNew, .top),
@@ -657,36 +658,71 @@ fn getCallerMethod(rt: *Runtime, callee: Value) Error!Value {
     return rt.vm.callerMethodName(callee.isTruthy());
 }
 
-const sym_proc_slots = 67;
+/// 2-level paged LUT in `Runtime.sym_proc_cache` indexed by `SymbolId.staticIndex()`.
+/// Directory maps `idx >> 6` to a 512 B `ArrayBuffer` page of 64 `Proc` slots, so
+/// sparse high-index static symbols only allocate their page.
+pub const sym_lut_shift = 6;
+pub const sym_lut_page_syms = 1 << sym_lut_shift;
 
-/// Where `sym`'s pair starts in `Runtime.sym_proc_cache`.
-fn symProcSlot(sym: Value) i64 {
-    return @intCast((@backingInt(sym.toSymbolId()) % sym_proc_slots) * 2);
+pub inline fn symLutGet(dir_v: Value, idx: usize) Value {
+    if (!dir_v.isHeapObject()) return Value.qnil;
+    const pages = dir_v.cast(ArrayBuffer);
+    const page_idx = idx >> sym_lut_shift;
+    if (page_idx >= pages.len) return Value.qnil;
+    const page_v = pages.get(page_idx);
+    if (!page_v.isHeapObject()) return Value.qnil;
+    return page_v.cast(ArrayBuffer).get(idx & (sym_lut_page_syms - 1));
 }
 
-fn symProcLookup(rt: *Runtime, sym: Value) Error!Value {
-    if (!rt.sym_proc_cache.isArray()) return Value.qnil;
-    const cache = rt.sym_proc_cache.cast(RArray);
-    const at = symProcSlot(sym);
-    if (try cache.get(at) != sym) return Value.qnil;
-    return cache.get(at + 1);
-}
-
-fn symProcStore(rt: *Runtime, sym: Value, proc: Value) Error!Value {
+fn symLutPut(rt: *Runtime, idx: usize, proc_v: Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
-    const s = scope.holdRef(sym);
-    const p = scope.holdRef(proc);
-    if (!rt.sym_proc_cache.isArray()) {
-        const fresh = try RArray.init(rt, sym_proc_slots * 2, rt.cArray);
-        for (0..sym_proc_slots * 2) |_| fresh.cast(RArray).pushPresized(rt.heap, Value.qnil);
+    const p = scope.holdRef(proc_v);
+
+    const page_idx = idx >> sym_lut_shift;
+    const need_pages = page_idx + 1;
+    if (!rt.sym_proc_cache.isHeapObject() or rt.sym_proc_cache.cast(ArrayBuffer).len < need_pages) {
+        const old_len: usize = if (rt.sym_proc_cache.isHeapObject()) rt.sym_proc_cache.cast(ArrayBuffer).len else 0;
+        var new_cap: usize = @max(old_len, 16);
+        while (new_cap < need_pages) new_cap *= 2;
+        const fresh = try ArrayBuffer.init(rt, new_cap);
+        const dst = fresh.cast(ArrayBuffer);
+        if (rt.sym_proc_cache.isHeapObject()) {
+            for (rt.sym_proc_cache.cast(ArrayBuffer).slice()) |v| dst.push(rt.heap, v);
+        }
+        while (dst.len < new_cap) dst.push(rt.heap, Value.qnil);
         rt.sym_proc_cache = fresh;
     }
-    const cache = rt.sym_proc_cache.cast(RArray);
-    const at = symProcSlot(s.get());
-    _ = try cache.put(rt, Value.fromInt(at), s.get());
-    _ = try cache.put(rt, Value.fromInt(at + 1), p.get());
+
+    if (!rt.sym_proc_cache.cast(ArrayBuffer).get(page_idx).isHeapObject()) {
+        const page = try ArrayBuffer.init(rt, sym_lut_page_syms);
+        const pb = page.cast(ArrayBuffer);
+        for (0..sym_lut_page_syms) |_| pb.push(rt.heap, Value.qnil);
+        const dir_v = rt.sym_proc_cache;
+        rt.heap.writeRef(dir_v, &dir_v.cast(ArrayBuffer).slice()[page_idx], page);
+    }
+
+    const page_v = rt.sym_proc_cache.cast(ArrayBuffer).get(page_idx);
+    const slots = page_v.cast(ArrayBuffer).slice();
+    rt.heap.writeRef(page_v, &slots[idx & (sym_lut_page_syms - 1)], p.get());
     return p.get();
+}
+
+/// Paged LUT lookup in `Runtime.sym_proc_cache`. Dynamic symbols skip the LUT.
+fn symProcLookup(rt: *Runtime, sym: Value) Error!Value {
+    const id = sym.toSymbolId();
+    if (!id.isStatic()) return Value.qnil;
+    return symLutGet(rt.sym_proc_cache, id.staticIndex());
+}
+
+/// Finalizes a `Symbol#to_proc` proc: marks `symbol_proc` on the header, and for
+/// unrefined static symbols caches it in `Runtime.sym_proc_cache`. Fast 1-arg /
+/// 2-arg blocks are prebuilt at load time in `Shared.sym_fast`.
+fn symProcStore(rt: *Runtime, sym: Value, proc: Value, cache_it: Value) Error!Value {
+    const id = sym.toSymbolId();
+    proc.cast(method.RBlock).markSymbolProc();
+    if (!id.isStatic() or !cache_it.isTruthy()) return proc;
+    return symLutPut(rt, id.staticIndex(), proc);
 }
 
 fn symToS(rt: *Runtime, sym: Value) Error!Value {
@@ -694,10 +730,15 @@ fn symToS(rt: *Runtime, sym: Value) Error!Value {
 }
 
 fn symAllSymbols(rt: *Runtime) Error!Value {
-    const n = rt.shared.symbols.count();
-    const arr = try RArray.init(rt, n, rt.cArray);
-    for (0..n) |i| {
+    const syms = &rt.shared.symbols;
+    const n_static = syms.staticCount();
+    const n_dynamic = syms.dynamicCount();
+    const arr = try RArray.init(rt, n_static + n_dynamic, rt.cArray);
+    for (0..n_static) |i| {
         arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@fromBackingInt(@intCast(i))));
+    }
+    for (0..n_dynamic) |i| {
+        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@import("symbol.zig").SymbolId.fromDynamicIndex(@intCast(i))));
     }
     return arr;
 }

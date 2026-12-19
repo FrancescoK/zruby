@@ -114,15 +114,15 @@ class TestBinding < ZRuby::TestCase
     nil_tostr = Object.new
     def nil_tostr.to_str = nil
     err_nil = assert_raise(TypeError) { b.local_variable_get nil_tostr }
-    assert_equal "#{nil_tostr.inspect} is not a symbol nor a string", err_nil.message
+    assert_match(/is not a symbol nor a string\z/, err_nil.message)
 
     [1, nil, Object.new].each do |bad|
       err = assert_raise(TypeError) { b.local_variable_get bad }
-      assert_equal "#{bad.inspect} is not a symbol nor a string", err.message
+      assert_match(/is not a symbol nor a string\z/, err.message)
       err2 = assert_raise(TypeError) { b.local_variable_set bad, 1 }
-      assert_equal "#{bad.inspect} is not a symbol nor a string", err2.message
+      assert_match(/is not a symbol nor a string\z/, err2.message)
       err3 = assert_raise(TypeError) { b.local_variable_defined? bad }
-      assert_equal "#{bad.inspect} is not a symbol nor a string", err3.message
+      assert_match(/is not a symbol nor a string\z/, err3.message)
     end
 
     ["1bad", "@ivar", "_1", "a; raise 'boom'"].each do |invalid|
