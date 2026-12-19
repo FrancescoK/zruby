@@ -891,7 +891,7 @@ pub fn builtinIoGets(rt: *Runtime, recv: Value, sep_val: Value, limit_val: Value
     if (buf.items.len == 0) return Value.qnil;
     io_h.ptr().buf_flags |= RIO.BUF_READ;
     io_h.ptr().lineno += 1;
-    try rt.globalSet(try rt.intern("$."), Value.fromInt(io_h.ptr().lineno));
+    rt.scheduler.current.last_lineno = io_h.ptr().lineno;
     return try decodeIoString(rt, io_h.ptr(), buf.items);
 }
 

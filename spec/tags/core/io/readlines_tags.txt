@@ -1,2 +1,5 @@
 incompatible(utf8-only):IO.readlines encodes lines using the default internal encoding, when set
 incompatible(utf8-only):IO.readlines reads a file when given a path string in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
+incompatible(no-dollar-underscore):IO#readlines when passed no arguments does not change $_
+incompatible(no-dollar-underscore):IO#readlines when passed a separator does not change $_
+incompatible(no-dollar-underscore):IO.readlines does not change $_

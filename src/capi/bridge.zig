@@ -1979,23 +1979,18 @@ pub export fn rb_gv_set(name: [*:0]const u8, c_val: usize) callconv(.c) usize {
     defer scope.release();
     const held = scope.holdRef(val);
     const id = rt.intern(gname) catch |err| raiseErr(rt, err);
-    rt.checkGlobalAccess(id) catch |err| raiseErr(rt, err);
-    unwrapVoid(rt, rt.globalSet(id, held.get()));
+    const checked = unwrap(rt, rt.primitiveGvarCheck(Value.fromSymbolId(id), held.get()));
+    unwrapVoid(rt, rt.globalSet(id, checked));
     return c_val;
 }
 
+/// ZRuby has no `$_` outside `-n`/`-p`, and there it's a Ruby local C can't reach.
 pub export fn rb_lastline_get() callconv(.c) usize {
-    const rt = getActiveRuntime();
-    return toC(rt, rt.globalGet(.@"$_"));
+    return Value.qnil.raw();
 }
 
 pub export fn rb_lastline_set(c_val: usize) callconv(.c) void {
-    const rt = getActiveRuntime();
-    const val = toVal(rt, c_val);
-    const scope = rt.newScope();
-    defer scope.release();
-    const held = scope.holdRef(val);
-    unwrapVoid(rt, rt.globalSet(.@"$_", held.get()));
+    _ = c_val;
 }
 
 pub export fn rb_backref_get() callconv(.c) usize {
@@ -3279,17 +3274,12 @@ pub export fn rb_io_print(argc: c_int, argv: ?[*]const usize, c_out: usize) call
     const held_fs = scope.holdRef(fs);
     const held_rs = scope.holdRef(rs);
 
-    if (argc <= 0) {
-        const last = rt.globalGet(.@"$_");
-        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{last}));
-    } else {
-        const uargc: usize = @intCast(argc);
-        for (0..uargc) |i| {
-            if (i > 0 and !held_fs.get().isNil()) {
-                _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_fs.get()}));
-            }
-            _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{toVal(rt, argv.?[i])}));
+    const uargc: usize = @intCast(@max(argc, 0));
+    for (0..uargc) |i| {
+        if (i > 0 and !held_fs.get().isNil()) {
+            _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_fs.get()}));
         }
+        _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{toVal(rt, argv.?[i])}));
     }
     if (!held_rs.get().isNil()) {
         _ = unwrap(rt, rt.dispatch(.write, held_out.get(), &.{held_rs.get()}));

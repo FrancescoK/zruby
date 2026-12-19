@@ -96,6 +96,14 @@ pub const Options = struct {
         c.pm_options_frozen_string_literal_set(self.raw, frozen);
     }
 
+    /// `ruby -n` wraps the program in `while gets`; `-p` also prints `$_` each time round.
+    pub fn commandLine(self: Options, loop: bool, print: bool) void {
+        var flags: u8 = 0;
+        if (loop) flags |= c.PM_OPTIONS_COMMAND_LINE_N;
+        if (print) flags |= c.PM_OPTIONS_COMMAND_LINE_P;
+        c.pm_options_command_line_set(self.raw, flags);
+    }
+
     /// Give every comment an owning node, which `pm_node_comment` then reports.
     pub fn attachComments(self: Options, attach: bool) void {
         c.pm_options_attach_comments_set(self.raw, attach);

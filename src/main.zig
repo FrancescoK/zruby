@@ -520,7 +520,10 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\-n, --top <usize> Rows in the printed table (default 20).
         \\
     else
-        "") ++
+        \\-n               Run the program once for each line of input, as `while gets; ...; end`.
+        \\-p               Like -n, and print each line ($_) after the program runs on it.
+        \\
+    ) ++
         \\<str>            Ruby file to run (omit when using -e).
         \\
     );
@@ -571,6 +574,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         try efw.interface.flush();
         std.process.exit(1);
     } else null;
+
+    const command_line: Compiler.CommandLine = if (profile) .{} else .{ .loop = res.args.n != 0, .print = res.args.p != 0 };
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
     // how `ruby -e` names its own frames.
@@ -633,6 +638,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         try vm.globalSet(try vm.intern("$VERBOSE"), Value.qtrue);
     }
     if (warn_level) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);
+    try vm.globalSet(.@"$-p", Value.fromBool(command_line.print));
 
     const E = struct {
         io: std.Io,
@@ -711,9 +717,9 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     if (res.args.check != 0) {
         const compiled = if (eval.len != 0)
-            vm.compileString(gpa, try std.mem.join(arena.allocator(), "\n", eval))
+            vm.compileMainString(gpa, try std.mem.join(arena.allocator(), "\n", eval), command_line)
         else
-            vm.compileFile(gpa, io, label);
+            vm.compileMainFile(gpa, io, label, command_line);
         _ = compiled catch |err| switch (err) {
             error.RubyException => {
                 const rt = vm.runtime();
@@ -753,9 +759,9 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     }
     if (e.rt == null) {
         const compiled = if (eval.len != 0)
-            vm.compileString(gpa, try std.mem.join(arena.allocator(), "\n", eval))
+            vm.compileMainString(gpa, try std.mem.join(arena.allocator(), "\n", eval), command_line)
         else
-            vm.compileFile(gpa, io, label);
+            vm.compileMainFile(gpa, io, label, command_line);
         if (compiled) |iseq| {
             const held_iseq = scope.holdRef(iseq);
             failure = scope.holdRef(try vm.rescueISeq(held_iseq.get(), E.capture, data));

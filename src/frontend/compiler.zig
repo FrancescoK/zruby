@@ -51,6 +51,9 @@ pub const Compiler = struct {
     record_passes: bool = false,
     eval_binding: bool = false,
     top_label: []const u8 = "<main>",
+    /// `-n` or `-p`: the program is wrapped in a `while gets` loop, and `$_` is
+    /// a local of each frame.
+    command_line_loop: bool = false,
 
     origins: *source.OriginTable,
 
@@ -99,12 +102,16 @@ pub const Compiler = struct {
     finals: std.StringHashMapUnmanaged(Final) = .empty,
 
     pub fn compileFile(allocator: std.mem.Allocator, rt: *Runtime, io: std.Io, path: []const u8) !Value {
+        return compileMainFile(allocator, rt, io, path, .{});
+    }
+
+    pub fn compileMainFile(allocator: std.mem.Allocator, rt: *Runtime, io: std.Io, path: []const u8, command_line: CommandLine) !Value {
         // Read the file source
         const src = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .unlimited);
         defer allocator.free(src);
         const scope = rt.newScope();
         defer scope.release();
-        const iseq = scope.holdRef(try Compiler.compileStringNamed(allocator, rt, src, path));
+        const iseq = scope.holdRef(try Compiler.compileStringOptions(allocator, rt, src, path, "<main>", command_line));
         if (std.Io.Dir.cwd().realPathFileAlloc(io, path, allocator)) |real| {
             defer allocator.free(real);
             const abs_id = try rt.intern(real);
@@ -126,6 +133,14 @@ pub const Compiler = struct {
     }
 
     pub fn compileStringWithLabel(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8) !Value {
+        return compileStringOptions(allocator, rt, code, path, top_label, .{});
+    }
+
+    pub fn compileMainString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, command_line: CommandLine) !Value {
+        return compileStringOptions(allocator, rt, code, "-e", "<main>", command_line);
+    }
+
+    fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine) !Value {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const alloc = arena.allocator();
@@ -136,6 +151,7 @@ pub const Compiler = struct {
             .sealed = !rt.relaxed,
             .frozen_string_literal = rt.frozen_string_literal,
             .top_label = top_label,
+            .command_line = command_line,
         }, &message, &warnings) catch |err| switch (err) {
             error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, message.?),
             error.TypeError => return rt.raiseWith(rt.eTypeError, message.?),
@@ -174,6 +190,13 @@ pub const Compiler = struct {
         /// Keep each function's graph after every pass, for `--cfg iongraph`.
         record_passes: bool = false,
         top_label: []const u8 = "<main>",
+        command_line: CommandLine = .{},
+    };
+
+    /// The `ruby -n` / `-p` switches, which only the main program is compiled under.
+    pub const CommandLine = struct {
+        loop: bool = false,
+        print: bool = false,
     };
 
     pub fn compileCFG(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !*Function {
@@ -194,6 +217,7 @@ pub const Compiler = struct {
         defer alloc.free(pathz);
         pm_opts.filepath(pathz);
         pm_opts.frozenStringLiteral(opts.frozen_string_literal orelse true);
+        pm_opts.commandLine(opts.command_line.loop or opts.command_line.print, opts.command_line.print);
 
         const utf8 = prism.sourceAsUtf8(alloc, code) catch |err| switch (err) {
             error.InvalidSourceEncoding => {
@@ -222,6 +246,7 @@ pub const Compiler = struct {
         cc.frozen_string_literal = opts.frozen_string_literal;
         cc.record_passes = opts.record_passes;
         cc.top_label = opts.top_label;
+        cc.command_line_loop = opts.command_line.loop or opts.command_line.print;
 
         const res = cc.compile(&scope_node, null) catch |err| {
             if (err == error.SyntaxError) message.* = cc.syntax_error;
@@ -438,7 +463,12 @@ pub const Compiler = struct {
             c.PM_RETRY_NODE => try cc.compileRetryNode(scope, @ptrCast(node)),
             c.PM_BREAK_NODE => try cc.afterJump(scope, try cc.compileBreakNode(scope, @ptrCast(@alignCast(node)))),
             c.PM_CALL_AND_WRITE_NODE => try cc.compileCallAndWriteNode(scope, @ptrCast(@alignCast(node))),
-            c.PM_CALL_NODE => try cc.compileCallNode(scope, @ptrCast(@alignCast(node))),
+            c.PM_CALL_NODE => if (cc.command_line_loop)
+                try cc.compileLastLineCall(scope, @ptrCast(@alignCast(node)))
+            else
+                try cc.compileCallNode(scope, @ptrCast(@alignCast(node))),
+            c.PM_MATCH_LAST_LINE_NODE => try cc.compileMatchLastLine(scope, node, try cc.compileRegularExpressionNode(scope, @ptrCast(@alignCast(node)))),
+            c.PM_INTERPOLATED_MATCH_LAST_LINE_NODE => try cc.compileMatchLastLine(scope, node, try cc.compileInterpolatedRegularExpressionNode(scope, @ptrCast(@alignCast(node)))),
             c.PM_CALL_OPERATOR_WRITE_NODE => try cc.compileCallOperatorWriteNode(scope, @ptrCast(@alignCast(node))),
             c.PM_CALL_OR_WRITE_NODE => try cc.compileCallOrWriteNode(scope, @ptrCast(@alignCast(node))),
             c.PM_CASE_NODE => try cc.compileCaseNode(scope, @ptrCast(@alignCast(node))),
@@ -1048,7 +1078,7 @@ pub const Compiler = struct {
             },
             c.PM_GLOBAL_VARIABLE_TARGET_NODE => {
                 const target: *const c.pm_global_variable_target_node_t = @ptrCast(@alignCast(ref));
-                try writeGlobalVariable(scope, cc.stringFromId(target.*.name), exc);
+                try cc.writeGlobalNode(scope, ref, cc.stringFromId(target.*.name), exc);
             },
             else => return cc.notImplemented(ref, "rescue binding to anything but a local or global"),
         }
@@ -1657,6 +1687,27 @@ pub const Compiler = struct {
             },
             else => return null,
         }
+    }
+
+    /// Under `-n` or `-p`, `gets` and `readline` keep the line in `$_`, and a bare
+    /// `print` prints it.
+    fn compileLastLineCall(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
+        if (node.*.receiver == null) {
+            const name = cc.stringFromId(node.*.name);
+            if (std.mem.eql(u8, name, "print") and node.*.arguments == null and node.*.block == null)
+                return try scope.pushSend(.self, "print", &.{try cc.readLastLine(scope, @ptrCast(node))}, null, .{});
+            if (std.mem.eql(u8, name, "gets") or std.mem.eql(u8, name, "readline")) {
+                const line = try cc.compileCallNode(scope, node);
+                try cc.writeLastLine(scope, @ptrCast(node), line);
+                return line;
+            }
+        }
+        return try cc.compileCallNode(scope, node);
+    }
+
+    /// A bare `/re/` as a condition, which matches against `$_`.
+    fn compileMatchLastLine(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, re: *Insn) !*Insn {
+        return try scope.pushCall(re, "=~", &.{try cc.readLastLine(scope, node)});
     }
 
     fn compileCallNode(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
@@ -2597,6 +2648,10 @@ pub const Compiler = struct {
             },
             c.PM_GLOBAL_VARIABLE_READ_NODE => blk: {
                 const read: *const c.pm_global_variable_read_node_t = @ptrCast(@alignCast(value));
+                if (std.mem.eql(u8, cc.stringFromId(read.*.name), last_line_local)) {
+                    if (try cc.lastLineSlot(scope, value) == null) break :blk try raiseSyntaxError(scope, no_last_line);
+                    break :blk try scope.pushLoadString("global-variable", .utf_8);
+                }
                 const self_op = try scope.readSelf();
                 break :blk try scope.pushDefinedNode(self_op, self_op, cc.stringFromId(read.*.name), .gvar);
             },
@@ -2917,6 +2972,11 @@ pub const Compiler = struct {
                 try local_list.append(cc.allocator, .{ .name = cc.stringFromId(id), .id = id });
             }
         }
+        if (cc.command_line_loop) switch (c.PM_NODE_TYPE(ast_node)) {
+            c.PM_PROGRAM_NODE => if (!eval_body) try local_list.append(cc.allocator, .{ .name = last_line_local }),
+            c.PM_DEF_NODE, c.PM_CLASS_NODE, c.PM_MODULE_NODE, c.PM_SINGLETON_CLASS_NODE => try local_list.append(cc.allocator, .{ .name = last_line_local }),
+            else => {},
+        };
         const locals: []const Local = local_list.items;
 
         const scope = try Scope.init(cc.allocator, cc.scope_ids, scope_name, parent, locals);
@@ -3965,6 +4025,53 @@ pub const Compiler = struct {
         return try scope.pushGetBackref(.{ .kind = .group, .n = @intCast(n) });
     }
 
+    /// `$_`, the line `gets` read. Only `-n` and `-p` have it: there it's a hidden
+    /// local of each frame, which the frame's blocks share.
+    pub const last_line_local = "$_";
+
+    const LastLine = struct { slot: u16, depth: u16 };
+
+    const no_last_line = "$_ is only available with -n or -p";
+
+    /// Null when there is no `$_` and the code is relaxed: the use raises when it
+    /// runs rather than failing the whole file.
+    fn lastLineSlot(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) !?LastLine {
+        var s = scope;
+        var depth: u16 = 0;
+        while (true) {
+            if (s.localSlotNamed(last_line_local)) |slot| return .{ .slot = slot, .depth = depth };
+            if (!s.is_block) break;
+            s = s.parent orelse break;
+            depth += 1;
+        }
+        if (cc.sealed or cc.builtin_table != null) return cc.syntaxError(node, no_last_line);
+        return null;
+    }
+
+    fn readLastLine(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) !*Insn {
+        const at = try cc.lastLineSlot(scope, node) orelse return raiseSyntaxError(scope, no_last_line);
+        return try cc.readSlotAt(scope, at.slot, at.depth);
+    }
+
+    fn writeLastLine(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, value: *Insn) !void {
+        const at = try cc.lastLineSlot(scope, node) orelse {
+            _ = try raiseSyntaxError(scope, no_last_line);
+            return;
+        };
+        try cc.writeSlotAt(scope, at.slot, at.depth, value);
+    }
+
+    /// A global the source names, where `$_` is the frame's local.
+    fn readGlobalNode(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, name: []const u8) !*Insn {
+        if (std.mem.eql(u8, name, last_line_local)) return cc.readLastLine(scope, node);
+        return readGlobalVariable(scope, name);
+    }
+
+    fn writeGlobalNode(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, name: []const u8, value: *Insn) !void {
+        if (std.mem.eql(u8, name, last_line_local)) return cc.writeLastLine(scope, node, value);
+        try writeGlobalVariable(scope, name, value);
+    }
+
     fn readGlobalVariable(scope: *Scope, name: []const u8) !*Insn {
         // `$!` is the exception in flight, which a handler keeps in `errinfo`.
         if (std.mem.eql(u8, name, "$!")) {
@@ -4005,7 +4112,7 @@ pub const Compiler = struct {
 
     fn compileGlobalVariableAndWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_global_variable_and_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
-        const current = try readGlobalVariable(scope, name);
+        const current = try self.readGlobalNode(scope, @ptrCast(node), name);
 
         const on_true = try scope.newBlock();
         const on_false = try scope.newBlock();
@@ -4019,7 +4126,7 @@ pub const Compiler = struct {
 
         scope.setCurrentBlock(on_true);
         const rhs = try self.compileNode(scope, node.*.value);
-        try writeGlobalVariable(scope, name, rhs);
+        try self.writeGlobalNode(scope, @ptrCast(node), name, rhs);
         try scope.pushJump(merge);
 
         scope.setCurrentBlock(on_false);
@@ -4035,17 +4142,17 @@ pub const Compiler = struct {
 
     fn compileGlobalVariableOperatorWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_global_variable_operator_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
-        const current_value = try readGlobalVariable(scope, name);
+        const current_value = try self.readGlobalNode(scope, @ptrCast(node), name);
         const op = self.stringFromId(node.*.binary_operator);
 
         const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
-        try writeGlobalVariable(scope, name, new_value);
+        try self.writeGlobalNode(scope, @ptrCast(node), name, new_value);
         return new_value;
     }
 
     fn compileGlobalVariableOrWriteNode(self: *Compiler, scope: *Scope, node: *const c.pm_global_variable_or_write_node_t) !*Insn {
         const name = self.stringFromId(node.*.name);
-        const current = try readGlobalVariable(scope, name);
+        const current = try self.readGlobalNode(scope, @ptrCast(node), name);
 
         const on_true = try scope.newBlock();
         const on_false = try scope.newBlock();
@@ -4060,7 +4167,7 @@ pub const Compiler = struct {
 
         scope.setCurrentBlock(on_false);
         const rhs = try self.compileNode(scope, node.*.value);
-        try writeGlobalVariable(scope, name, rhs);
+        try self.writeGlobalNode(scope, @ptrCast(node), name, rhs);
         try scope.pushJump(merge);
 
         scope.setCurrentBlock(on_true);
@@ -4075,13 +4182,13 @@ pub const Compiler = struct {
     }
 
     fn compileGlobalVariableReadNode(cc: *Compiler, scope: *Scope, node: *const c.pm_global_variable_read_node_t) !*Insn {
-        return try readGlobalVariable(scope, cc.stringFromId(node.*.name));
+        return try cc.readGlobalNode(scope, @ptrCast(node), cc.stringFromId(node.*.name));
     }
 
     fn compileGlobalVariableWriteNode(cc: *Compiler, scope: *Scope, node: *const c.pm_global_variable_write_node_t) !*Insn {
         const name = cc.stringFromId(node.*.name);
         const value = try cc.compileNode(scope, @ptrCast(node.*.value));
-        try writeGlobalVariable(scope, name, value);
+        try cc.writeGlobalNode(scope, @ptrCast(node), name, value);
         return value;
     }
 
@@ -6774,7 +6881,7 @@ pub const Compiler = struct {
             },
             c.PM_GLOBAL_VARIABLE_TARGET_NODE => {
                 const t: *const c.pm_global_variable_target_node_t = @ptrCast(@alignCast(target));
-                try writeGlobalVariable(scope, self.stringFromId(t.*.name), value);
+                try self.writeGlobalNode(scope, target, self.stringFromId(t.*.name), value);
             },
             c.PM_CONSTANT_TARGET_NODE => {
                 const t: *const c.pm_constant_target_node_t = @ptrCast(@alignCast(target));

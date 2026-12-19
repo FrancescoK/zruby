@@ -1,0 +1,1 @@
+incompatible(no-dollar-underscore):IO#each_codepoint does not change $_

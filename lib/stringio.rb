@@ -444,7 +444,6 @@ class StringIO
   #: (*untyped) -> nil
   def print(*args)
     check_writable
-    args = [$_] if args.empty?
     sep = $,
     args.each_with_index do |a, i|
       write(sep) if sep && i > 0
@@ -642,8 +641,7 @@ class StringIO
       enc = external_encoding
       return enc ? (+"").force_encoding(enc) : +""
     end
-    line = next_line(sep, limit, chomp && (sep_default || !sep.nil?))
-    $_ = line
+    next_line(sep, limit, chomp && (sep_default || !sep.nil?))
   end
 
   #: (?untyped, ?untyped, ?chomp: boolish) -> String

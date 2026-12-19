@@ -6,3 +6,4 @@ fails:Regexp#match with [string, position] when passed a block yields the MatchD
 fails:Regexp#match with [string, position] when passed a block returns the block result
 fails:Regexp#match? takes matching position as the 2nd argument
 fails:Regexp#match? when matches the given value returns true but does not set Regexp.last_match
+incompatible(no-dollar-underscore):Regexp#~ matches against the contents of $_
