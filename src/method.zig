@@ -105,6 +105,8 @@ pub const RMethodDef = struct {
     /// `.binding` is `Kernel#binding`
     /// `.method_call` is `Method#call`: the call goes on to the bound entry with the
     /// arguments, keywords and block as the site passed them.
+    /// `.bind_call` is `UnboundMethod#bind_call`: like `.method_call`, but the first
+    /// argument is dropped and becomes the receiver.
     pub const Kind = enum(u8) {
         native,
         iseq,
@@ -115,6 +117,7 @@ pub const RMethodDef = struct {
         send,
         public_send,
         method_call,
+        bind_call,
         missing,
         ivar_get,
         ivar_set,
@@ -194,7 +197,7 @@ pub const RMethodDef = struct {
     /// A frame-special method (see `Kind`). Holds no references and no code of
     /// its own — the kind byte is the entire payload.
     pub fn initFrameSpecial(rt: *Runtime, kind: Kind, arty: i32, original_id: SymbolId) !Value {
-        std.debug.assert(kind == .block_given or kind == .block_call or kind == .send or kind == .public_send or kind == .method_call or kind == .binding);
+        std.debug.assert(kind == .block_given or kind == .block_call or kind == .send or kind == .public_send or kind == .method_call or kind == .bind_call or kind == .binding);
         return Value.fromHeapPtr(try alloc(rt, kind, .{ .none = 0 }, arty, original_id));
     }
 
@@ -434,7 +437,7 @@ pub const RMethod = struct {
         try rt.defineFrozenMethod(rt.cUnboundMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "source_location", getSourceLocation);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "bind", unboundBind);
-        try rt.defineFrozenMethod(rt.cUnboundMethod, "bind_call", unboundBindCall);
+        try rt.defineEntry(rt.cUnboundMethod, try rt.intern("bind_call"), .{ .frame_special = .{ .kind = .bind_call, .arity = -1, .lock = .frozen } }, .public);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "==", methodEqual);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "eql?", methodEqual);
         try rt.defineFrozenMethod(rt.cModule, "instance_method", modInstanceMethod);
@@ -620,25 +623,9 @@ pub const RMethod = struct {
     }
 
     fn unboundBind(rt: *Runtime, recv: Value, obj: Value) runtime.Error!Value {
+        try RMethodObj.checkBindable(rt, recv, obj);
         const m = recv.cast(RMethodObj);
-        if (m.owner.isClass() and !rt.isKindOf(obj, m.owner)) {
-            var buf: [128]u8 = undefined;
-            return rt.raisef(rt.eTypeError, "bind argument must be an instance of {s}", .{m.owner.cast(RClass).class2name(&buf)});
-        }
         return RMethodObj.init(rt, rt.cMethod, obj, rt.realClassOf(obj), m.owner, m.entry);
-    }
-
-    fn unboundBindCall(rt: *Runtime, recv: Value, args: []const Value) runtime.Error!Value {
-        if (args.len < 1) return rt.raisef(rt.eArgumentError, "wrong number of arguments (given 0, expected 1+)", .{});
-        const obj = args[0];
-        const m = recv.cast(RMethodObj);
-        if (m.owner.isClass() and !rt.isKindOf(obj, m.owner)) {
-            var buf: [128]u8 = undefined;
-            return rt.raisef(rt.eTypeError, "bind argument must be an instance of {s}", .{m.owner.cast(RClass).class2name(&buf)});
-        }
-        const call_args = args[1..];
-        const id = m.entry.cast(RMethod).name;
-        return rt.dispatchEntryWithBlock(m.entry, id, obj, call_args, rt.vm.ec.passed_block);
     }
 
     fn modInstanceMethod(rt: *Runtime, recv: Value, name: Value) runtime.Error!Value {
@@ -810,6 +797,14 @@ pub const RMethodObj = struct {
     klass: Value,
     owner: Value,
     entry: Value,
+
+    pub fn checkBindable(rt: *Runtime, unbound: Value, obj: Value) runtime.Error!void {
+        const m = unbound.cast(RMethodObj);
+        if (m.owner.isClass() and !rt.isKindOf(obj, m.owner)) {
+            var buf: [128]u8 = undefined;
+            return rt.raisef(rt.eTypeError, "bind argument must be an instance of {s}", .{m.owner.cast(RClass).class2name(&buf)});
+        }
+    }
 
     pub fn init(rt: *Runtime, class: Value, recv: Value, klass: Value, owner: Value, entry: Value) !Value {
         const scope = rt.newScope();
@@ -1454,4 +1449,27 @@ test "UnboundMethod#source_location and Method#source_location return definition
         \\].inspect
     );
     try testing.expectEqualStrings("[2, 3, 3, 5, [\"my_eval.rb\", 42], nil]", v.cast(RString).slice());
+}
+
+test "UnboundMethod#bind_call called from native code binds its first argument" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const pair = try vm.evalString(mem,
+        \\class NativeBindCall; def m(*a) = [self.class, a]; end
+        \\[NativeBindCall.instance_method(:m), NativeBindCall.new]
+    );
+    const rt = vm.runtime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.hold(RArray, pair);
+    const bind_call = try rt.intern("bind_call");
+    const inspect = try rt.intern("inspect");
+
+    const res = try rt.funcall(try held.ptr().get(0), bind_call, &.{ try held.ptr().get(1), Value.fromInt(1) });
+    const s = try rt.funcall(res, inspect, &.{});
+    try testing.expectEqualStrings("[NativeBindCall, [1]]", s.cast(RString).slice());
+    try testing.expectError(error.RubyException, rt.funcall(try held.ptr().get(0), bind_call, &.{}));
+    try testing.expectError(error.RubyException, rt.funcall(try held.ptr().get(0), bind_call, &.{Value.fromInt(1)}));
 }

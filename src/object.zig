@@ -1913,7 +1913,7 @@ fn forEachReferenceEx(
                     if (d.block.isHeapObject()) visit(ctx, &d.block);
                 },
                 // A code address, a symbol id, or no body at all; none has a cref.
-                .native, .cext, .block_given, .block_call, .zsuper, .send, .public_send, .method_call, .missing, .ivar_get, .ivar_set, .struct_aref, .struct_aset, .binding => {},
+                .native, .cext, .block_given, .block_call, .zsuper, .send, .public_send, .method_call, .bind_call, .missing, .ivar_get, .ivar_set, .struct_aref, .struct_aset, .binding => {},
             }
         },
         .method_type => {

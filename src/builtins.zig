@@ -3745,32 +3745,34 @@ test "a re-entrant call wider than the argument convention raises rather than wr
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
-    // `UnboundMethod#bind_call` is a re-entrant caller: it stages straight into the
-    // register window with no spilling, so it tops out at `max_args` — receiver + 7.
-    // `seven` at the boundary goes through. A compiled call to `eight`, direct or
-    // through `Method#call`, spills its overflow to the stack and works, but reaching
-    // `eight` *re-entrantly* is one past the window, so it raises rather than writing
-    // out of bounds.
-    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+    // A native caller stages straight into the register window with no spilling, so
+    // it tops out at `max_args` — receiver + 7. Compiled calls to `eight`, direct or
+    // through `Method#call` and `UnboundMethod#bind_call`, spill their overflow to
+    // the stack and work, but reaching `eight` from a native `funcall` is one past
+    // the window, so it raises rather than writing out of bounds.
+    const w = try vm.evalString(mem,
         \\class Wide
-        \\  def seven(a, b, c, d, e, f, g)
-        \\    a + b + c + d + e + f + g
-        \\  end
         \\  def eight(a, b, c, d, e, f, g, h)
         \\    a + b + c + d + e + f + g + h
         \\  end
         \\end
         \\w = Wide.new
-        \\boundary = Wide.instance_method(:seven).bind_call(w, 1, 2, 3, 4, 5, 6, 7) == 28
-        \\direct = w.eight(1, 2, 3, 4, 5, 6, 7, 8) == 36 && w.method(:eight).call(1, 2, 3, 4, 5, 6, 7, 8) == 36
-        \\guarded = begin
-        \\  Wide.instance_method(:eight).bind_call(w, 1, 2, 3, 4, 5, 6, 7, 8)
-        \\  false
-        \\rescue ArgumentError => e
-        \\  e.message == "too many arguments for a re-entrant call"
-        \\end
-        \\boundary && direct && guarded
-    ));
+        \\raise "compiled" unless w.eight(1, 2, 3, 4, 5, 6, 7, 8) == 36 &&
+        \\  w.method(:eight).call(1, 2, 3, 4, 5, 6, 7, 8) == 36 &&
+        \\  Wide.instance_method(:eight).bind_call(w, 1, 2, 3, 4, 5, 6, 7, 8) == 36
+        \\w
+    );
+    const rt = vm.runtime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const held = scope.holdRef(w);
+    const eight = try rt.intern("eight");
+    var args: [8]Value = undefined;
+    for (&args, 1..) |*a, i| a.* = Value.fromInt(@intCast(i));
+    try testing.expectError(error.RubyException, rt.funcall(held.get(), eight, &args));
+    const err = vm.vm.ec.errinfo;
+    try testing.expectEqual(rt.eArgumentError, rt.classOf(err));
+    try testing.expectEqualStrings("too many arguments for a re-entrant call", err.cast(RException).getMessage().?.slice());
 }
 
 test "a native method receives its spilled arguments intact" {

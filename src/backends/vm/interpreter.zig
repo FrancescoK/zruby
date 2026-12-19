@@ -1026,6 +1026,9 @@ pub const VM = struct {
         given: u16,
         /// Whether the `*rest` Array has already been built into `ec.pending_rest`.
         rest_prebuilt: bool = false,
+        /// Trailing keywords were materialized into a positional Hash (or an empty
+        /// `**{}` dropped) when `bind_call`/`send` consumed the leading argument.
+        kw_consumed: bool = false,
 
         const window = lir.max_args - 1;
 
@@ -1228,6 +1231,42 @@ pub const VM = struct {
             }
         }
 
+        /// Ensure `get(0)` is a positional argument before `bind_call` or `send`
+        /// consumes it. When only keyword arguments remain, materialize them into a
+        /// positional Hash (or drop an empty `**{}`) and mark keywords consumed.
+        fn prepareLeadingArg(
+            self: *CallConv,
+            fp: usize,
+            info: CallInfo,
+            site_val: Value,
+            target_inout: *Value,
+            def_inout: **RMethodDef,
+            v: *Views,
+        ) RtError!void {
+            if (self.kw_consumed) return;
+            const kw_site: ?Value = if (info.flags.has_forward)
+                self.vm.forwardedCall(fp)
+            else if (info.flags.has_kw or info.flags.has_kwsplat)
+                site_val
+            else
+                null;
+            const s = kw_site orelse return;
+            const kw_splat = CallInfo.fromValue(s).flags.has_kwsplat;
+            const kw_count: usize = if (kw_splat) 1 else CallInfo.kwNamesOf(s).len;
+            if (kw_count == 0 or self.given != kw_count) return;
+
+            self.vm.ec.sp = self.sp;
+            const scope = self.vm.rt.newScope();
+            defer scope.release();
+            const held_target = scope.holdRef(target_inout.*);
+            const converted = self.keywordsToHash(s, kw_splat);
+            target_inout.* = held_target.get();
+            def_inout.* = target_inout.cast(RMethod).body();
+            v.reload();
+            try converted;
+            self.kw_consumed = true;
+        }
+
         /// Drop the leading method-name argument for `send`/`__send__`/`public_send`
         /// and shift all remaining arguments left by one slot.
         fn shiftForSend(self: *CallConv) void {
@@ -1255,8 +1294,10 @@ pub const VM = struct {
             }
             const vm = self.vm;
             const mm = def.arity();
-            const kw_flags = if (info.flags.has_forward) CallInfo.fromValue(vm.forwardedCall(fp)).flags else info.flags;
-            const has_kw = kw_flags.has_kw or kw_flags.has_kwsplat;
+            const has_kw = !self.kw_consumed and blk: {
+                const kw_flags = if (info.flags.has_forward) CallInfo.fromValue(vm.forwardedCall(fp)).flags else info.flags;
+                break :blk kw_flags.has_kw or kw_flags.has_kwsplat;
+            };
             if ((def.kind == .iseq or def.kind == .bmethod) and mm.has_rest and !mm.forwards and !has_kw) {
                 if (!mm.acceptsPositional(self.given + 1)) {
                     return vm.rt.raiseArityFor(mm, self.given + 1);
@@ -1653,8 +1694,8 @@ pub const VM = struct {
             const ar = def.arity();
             const callee_kw: []Value = if (def.kind == .iseq or def.kind == .bmethod) def.iseq().cast(RISeq).kwNameSlice() else &.{};
 
-            var kw_site: ?Value = if (!ar.forwards and (info.flags.has_kw or info.flags.has_kwsplat or
-                info.flags.has_forward or callee_kw.len > 0))
+            const caller_has_kw = !self.kw_consumed and (info.flags.has_kw or info.flags.has_kwsplat or info.flags.has_forward);
+            var kw_site: ?Value = if (!ar.forwards and caller_has_kw)
                 (if (info.flags.has_forward) vm.forwardedCall(fp) else site_val)
             else
                 null;
@@ -1681,8 +1722,9 @@ pub const VM = struct {
                 kw_splat = false;
             }
 
-            const kw_named = kw_site != null and !kw_splat and (info.flags.has_kw or callee_kw.len > 0 or kw_tail);
-            const kw_count: usize = if (kw_splat) 1 else if (kw_named) CallInfo.kwNamesOf(kw_site.?).len else 0;
+            const caller_kw: []const SymbolId = if (kw_site != null and !kw_splat) CallInfo.kwNamesOf(kw_site.?) else &.{};
+            const kw_named = !ar.forwards and !kw_splat and (caller_kw.len > 0 or callee_kw.len > 0);
+            const kw_count: usize = if (kw_splat) 1 else caller_kw.len;
 
             if (kw_splat and !kw_tail and !block_kw_splat) {
                 vm.ec.sp = self.sp;
@@ -1696,7 +1738,7 @@ pub const VM = struct {
 
             if (kw_named and !kw_tail) {
                 vm.ec.sp = self.sp;
-                try self.bindKeywords(ar, self.given - kw_count, CallInfo.kwNamesOf(kw_site.?), callee_kw);
+                try self.bindKeywords(ar, self.given - kw_count, caller_kw, callee_kw);
             }
 
             if (kw_tail) {
@@ -2206,15 +2248,17 @@ pub const VM = struct {
 
     // Get the CallInfo at frame `fp`.
     fn incomingCallInfo(self: *VM, fp: usize) Value {
-        const ret_pc: usize = self.frameCall(fp).pc;
+        const fc = self.frameCall(fp);
+        const ret_pc: usize = fc.pc;
         if (ret_pc == 0) return self.ec.pending_call_info;
         // A block frame carries an `RBlock` here, and the `invokeblock` that pushed it
         // names no call site, so there is no `Call` word to decode at `ret_pc - 1`.
         // Synthesize one from the header: the width that landed, forwarding nothing.
-        if (self.ec.stack[fp + frame_method].isLayout(.block)) {
+        // Same when `bind_call`/`send` already consumed the call's keywords.
+        if (fc.flags.kw_consumed or self.ec.stack[fp + frame_method].isLayout(.block)) {
             return (CallInfo{
                 .name = @fromBackingInt(@intCast(0)),
-                .argc = @intCast(self.frameCall(fp).argc),
+                .argc = @intCast(fc.argc),
                 .flags = .{},
             }).toValue();
         }
@@ -3139,11 +3183,31 @@ pub const VM = struct {
                     };
                 }
 
-                while (def.kind == .send or def.kind == .public_send or def.kind == .method_call) {
-                    if (def.kind == .method_call) {
-                        const bound = regs[0].cast(RMethodObj);
-                        target = bound.entry;
-                        regs[0] = bound.recv;
+                while (def.kind == .send or def.kind == .public_send or def.kind == .method_call or def.kind == .bind_call) {
+                    if (def.kind == .method_call or def.kind == .bind_call) {
+                        if (def.kind == .method_call) {
+                            const bound = regs[0].cast(RMethodObj);
+                            target = bound.entry;
+                            regs[0] = bound.recv;
+                        } else {
+                            cc.prepareLeadingArg(fp, info, v.iseq.callInfoSlice()[x.ci], &target, &def, &v) catch |e| {
+                                try self.intoHandler(e, cursor, entry_sp);
+                                continue :vm v.step(publish, pc);
+                            };
+                            info = CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]);
+                            self.ec.sp = cc.sp;
+                            const checked: RtError!void = if (cc.given == 0)
+                                self.rt.raiseArityAtLeast(0, 1)
+                            else
+                                RMethodObj.checkBindable(self.rt, regs[0], cc.get(0));
+                            checked catch |e| {
+                                try self.intoHandler(e, cursor, entry_sp);
+                                continue :vm v.step(publish, pc);
+                            };
+                            target = regs[0].cast(RMethodObj).entry;
+                            regs[0] = cc.get(0);
+                            cc.shiftForSend();
+                        }
                         def = target.cast(RMethod).body();
                         if (def.kind == .missing) {
                             const missing_id = target.cast(RMethod).name;
@@ -3159,6 +3223,11 @@ pub const VM = struct {
                         continue;
                     }
                     const public_only = def.kind == .public_send;
+                    cc.prepareLeadingArg(fp, info, v.iseq.callInfoSlice()[x.ci], &target, &def, &v) catch |e| {
+                        try self.intoHandler(e, cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    };
+                    info = CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]);
                     if (cc.given == 0) {
                         self.ec.sp = cc.sp;
                         const scope = self.rt.newScope();
@@ -3360,7 +3429,7 @@ pub const VM = struct {
                         self.ec.sp = sp;
                         const b_lambda = regs[lir.arg(0)].cast(RBlock).isLambda();
                         const kw_info = if (info.flags.has_forward) CallInfo.fromValue(self.forwardedCall(fp)) else info;
-                        const kwsplat = kw_info.flags.has_kw or kw_info.flags.has_kwsplat;
+                        const kwsplat = !cc.kw_consumed and (kw_info.flags.has_kw or kw_info.flags.has_kwsplat);
                         const bound = self.bindBlockArgs(cc.base_sp, sp, regs[lir.arg(0)], b_lambda, given, kwsplat) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
                             continue :vm v.step(publish, pc);
@@ -3401,6 +3470,7 @@ pub const VM = struct {
                                 .rest_prebuilt = rest_prebuilt,
                                 .caller_has_dropargs = caller_has_dropargs,
                                 .bmethod = is_bm,
+                                .kw_consumed = cc.kw_consumed,
                             },
                             .callee_overflow = @intCast(@min(callee_overflow, 255)),
                         };
@@ -3478,7 +3548,7 @@ pub const VM = struct {
                         continue :vm v.step(publish, pc);
                     },
                     .zsuper => unreachable,
-                    .send, .public_send, .method_call, .missing => unreachable,
+                    .send, .public_send, .method_call, .bind_call, .missing => unreachable,
                 }
             },
             .defmethod => {
@@ -4532,7 +4602,10 @@ const FrameCall = bitpack struct(u64) {
         /// A `define_method` body: `yield` and `block_given?` mean the block it
         /// closed over, kept on its def, not the one passed to the call.
         bmethod: bool = false,
-        _pad: u4 = 0,
+        /// `bind_call`/`send` already consumed the call's keywords, so a `...`
+        /// callee must not forward them from the caller's CallInfo.
+        kw_consumed: bool = false,
+        _pad: u3 = 0,
     };
 
     /// The widest call `argc` can hold; the splat expansion checks it and raises the
