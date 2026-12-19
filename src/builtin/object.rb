@@ -35,6 +35,26 @@ class BasicObject
     ::Kernel.raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0)" unless args.empty?
     Primitive.rb_instance_exec(self, blk).call(self)
   end
+
+  private
+
+  # @frozen
+  #: (Symbol) -> nil
+  def singleton_method_added name
+    nil
+  end
+
+  # @frozen
+  #: (Symbol) -> nil
+  def singleton_method_removed name
+    nil
+  end
+
+  # @frozen
+  #: (Symbol) -> nil
+  def singleton_method_undefined name
+    nil
+  end
 end
 
 class Object

@@ -2093,10 +2093,35 @@ pub const Runtime = struct {
 
         // A final method can't land above something that already overrides it.
         const made = entry.get().cast(RMethod);
-        if (made.lock != .final or self.booting or self.relaxed) return;
-        const definer = self.definerBelow(cls.get().cast(RClass).getSuper(), cls.get(), entry.get()) orelse return;
-        made.lock = .none;
-        return self.raiseRedefinitionError(.{ .kind = .final, .class = definer, .method = entry.get() });
+        if (made.lock == .final and !self.booting and !self.relaxed) {
+            if (self.definerBelow(cls.get().cast(RClass).getSuper(), cls.get(), entry.get())) |definer| {
+                made.lock = .none;
+                return self.raiseRedefinitionError(.{ .kind = .final, .class = definer, .method = entry.get() });
+            }
+        }
+        return self.methodHook(cls.get(), .added, id);
+    }
+
+    const MethodHook = enum { added, removed, undefined };
+
+    /// `method_added` and friends on `class`, or the `singleton_method_` one on
+    /// the object a singleton class belongs to. The defaults do nothing, so they
+    /// aren't called.
+    fn methodHook(self: *Runtime, class: Value, hook: MethodHook, id: SymbolId) Error!void {
+        if (self.booting) return;
+        const attached = class.cast(RClass).attached;
+        const singleton = attached != Value.absent;
+        const recv = if (singleton) attached else class;
+        const hook_id: SymbolId = switch (hook) {
+            .added => if (singleton) .singleton_method_added else .method_added,
+            .removed => if (singleton) .singleton_method_removed else .method_removed,
+            .undefined => if (singleton) .singleton_method_undefined else .method_undefined,
+        };
+        if (self.findMethod(recv, hook_id)) |m| {
+            const entry = m.cast(RMethod);
+            if (entry.builtin and (entry.owner == self.cModule or entry.owner == self.cBasicObject)) return;
+        }
+        _ = try self.funcall(recv, hook_id, &.{id.toValue()});
     }
 
     const RedefinitionError = struct {
@@ -2283,7 +2308,11 @@ pub const Runtime = struct {
             return self.raiseUndefinedMethod(class, id);
 
         try self.checkRedefinable(class, id);
-        try self.methodTableSet(class, id, Value.qundef);
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        try self.methodTableSet(cls.get(), id, Value.qundef);
+        return self.methodHook(cls.get(), .undefined, id);
     }
 
     /// `remove_method`: drop this class's own entry, so lookup goes on to the
@@ -2300,6 +2329,7 @@ pub const Runtime = struct {
         try self.checkRedefinable(class, id);
         _ = class.cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
         if (id == .initialize) self.recomputeIvarEstimate(class);
+        return self.methodHook(class, .removed, id);
     }
 
     pub fn aliasMethod(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId) !void {
@@ -3930,7 +3960,17 @@ pub const Runtime = struct {
             return self.raisef(e, prefix ++ " '{s}' for module {s}", .{ name, recv.cast(RClass).class2name(&buf) });
         }
         if (recv == self.top_self) return self.raisef(e, prefix ++ " '{s}' for main", .{name});
+        if (self.hasSingletonClass(recv)) {
+            return self.raisef(e, prefix ++ " '{s}' for #<{s}:0x{x:0>16}>", .{ name, self.nameOfClassOf(recv), recv.raw() });
+        }
         return self.raisef(e, prefix ++ " '{s}' for an instance of {s}", .{ name, self.nameOfClassOf(recv) });
+    }
+
+    /// An object with its own singleton class is named in errors by its address, not
+    /// its class.
+    fn hasSingletonClass(self: *Runtime, recv: Value) bool {
+        const cls = self.classOf(recv);
+        return cls.isClass() and cls.cast(RClass).attached == recv;
     }
 
     pub fn findMethodMissing(self: *Runtime, recv: Value) ?Value {
@@ -3972,6 +4012,9 @@ pub const Runtime = struct {
         }
         if (recv.isModule()) {
             return self.raisef(e, "{s} method '{s}' called for module {s}", .{ vis, name, recv.cast(RClass).class2name(&buf) });
+        }
+        if (self.hasSingletonClass(recv)) {
+            return self.raisef(e, "{s} method '{s}' called for #<{s}:0x{x:0>16}>", .{ vis, name, self.nameOfClassOf(recv), recv.raw() });
         }
         return self.raisef(e, "{s} method '{s}' called for an instance of {s}", .{ vis, name, self.nameOfClassOf(recv) });
     }

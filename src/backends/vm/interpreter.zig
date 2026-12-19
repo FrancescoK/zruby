@@ -2169,7 +2169,7 @@ pub const VM = struct {
         // other words are read after it.
         const env = if (escape) try self.escapeFrame(fp) else self.ec.stack[fp + frame_env];
         const code = self.ec.stack[fp + frame_method];
-        const ret_pc = self.frameCall(method_fp).pc;
+        const ret_pc = self.frameCall(method_fp).returnPc();
         const iseq = method_mod.codeIseq(code).cast(RISeq);
         const pos = if (ret_pc == 0) null else iseq.positionAt(ret_pc - 1);
         const site: ?CallInfo = if (ret_pc == 0) null else switch (opOf(iseq.insns()[ret_pc - 1])) {
@@ -2249,7 +2249,7 @@ pub const VM = struct {
     // Get the CallInfo at frame `fp`.
     fn incomingCallInfo(self: *VM, fp: usize) Value {
         const fc = self.frameCall(fp);
-        const ret_pc: usize = fc.pc;
+        const ret_pc: usize = fc.returnPc();
         if (ret_pc == 0) return self.ec.pending_call_info;
         // A block frame carries an `RBlock` here, and the `invokeblock` that pushed it
         // names no call site, so there is no `Call` word to decode at `ret_pc - 1`.
@@ -3560,7 +3560,11 @@ pub const VM = struct {
                 // Through `intoHandler`, not a bare `try`: defining on a frozen class
                 // raises, and a raise that skips the rescue table is uncatchable.
                 const cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child]) catch |err| {
+                // `method_added` reports this line.
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineISeqMethod(cref, v.iseq.symbolIds()[x.sym], v.iseq.childSlice()[x.child]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3573,7 +3577,10 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 // Defines on `recv`'s singleton class; `cref` is the method body's
                 // lexical scope. Both read before the allocating call.
-                self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child]) catch |err| {
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineSingletonISeqMethod(regs[x.recv], v.iseq.symbolIds()[x.sym], regs[x.cref], v.iseq.childSlice()[x.child]);
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3609,13 +3616,17 @@ pub const VM = struct {
                 const x: DefClass = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
 
-                const mv = self.rt.defineClassISeq(
+                // `inherited` reports this line.
+                if (!publish) self.ec.pc = pc;
+                const defined = self.rt.defineClassISeq(
                     regs[x.cbase],
                     v.iseq.symbolIds()[x.sym],
                     regs[x.super],
                     regs[x.cref],
                     v.iseq.childSlice()[x.child],
-                ) catch |err| {
+                );
+                if (!publish) self.ec.pc = ExecutionContext.no_pc;
+                const mv = defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -4456,9 +4467,14 @@ pub const VM = struct {
         self.ec.stack[frame_at + frame_prev_fp] = if (entry_fp) |prev| Value.fromInt(@intCast(prev)) else .qnil;
         // The width after binding, not the one the caller passed: `gather_rest`
         // reads this to build a `*rest` Array.
+        // An instruction that runs Ruby (`method_added`, `inherited`) publishes its pc
+        // so the walk can name its line.
+        const from_ruby = if (self.ec.fp) |f| frameKind(self.ec.stack[f + frame_method]) == .ruby else false;
+        const caller_pc: u32 = if (!from_ruby or self.ec.pc == ExecutionContext.no_pc) 0 else @intCast(self.ec.pc + 1);
         self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{
+            .pc = caller_pc,
             .argc = @intCast(given + 1),
-            .flags = .{ .caller_has_dropargs = false, .bmethod = bm },
+            .flags = .{ .caller_has_dropargs = false, .bmethod = bm, .reentry = caller_pc != 0 },
             .callee_overflow = @intCast(@min(callee_overflow, 255)),
         }).toValue();
         self.ec.stack[frame_at + frame_method] = method;
@@ -4502,8 +4518,9 @@ pub const VM = struct {
         }
         if (cc.rest_prebuilt) {
             self.ec.stack[frame_at + frame_ret_pc] = (FrameCall{
+                .pc = caller_pc,
                 .argc = @intCast(given + 1),
-                .flags = .{ .rest_prebuilt = true, .caller_has_dropargs = false, .bmethod = bm },
+                .flags = .{ .rest_prebuilt = true, .caller_has_dropargs = false, .bmethod = bm, .reentry = caller_pc != 0 },
                 .callee_overflow = @intCast(@min(callee_overflow, 255)),
             }).toValue();
         }
@@ -4605,8 +4622,16 @@ const FrameCall = bitpack struct(u64) {
         /// `bind_call`/`send` already consumed the call's keywords, so a `...`
         /// callee must not forward them from the caller's CallInfo.
         kw_consumed: bool = false,
-        _pad: u3 = 0,
+        /// A re-entry from inside an instruction that published its pc: backtraces
+        /// walk on through `pc`, but nothing resumes there or decodes a call at it.
+        reentry: bool = false,
+        _pad: u2 = 0,
     };
+
+    /// Where the caller resumes, plus one, or `0` at an entry boundary.
+    inline fn returnPc(self: FrameCall) u32 {
+        return if (self.flags.reentry) 0 else self.pc;
+    }
 
     /// The widest call `argc` can hold; the splat expansion checks it and raises the
     /// stack-overflow error rather than truncating.

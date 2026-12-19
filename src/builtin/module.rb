@@ -240,6 +240,24 @@ class Module
   def ruby2_keywords name, *names
     nil
   end
+
+  # @frozen
+  #: (Symbol) -> nil
+  def method_added name
+    nil
+  end
+
+  # @frozen
+  #: (Symbol) -> nil
+  def method_removed name
+    nil
+  end
+
+  # @frozen
+  #: (Symbol) -> nil
+  def method_undefined name
+    nil
+  end
 end
 
 class Class

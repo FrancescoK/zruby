@@ -869,6 +869,13 @@ class Numeric
   end
 
   # @frozen
+  #: (Symbol) -> bot
+  def singleton_method_added name
+    Primitive.send(singleton_class, :remove_method, name)
+    raise TypeError, "can't define singleton method \"#{name}\" for #{self.class}"
+  end
+
+  # @frozen
   #: (*untyped, **untyped) ?{ (Numeric) -> untyped } -> untyped
   def step *args, **kwargs, &block
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
