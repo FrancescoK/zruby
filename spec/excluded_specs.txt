@@ -12,7 +12,6 @@ crash	spec/ruby/core/thread/to_s_spec.rb
 load_error	spec/ruby/language/numbered_parameters_spec.rb
 load_error	spec/ruby/language/predefined_spec.rb
 load_error	spec/ruby/language/regexp_spec.rb
-load_error	spec/ruby/language/send_spec.rb
 load_error	spec/ruby/language/super_spec.rb
 load_error	spec/ruby/library/bigdecimal/abs_spec.rb
 load_error	spec/ruby/library/bigdecimal/add_spec.rb

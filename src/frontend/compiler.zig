@@ -1307,10 +1307,11 @@ pub const Compiler = struct {
 
     fn compileSuperNode(self: *Compiler, scope: *Scope, node: *const c.pm_super_node_t) !*Insn {
         var flags: ir.CallFlags = .{};
-        const params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
+        var params: std.ArrayList(*Insn) = if (node.*.arguments) |argnode|
             try self.compileArguments(scope, argnode, &flags)
         else
             .empty;
+        if (node.*.arguments) |argnode| try self.copySplatBeforeBlockArg(scope, argnode, node.*.block, flags, &params);
         return self.emitSuper(scope, params, node.*.block, flags);
     }
 
@@ -1919,6 +1920,8 @@ pub const Compiler = struct {
         else
             false;
 
+        if (node.*.arguments) |argnode| try cc.copySplatBeforeBlockArg(scope, argnode, node.*.block, flags, &params);
+
         var literal_block = false;
         const block_op: ?*Insn = if (node.*.block) |blk_node|
             try cc.compileBlockOperand(scope, blk_node, &literal_block)
@@ -2140,6 +2143,23 @@ pub const Compiler = struct {
         try write_params.append(self.allocator, value);
         _ = (try pushIndexOp(scope, recv, "[]=", write_params.items, flags)) orelse
             try scope.pushCall(recv, "[]=", write_params.items);
+    }
+
+    /// `m(*args, &args.pop)`: a trailing splat passes its Array uncopied, so one a
+    /// block argument could change is copied before that runs.
+    fn copySplatBeforeBlockArg(cc: *Compiler, scope: *Scope, argnode: *const c.pm_arguments_node_t, block: ?*c.pm_node_t, flags: ir.CallFlags, params: *std.ArrayList(*Insn)) !void {
+        if (!flags.has_splat or flags.has_forward) return;
+        const args = argnode.*.arguments.nodes[0..argnode.*.arguments.size];
+        if (c.PM_NODE_TYPE(args[args.len - 1]) != c.PM_SPLAT_NODE) return;
+        const blk = block orelse return;
+        if (c.PM_NODE_TYPE(blk) != c.PM_BLOCK_ARGUMENT_NODE) return;
+        const expr = @as(*const c.pm_block_argument_node_t, @ptrCast(@alignCast(blk))).*.expression orelse return;
+        switch (c.PM_NODE_TYPE(expr)) {
+            c.PM_SYMBOL_NODE, c.PM_LOCAL_VARIABLE_READ_NODE, c.PM_NIL_NODE => return,
+            else => {},
+        }
+        const last = &params.items[params.items.len - 1];
+        last.* = try cc.splatToNewArray(scope, last.*);
     }
 
     fn compileArguments(self: *Compiler, scope: *Scope, argnode: *const c.pm_arguments_node_t, flags: *ir.CallFlags) !std.ArrayList(*Insn) {
@@ -3356,11 +3376,23 @@ pub const Compiler = struct {
                 const post_names = try scope.arena.allocator().alloc([]const u8, posts.len);
                 const post_vars = try scope.arena.allocator().alloc(Var, posts.len);
                 for (posts, post_names, post_vars, first_post..) |pnode, *name, *v, idx| {
-                    if (c.PM_NODE_TYPE(pnode) != c.PM_REQUIRED_PARAMETER_NODE) return cc.notImplemented(pnode, null);
-                    const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(pnode));
-                    name.* = cc.stringFromId(pp.*.name);
-                    v.* = try cc.localVar(scope, pp.*.name);
-                    try cc.bindParam(scope, &bound, v.*, try scope.pushGetParam(idx));
+                    const value = try scope.pushGetParam(idx);
+                    switch (c.PM_NODE_TYPE(pnode)) {
+                        c.PM_REQUIRED_PARAMETER_NODE => {
+                            const pp: *const c.pm_required_parameter_node_t = @ptrCast(@alignCast(pnode));
+                            name.* = cc.stringFromId(pp.*.name);
+                            v.* = try cc.localVar(scope, pp.*.name);
+                            try cc.bindParam(scope, &bound, v.*, value);
+                        },
+                        // `def foo(a = 1, (b, c))`: taken apart after the prologue.
+                        c.PM_MULTI_TARGET_NODE => {
+                            name.* = try std.fmt.allocPrint(scope.arena.allocator(), "%destructured_post{d}", .{idx - first_post});
+                            v.* = try scope.freshVar();
+                            try scope.writeVariable(v.*, scope.currentBlock(), value);
+                            try destructures.append(cc.allocator, .{ .node = @ptrCast(@alignCast(pnode)), .value = value });
+                        },
+                        else => return cc.notImplemented(pnode, null),
+                    }
                 }
                 scope.post_names = post_names;
                 scope.post_vars = post_vars;
