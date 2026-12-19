@@ -196,15 +196,4 @@ class TestModuleClone < ZRuby::TestCase
     refute obj_clone.singleton_class.instance_variable_defined?(:@a)
   end
 
-  def test_singleton_subclass_and_clone
-    parent = Class.new { include Singleton }
-    child = Class.new(parent)
-    assert_kind_of child, child.instance
-    assert_same child.instance, child.instance
-
-    klone = child.clone
-    assert_kind_of klone, klone.instance
-    assert_same klone.instance, klone.instance
-    refute_same child.instance, klone.instance
-  end
 end

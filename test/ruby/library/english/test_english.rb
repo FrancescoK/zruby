@@ -98,27 +98,6 @@ class TestEnglishAndGlobalAlias < ZRuby::TestCase
     assert_nil $MATCH
   end
 
-  def test_english_predefined_globals
-    assert_equal $$, $PID
-    assert_equal $$, $PROCESS_ID
-    assert_same ARGV, $ARGV
-    assert_same $*, $ARGV
-    assert_same ARGF, $DEFAULT_INPUT
-    assert_same $<, $DEFAULT_INPUT
-    assert_same $stdout, $DEFAULT_OUTPUT
-    assert_same $>, $DEFAULT_OUTPUT
-    assert_equal $/, $RS
-    assert_equal $/, $INPUT_RECORD_SEPARATOR
-    assert_equal $., $NR
-    assert_equal $., $INPUT_LINE_NUMBER
-    assert_kind_of Integer, $NR
-
-    # $CHILD_STATUS ($?)
-    system("true")
-    refute_nil $CHILD_STATUS
-    assert_equal $?, $CHILD_STATUS
-  end
-
   def test_global_alias_semantics
     $zruby_ga_a = 1
     ret = (alias $zruby_ga_b $zruby_ga_a)

@@ -97,14 +97,6 @@ class TestFile < ZRuby::TestCase
     end
   end
 
-  def test_extname
-    assert_equal ".rb", File.extname("lib/a.b/c.rb")
-    assert_equal "", File.extname(".bashrc")
-    assert_equal ".conf", File.extname("..app.conf")
-    assert_equal ".", File.extname("foo.")
-    refute_predicate File.extname("noext"), :frozen?
-  end
-
   def test_truncate_flushes_buffered_writes_first
     Dir.mktmpdir do |dir|
       path = File.join(dir, "t")

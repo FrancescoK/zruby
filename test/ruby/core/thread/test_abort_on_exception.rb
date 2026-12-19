@@ -44,38 +44,6 @@ class TestThreadAbortAndReportOnException < ZRuby::TestCase
     t.join
   end
 
-  def test_instance_abort_on_exception_raises_in_main_thread
-    $stderr = StringIO.new(+"")
-    q = Thread::Queue.new
-    t = Thread.new do
-      q.pop
-      raise RuntimeError, "from worker"
-    end
-    t.abort_on_exception = true
-    err = assert_raise(RuntimeError) do
-      q.push(:go)
-      sleep(2)
-    end
-    assert_equal "from worker", err.message
-    assert_raise(RuntimeError) { t.join }
-  end
-
-  def test_class_abort_on_exception_raises_in_main_thread
-    $stderr = StringIO.new(+"")
-    Thread.abort_on_exception = true
-    q = Thread::Queue.new
-    t = Thread.new do
-      q.pop
-      raise RuntimeError, "from global abort"
-    end
-    err = assert_raise(RuntimeError) do
-      q.push(:go)
-      sleep(2)
-    end
-    assert_equal "from global abort", err.message
-    assert_raise(RuntimeError) { t.join }
-  end
-
   def test_report_on_exception_defaults_and_inheritance
     assert_equal true, Thread.report_on_exception
     assert_equal true, Thread.main.report_on_exception

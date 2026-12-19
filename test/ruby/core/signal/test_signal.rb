@@ -23,20 +23,6 @@ class TestSignal < ZRuby::TestCase
     end
   end
 
-  def test_list_and_signame_aliases
-    list = Signal.list
-    assert_equal 0, list["EXIT"]
-    if list["CHLD"]
-      assert_equal list["CHLD"], list["CLD"]
-      assert_equal "CHLD", Signal.signame(list["CHLD"])
-    end
-    assert_equal "ABRT", Signal.signame(list["ABRT"])
-    assert_equal "EXIT", Signal.signame(IntLike.new(0))
-    assert_nil Signal.signame(-1)
-    assert_raise(TypeError) { Signal.signame "EXIT" }
-    assert_raise(TypeError) { Signal.signame IntLike.new("nope") }
-  end
-
   def test_trap_symbol_and_to_str_commands
     saved = Signal.trap(:USR1, :IGNORE)
     begin

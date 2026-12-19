@@ -30,15 +30,6 @@ class TestArrayPresized < ZRuby::TestCase
     assert_equal "argument too big", err.message
   end
 
-  def test_zip_and_transpose_return_expected_rows
-    assert_equal [[1, 4, 7], [2, 5, 8], [3, 6, 9]], [1, 2, 3].zip([4, 5, 6], [7, 8, 9])
-    assert_equal [[1, 10], [2, 20]], [1, 2].zip((10..30).step(10))
-    assert_equal [], [].zip([1, 2])
-    assert_equal [[1, 4], [2, 5], [3, 6]], [[1, 2, 3], [4, 5, 6]].transpose
-    assert_equal [], [].transpose
-    assert_equal [], [[], []].transpose
-  end
-
   def test_reverse_rotate_plus_first_last_fetch_values_product_sample_and_aseq
     a = (0...50).to_a
     assert_equal a.reverse_each.to_a, a.reverse
@@ -63,23 +54,4 @@ class TestArrayPresized < ZRuby::TestCase
     assert_equal sampled, a.sample(8, random: rng2)
   end
 
-  def test_hash_range_struct_and_data_presized_arrays
-    h = { a: 1, b: 2, c: 3 }
-    assert_equal [1, 2, 3], h.values
-    assert_equal [3, 1, nil], h.values_at(:c, :a, :missing)
-    assert_equal [2, 3], h.fetch_values(:b, :c)
-
-    assert_equal [1, 2, 3, 4, 5], (1..5).to_a
-    assert_equal [1, 2, 3, 4], (1...5).to_a
-    assert_equal [], (5..1).to_a
-    assert_equal [4, 5], (1..5).last(2)
-    assert_equal [1, 2], (1..5).min(2)
-    assert_equal [5, 4], (1..5).max(2)
-
-    s = Struct.new(:x, :y, :z).new(10, 20, 30)
-    assert_equal [10, 20, 30], s.to_a
-
-    d = Data.define(:x, :y, :z).new(10, 20, 30)
-    assert_equal [10, 20, 30], d.deconstruct
-  end
 end

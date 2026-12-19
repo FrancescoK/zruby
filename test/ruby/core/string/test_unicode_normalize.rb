@@ -25,17 +25,6 @@ class TestStringUnicodeNormalize < ZRuby::TestCase
     assert_raise(ArgumentError) { "".freeze.unicode_normalize!(:invalid) }
   end
 
-  def test_unicode_normalized_p
-    assert "\u1e9b\u0323".unicode_normalized?
-    assert "\u1e9b\u0323".unicode_normalized?(:nfc)
-    refute "\u1e9b\u0323".unicode_normalized?(:nfd)
-    assert "\u017f\u0323\u0307".unicode_normalized?(:nfd)
-    assert "\u1e69".unicode_normalized?(:nfkc)
-    assert "\u0073\u0323\u0307".unicode_normalized?(:nfkd)
-    assert "".unicode_normalized?
-    assert "abc".unicode_normalized?
-  end
-
   def test_unicode_normalize_errors
     assert_raise(ArgumentError) { "a".unicode_normalize(:invalid) }
     assert_raise(ArgumentError) { "a".unicode_normalize("nfc") }

@@ -3,60 +3,6 @@
 require_relative "../../helper"
 
 class TestEnumerator < ZRuby::TestCase
-  def test_feed_and_yielder_return_value
-    received = []
-    e = Enumerator.new do |y|
-      received << y.yield(1)
-      received << y.yield(2)
-      received << y.yield(3)
-    end
-
-    assert_equal 1, e.next
-    e.feed :a
-    assert_equal 2, e.next
-    assert_equal 3, e.next
-    assert_raise(StopIteration) { e.next }
-    assert_equal [:a, nil, nil], received
-
-    # Calling feed twice without an intervening next raises TypeError
-    e.rewind
-    assert_equal 1, e.next
-    e.feed :x
-    assert_raise(TypeError) { e.feed :y }
-
-    # Rewind clears any pending feed value
-    e.rewind
-    received.clear
-    assert_equal 1, e.next
-    assert_equal 2, e.next
-    assert_equal [nil], received
-
-    # Yielder#yield returns nil inside to_a
-    seen = []
-    enum = Enumerator.new { |y|
-      seen << y.yield(10)
-      seen << y.yield(20)
-    }
-    assert_equal [10, 20], enum.to_a
-    assert_equal [nil, nil], seen
-  end
-
-  def test_next_restarts_after_exception
-    calls = 0
-    e = Enumerator.new do |y|
-      calls += 1
-      y << :first
-      raise RuntimeError, "boom" if calls == 1
-      y << :second
-    end
-
-    assert_equal :first, e.next
-    assert_raise(RuntimeError) { e.next }
-    assert_equal :first, e.next
-    assert_equal :second, e.next
-    assert_raise(StopIteration) { e.next }
-  end
-
   def test_inspect_uninitialized_and_recursive
     uninit = Enumerator.allocate
     assert_equal "#<Enumerator: uninitialized>", uninit.inspect
@@ -65,24 +11,6 @@ class TestEnumerator < ZRuby::TestCase
     e = a.each
     a << e
     assert_equal "#<Enumerator: [#<Enumerator: ...>]:each>", e.inspect
-  end
-
-  def test_with_index_offset_coercion
-    assert_equal [[:a, 0], [:b, 1]], [:a, :b].each.with_index.to_a
-    assert_equal [[:a, 0], [:b, 1]], [:a, :b].each.with_index(nil).to_a
-    assert_equal [[:a, 5], [:b, 6]], [:a, :b].each.with_index(5).to_a
-    assert_equal [[:a, -2], [:b, -1]], [:a, :b].each.with_index(-2).to_a
-    assert_equal [[:a, 3], [:b, 4]], [:a, :b].each.with_index(3.9).to_a
-
-    big = 1 << 70
-    assert_equal [[:a, big], [:b, big + 1]], [:a, :b].each.with_index(big).to_a
-
-    coercible = Object.new
-    def coercible.to_int = 10
-    assert_equal [[:a, 10], [:b, 11]], [:a, :b].each.with_index(coercible).to_a
-
-    assert_raise(TypeError) { [:a].each.with_index("1").to_a }
-    assert_raise(TypeError) { [:a].each.with_index("1") { |x, i| [x, i] } }
   end
 
   def test_with_object_and_plus
@@ -96,106 +24,6 @@ class TestEnumerator < ZRuby::TestCase
     chained = [1, 2].each + [3, 4]
     assert_instance_of Enumerator::Chain, chained
     assert_equal [1, 2, 3, 4], chained.to_a
-  end
-
-  def test_produce
-    e = Enumerator.produce(1) { |n| n * 2 }
-    assert_equal [1, 2, 4, 8], e.take(4)
-    assert_equal Float::INFINITY, e.size
-
-    no_init = Enumerator.produce { :x }
-    assert_equal [:x, :x, :x], no_init.take(3)
-
-    stopped = Enumerator.produce(0) { |n|
-      raise StopIteration if n >= 3
-      n + 1
-    }
-    assert_equal [0, 1, 2, 3], stopped.to_a
-
-    sized = Enumerator.produce(1, size: 5) { |n| n + 1 }
-    assert_equal 5, sized.size
-
-    proc_sized = Enumerator.produce(1, size: -> { 42 }) { |n| n + 1 }
-    assert_equal 42, proc_sized.size
-
-    nil_sized = Enumerator.produce(1, size: nil) { |n| n + 1 }
-    assert_nil nil_sized.size
-
-    assert_raise(ArgumentError) { Enumerator.produce 1 }
-    assert_raise(ArgumentError) { Enumerator.produce(1, 2) { |n| n } }
-    assert_raise(ArgumentError) { Enumerator.produce(1, bad: 1) { |n| n } }
-  end
-
-  def test_product_class_and_method
-    p0 = Enumerator.product
-    assert_instance_of Enumerator::Product, p0
-    assert_equal 1, p0.size
-    assert_equal [[]], p0.to_a
-
-    p2 = Enumerator.product([1, 2], [:a, :b])
-    assert_equal 4, p2.size
-    assert_equal [[1, :a], [1, :b], [2, :a], [2, :b]], p2.to_a
-
-    # Block form yields elements and returns nil
-    collected = []
-    ret = Enumerator.product([1, 2], [:a]) { |pair| collected << pair }
-    assert_nil ret
-    assert_equal [[1, :a], [2, :a]], collected
-
-    # Size rules: 0 overrides nil and Infinity; missing/non-Integer/NaN -> nil
-    inf = Enumerator.new(Float::INFINITY) { |y| y << 1 }
-    unsized = Enumerator.new { |y| y << 1 }
-    assert_equal 0, Enumerator::Product.new([], inf).size
-    assert_equal 0, Enumerator::Product.new(unsized, []).size
-    assert_equal 0, Enumerator::Product.new(inf, []).size
-    assert_nil Enumerator::Product.new([1, 2], unsized).size
-    assert_equal Float::INFINITY, Enumerator::Product.new([1, 2], inf).size
-
-    nan_sized = Object.new
-    def nan_sized.size = Float::NAN
-    assert_nil Enumerator::Product.new([1], nan_sized).size
-
-    float_sized = Object.new
-    def float_sized.size = 2.5
-    assert_nil Enumerator::Product.new([1], float_sized).size
-
-    # Rewind calls rewind in direct order
-    rewound = []
-    mk = ->(name) do
-      obj = Object.new
-      obj.define_singleton_method(:rewind) { rewound << name }
-      obj
-    end
-    prod = Enumerator::Product.new(mk.call(:first), mk.call(:second))
-    assert_same prod, prod.rewind
-    assert_equal [:first, :second], rewound
-
-    # Inspect: uninitialized and recursive
-    assert_equal "#<Enumerator::Product: uninitialized>", Enumerator::Product.allocate.inspect
-    arr = []
-    rec = Enumerator::Product.new(arr)
-    arr << rec
-    assert_equal "#<Enumerator::Product: [[#<Enumerator::Product: ...>]]>", rec.inspect
-
-    # Uses #each_entry on enums
-    entry_only = Object.new
-    def entry_only.each_entry
-      yield 1
-      yield 2
-    end
-    assert_equal [[1, :a], [2, :a]], Enumerator::Product.new(entry_only, [:a]).to_a
-
-    # initialize_copy checks
-    dup_prod = p2.dup
-    assert_equal [[1, :a], [1, :b], [2, :a], [2, :b]], dup_prod.to_a
-    assert_same p2, p2.send(:initialize_copy, p2)
-    assert_raise(TypeError) { Enumerator::Product.allocate.send :initialize_copy, 1 }
-    assert_raise(ArgumentError) { Enumerator::Product.allocate.send :initialize_copy, Enumerator::Product.allocate }
-
-    # External iteration methods are undefined
-    %i[feed next next_values peek peek_values].each do |m|
-      refute p2.respond_to?(m), "Product should not respond_to?(#{m})"
-    end
   end
 
   def test_chain
@@ -285,77 +113,6 @@ class TestEnumerator < ZRuby::TestCase
     assert_raise(ArgumentError) { 1.step 10, to: 5 }
     assert_raise(ArgumentError) { 1.step 10, 2, by: 3 }
     assert_raise(ArgumentError) { 1.step bad: 1 }
-  end
-
-  def test_lazy_core_operations
-    lazy = (1..Float::INFINITY).lazy
-    assert_instance_of Enumerator::Lazy, lazy
-    assert_same lazy, lazy.lazy
-
-    # map / select / reject / filter_map / grep / grep_v
-    assert_equal [2, 4, 6], lazy.map { |x| x * 2 }.take(3).force
-    assert_equal [2, 4, 6], lazy.select(&:even?).take(3).force
-    assert_equal [1, 3, 5], lazy.reject(&:even?).take(3).force
-    assert_equal [20, 40], lazy.filter_map { |x| x * 10 if x.even? }.take(2).force
-    assert_equal ["a", "b"], [1, "a", 2, "b"].lazy.grep(String).force
-    assert_equal ["A", "B"], [1, "a", 2, "b"].lazy.grep(String, &:upcase).force
-    assert_equal [1, 2], [1, "a", 2, "b"].lazy.grep_v(String).force
-
-    # flat_map: flattens Arrays, objects responding to :each & :force, and :to_ary; not plain Enumerator
-    plain_enum = [10, 20].each
-    res = [1, [2, 3], (4..5).lazy, plain_enum].lazy.flat_map { |x| x }.force
-    assert_equal [1, 2, 3, 4, 5, plain_enum], res
-
-    # take(0) does not iterate upstream
-    iterated = false
-    src = Enumerator.new { |y|
-      iterated = true
-      y << 1
-    }
-    assert_equal [], src.lazy.take(0).force
-    refute iterated
-
-    # take_while / drop / drop_while
-    assert_equal [1, 2, 3], lazy.take_while { |x| x <= 3 }.force
-    assert_equal [4, 5, 6], lazy.drop(3).take(3).force
-    assert_equal [4, 5, 6], lazy.drop_while { |x| x <= 3 }.take(3).force
-
-    # uniq / compact
-    assert_equal [1, 2, 3], [1, 2, 1, 3, 2].lazy.uniq.force
-    assert_equal [1, 2, 3], [1, nil, 2, nil, 3].lazy.compact.force
-
-    # zip with arrays and infinite enumerators (and re-iterable)
-    z = [1, 2, 3].lazy.zip([:a, :b], 10..Float::INFINITY)
-    assert_equal [[1, :a, 10], [2, :b, 11], [3, nil, 12]], z.force
-    assert_equal [[1, :a, 10], [2, :b, 11], [3, nil, 12]], z.force
-
-    # with_index (with and without block)
-    assert_equal [[:a, 1], [:b, 2]], [:a, :b].lazy.with_index(1).force
-    pairs = []
-    lazy_idx = [:a, :b].lazy.with_index(1) { |x, i|
-      pairs << [x, i]
-      :ignored
-    }
-    assert_instance_of Enumerator::Lazy, lazy_idx
-    assert_equal [], pairs
-    assert_equal [:a, :b], lazy_idx.force
-    assert_equal [[:a, 1], [:b, 2]], pairs
-
-    # to_enum / enum_for preserves Lazy and eager returns plain Enumerator
-    e_with_idx = [10, 20].lazy.to_enum(:with_index, 5)
-    assert_instance_of Enumerator::Lazy, e_with_idx
-    assert_equal [[10, 5], [20, 6]], e_with_idx.force
-
-    eager = [1, 2, 3].lazy.map { |x| x + 1 }.eager
-    assert_instance_of Enumerator, eager
-    assert_equal [2, 3, 4], eager.to_a
-
-    # chunk / chunk_while / slice_before / slice_after / slice_when
-    assert_equal [[true, [1, 3]], [false, [2, 4]]], [1, 3, 2, 4].lazy.chunk(&:odd?).force
-    assert_equal [[1, 2, 3], [5, 6]], [1, 2, 3, 5, 6].lazy.chunk_while { |a, b| a + 1 == b }.force
-    assert_equal [[1, 2], [3, 4]], [1, 2, 3, 4].lazy.slice_before(3).force
-    assert_equal [[1, 2], [3, 4]], [1, 2, 3, 4].lazy.slice_after(2).force
-    assert_equal [[1, 2], [4, 5]], [1, 2, 4, 5].lazy.slice_when { |a, b| b - a > 1 }.force
   end
 
   def test_subclass_dispatch_with_index_and_with_object

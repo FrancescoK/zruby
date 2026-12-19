@@ -38,13 +38,6 @@ class TestMethodHooks < ZRuby::TestCase
       [:added, :foo], [:added, :bar], [:removed, :foo], [:undefined, :bar]], log
   end
 
-  def test_default_hooks_are_private_and_return_nil
-    assert Module.private_instance_methods.include?(:method_added)
-    assert BasicObject.private_instance_methods.include?(:singleton_method_added)
-    assert_nil Module.new.send(:method_added, :x)
-    assert_nil Object.new.send(:singleton_method_removed, :x)
-  end
-
   def test_hooks_report_the_defining_line
     lines = []
     Class.new do

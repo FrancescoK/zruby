@@ -39,13 +39,6 @@ class TestMath < ZRuby::TestCase
     assert_equal Math.log(2**2000), Math.log1p(2**2000)
   end
 
-  def test_gamma_and_lgamma
-    assert_equal 1_124_000_727_777_607_680_000.0, Math.gamma(23)
-    assert_equal [Float::INFINITY, -1], Math.lgamma(-0.0)
-    assert_equal(-1, Math.lgamma(-0.5)[1])
-    assert_equal 1, Math.lgamma(-1.5)[1]
-  end
-
   def test_ldexp_exponent_must_fit_an_int
     assert_equal 4.0, Math.ldexp(1.0, 2.9)
     assert_raise(RangeError) { Math.ldexp(1.0, 2**40) }

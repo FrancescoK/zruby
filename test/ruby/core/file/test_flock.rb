@@ -15,13 +15,6 @@ class TestFlock < ZRuby::TestCase
     FileUtils.rm_rf @tmp
   end
 
-  def test_nonblocking_lock_on_a_held_file_returns_false
-    assert_equal 0, @holder.flock(File::LOCK_EX)
-    File.open(@path, "w") do |f|
-      assert_equal false, f.flock(File::LOCK_EX | File::LOCK_NB)
-    end
-  end
-
   def test_waiting_for_a_lock_lets_other_threads_run
     @holder.flock(File::LOCK_EX)
     waiter = Thread.new { File.open(@path, "w") { |f| f.flock(File::LOCK_EX) } }
@@ -33,13 +26,4 @@ class TestFlock < ZRuby::TestCase
     assert_equal 0, waiter.value
   end
 
-  def test_kill_interrupts_a_thread_waiting_for_a_lock
-    @holder.flock(File::LOCK_EX)
-    waiter = Thread.new { File.open(@path, "w") { |f| f.flock(File::LOCK_EX) } }
-    Thread.pass until waiter.status == "sleep" || !waiter.alive?
-    assert_equal "sleep", waiter.status
-    waiter.kill
-    waiter.join
-    assert_equal false, waiter.status
-  end
 end

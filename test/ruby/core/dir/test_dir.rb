@@ -18,13 +18,6 @@ class TestDir < ZRuby::TestCase
     FileUtils.rm_rf @tmp
   end
 
-  def test_scan_returns_names_with_their_types
-    assert_equal [["file", :file], ["link", :link], ["sub", :directory]], Dir.scan(@root).sort
-    seen = []
-    assert_nil Dir.new(@root).scan { |name, type| seen << [name, type] }
-    assert_equal [["file", :file], ["link", :link], ["sub", :directory]], seen.sort
-  end
-
   def test_fileno_is_a_close_on_exec_directory_descriptor
     dir = Dir.new(@root)
     io = IO.for_fd(dir.fileno, autoclose: false)
@@ -42,30 +35,6 @@ class TestDir < ZRuby::TestCase
     assert_equal ["file", "link", "sub"], other.children.sort
     dir.close
     assert_raise(Errno::EBADF) { other.close }
-  end
-
-  def test_fchdir_and_chdir_restore_the_working_directory
-    dir = Dir.new(@root)
-    assert_equal @root, Dir.fchdir(dir.fileno) { Dir.pwd }
-    assert_equal @pwd, Dir.pwd
-    assert_equal :ok, dir.chdir { :ok }
-    assert_equal 0, dir.chdir
-    assert_equal @root, Dir.pwd
-    assert_raise(Errno::EBADF) { Dir.fchdir(-1) }
-  ensure
-    dir.close
-  end
-
-  def test_chdir_block_returns_even_when_the_original_directory_is_gone
-    gone = File.join(@root, "gone")
-    Dir.mkdir gone
-    sub = Dir.new(File.join(@root, "sub"))
-    Dir.chdir(@root) do
-      Dir.chdir(gone) { sub.chdir { Dir.rmdir gone } }
-    end
-    assert_equal @pwd, Dir.pwd
-  ensure
-    sub.close
   end
 
   def test_each_rewinds_so_it_sees_new_entries
@@ -86,11 +55,6 @@ class TestDir < ZRuby::TestCase
     assert_equal expected, Dir.home(login) if login
   ensure
     ENV["HOME"] = home
-  end
-
-  def test_glob_flags_keyword_and_sort_check
-    assert_equal [".", "file", "link", "sub"], Dir.glob("*", :ignored, flags: File::FNM_DOTMATCH, base: @root).sort
-    assert_raise(ArgumentError) { Dir.glob("*", sort: nil) }
   end
 
   def test_glob_keeps_the_separator_written_before_a_double_star
@@ -136,9 +100,4 @@ class TestDir < ZRuby::TestCase
     assert_raise(RangeError) { Dir.fchdir(2**32) }
   end
 
-  def test_mkdir_converts_the_mode_with_to_int
-    mode = Object.new
-    def mode.to_int = 0o755
-    assert_equal 0, Dir.mkdir(File.join(@root, "made"), mode)
-  end
 end

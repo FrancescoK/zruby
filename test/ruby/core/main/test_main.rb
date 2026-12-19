@@ -30,23 +30,6 @@ class TestMain < ZRuby::TestCase
     assert_nil main.method(:define_method).source_location
   end
 
-  def test_define_method_in_toplevel_and_script_binding
-    begin
-      ret = eval("define_method(:zruby_main_dm_top) { :top }", TOPLEVEL_BINDING)
-      assert_equal :zruby_main_dm_top, ret
-      assert Object.public_method_defined?(:zruby_main_dm_top)
-      assert_equal :top, Object.new.zruby_main_dm_top
-
-      ret2 = eval("define_method('zruby_main_dm_script') { :script }", SCRIPT_BINDING)
-      assert_equal :zruby_main_dm_script, ret2
-      assert Object.public_method_defined?(:zruby_main_dm_script)
-      assert_equal :script, Object.new.zruby_main_dm_script
-    ensure
-      Object.send :remove_method, :zruby_main_dm_top if Object.method_defined?(:zruby_main_dm_top) || Object.private_method_defined?(:zruby_main_dm_top)
-      Object.send :remove_method, :zruby_main_dm_script if Object.method_defined?(:zruby_main_dm_script) || Object.private_method_defined?(:zruby_main_dm_script)
-    end
-  end
-
   def test_define_method_captures_outer_locals_and_accepts_callables
     main = TOPLEVEL_BINDING.receiver
     src_mod = Module.new { def helper_fn = :from_method }

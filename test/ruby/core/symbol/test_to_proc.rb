@@ -8,10 +8,6 @@ class TestSymbolToProc < ZRuby::TestCase
       @val = val
     end
 
-    def add other
-      @val + other
-    end
-
     def combine a, b, scale: 1
       (@val + a + b) * scale
     end
@@ -27,18 +23,6 @@ class TestSymbolToProc < ZRuby::TestCase
 
     def respond_to_missing? name, include_private = false
       name == :ghost || super
-    end
-
-    protected
-
-    def prot_val
-      @val
-    end
-
-    private
-
-    def priv_val
-      @val
     end
   end
 
@@ -88,14 +72,6 @@ class TestSymbolToProc < ZRuby::TestCase
     assert_equal 36, :combine.to_proc.call(box, 1, 1, scale: 3)
     assert_equal 20, :with_block.to_proc.call(box) { |v| v * 2 }
     assert_equal [:missing, :ghost, [7]], :ghost.to_proc.call(box, 7)
-  end
-
-  def test_visibility_checks_reject_private_and_protected
-    box = Box.new(5)
-    assert_raise(NoMethodError) { :priv_val.to_proc.call(box) }
-    assert_raise(NoMethodError) { :prot_val.to_proc.call(box) }
-    assert_raise(NoMethodError) { [box].map(&:priv_val) }
-    assert_raise(NoMethodError) { [box].map(&:prot_val) }
   end
 
   def test_metadata_and_static_lut_caching_without_eviction

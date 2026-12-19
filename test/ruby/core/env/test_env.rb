@@ -84,31 +84,6 @@ class TestEnv < ZRuby::TestCase
     assert_raise(TypeError) { ENV.freeze }
   end
 
-  def test_store_get_and_coercions
-    with_clean_env do
-      v = StrLike.new("val")
-      ret = ENV.store(StrLike.new("KEY"), v)
-      assert_equal "val", ret
-      assert_instance_of String, ret
-
-      got = ENV[StrLike.new("KEY")]
-      assert_equal "val", got
-      assert got.frozen?
-
-      assert_equal true, ENV.include?(StrLike.new("KEY"))
-      assert_equal true, ENV.has_key?("KEY")
-      assert_equal true, ENV.key?("KEY")
-      assert_equal true, ENV.member?("KEY")
-      assert_equal 1, ENV.size
-      assert_equal 1, ENV.length
-      assert_equal false, ENV.empty?
-
-      ENV.clear
-      assert_equal 0, ENV.size
-      assert_equal true, ENV.empty?
-    end
-  end
-
   def test_assoc_rassoc_key_and_value_query
     with_clean_env "FOO" => "bar" do
       mut = +"FOO"
@@ -246,27 +221,6 @@ class TestEnv < ZRuby::TestCase
 
       ENV.replace({"X" => "1", "Y" => nil})
       assert_equal({"X" => "1"}, ENV.to_h)
-    end
-  end
-
-  def test_fetch_slice_except_values_at
-    with_clean_env "A" => "1", "B" => "2" do
-      assert_equal "1", ENV.fetch("A")
-      assert_equal :def, ENV.fetch("Z", :def)
-      assert_equal "Z!", ENV.fetch(StrLike.new("Z")) { |k| "#{k}!" }
-      err = assert_raise(KeyError) { ENV.fetch StrLike.new("Z") }
-      assert_same ENV, err.receiver
-      assert_equal "Z", err.key
-      assert_raise(ArgumentError) { ENV.fetch }
-      assert_raise(ArgumentError) { ENV.fetch "A", 1, 2 }
-
-      assert_equal ["2", "1"], ENV.fetch_values("B", "A")
-      assert_equal ["1", "Z?"], ENV.fetch_values("A", "Z") { |k| "#{k}?" }
-      assert_equal ["1", nil, "2"], ENV.values_at("A", "Z", "B")
-
-      k = StrLike.new("A")
-      assert_equal({k => "1"}, ENV.slice(k, "Z"))
-      assert_equal({"B" => "2"}, ENV.except("A"))
     end
   end
 

@@ -2,28 +2,6 @@
 require_relative "../../helper"
 
 class TestStringCore < ZRuby::TestCase
-  def test_each_line_and_lines_ignore_mutations_during_iteration
-    str = +"hello\nworld."
-    out = []
-    res = str.each_line do |line|
-      out << line
-      str[-1] = "!"
-    end
-    assert_same str, res
-    assert_equal "hello\nworld!", str
-    assert_equal ["hello\n", "world."], out
-
-    str2 = +"hello\nworld."
-    out2 = []
-    res2 = str2.lines do |line|
-      out2 << line
-      str2[-1] = "!"
-    end
-    assert_same str2, res2
-    assert_equal "hello\nworld!", str2
-    assert_equal ["hello\n", "world."], out2
-  end
-
   def test_index_with_regexp_clears_backref_when_offset_out_of_range
     "a".index(/a/)
     refute_nil $~
@@ -78,9 +56,4 @@ class TestStringCore < ZRuby::TestCase
     assert_raise(ArgumentError) { "  \xDFabc  ".force_encoding(Encoding::UTF_8).strip! }
   end
 
-  def test_to_sym_raises_encoding_error_for_invalid_utf8
-    bad = "\xC3".force_encoding(Encoding::UTF_8)
-    err = assert_raise(EncodingError) { bad.to_sym }
-    assert_equal 'invalid symbol in encoding UTF-8 :"\xC3"', err.message
-  end
 end

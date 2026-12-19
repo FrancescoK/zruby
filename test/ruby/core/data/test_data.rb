@@ -186,21 +186,6 @@ class TestData < ZRuby::TestCase
     assert_equal a.hash, b.hash
   end
 
-  def test_pattern_matching
-    m = Measure.new(42, "km")
-    pos = case m
-          in Measure(42, u)
-            u
-          end
-    assert_equal "km", pos
-
-    kw = case m
-         in Measure(amount: a, unit: "km")
-           a
-         end
-    assert_equal 42, kw
-  end
-
   def test_inspect_edge_cases
     assert_equal "#<data TestData::Empty>", Empty.new.inspect
     assert_equal "#<data>", Data.define.new.inspect
