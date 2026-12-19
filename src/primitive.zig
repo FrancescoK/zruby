@@ -428,6 +428,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_backref_check", regexp.backrefCheck, .initMany(&.{ .object, .nil })),
     Builtin.of("rb_backref_part", regexp.backrefPart, .initMany(&.{ .string, .nil })).leaf(),
     Builtin.of("rb_rescue_class", rescueClass, .initMany(&.{ .class, .module })),
+    Builtin.of("rb_reject_block", rejectBlock, .initOne(.nil)),
     Builtin.of("rb_define_ivar_type", defineIvarType, .initOne(.nil)),
     Builtin.of("rb_check_builtin_type_names", checkBuiltinTypeNames, .initOne(.nil)),
     Builtin.of("rb_define_type_params", defineTypeParams, .initOne(.nil)),
@@ -1121,6 +1122,12 @@ fn defineMethodType(
 fn rescueClass(rt: *Runtime, class: Value) Error!Value {
     if (class.isClass() or class.isModule()) return class;
     return rt.raiseWith(rt.eTypeError, "class or module required for rescue clause");
+}
+
+/// `def m(&nil)`'s prologue: a passed block is an error.
+fn rejectBlock(rt: *Runtime, blk: Value) Error!Value {
+    if (blk.isNil()) return Value.qnil;
+    return rt.raiseWith(rt.eArgumentError, "no block accepted");
 }
 
 /// `$!`: the exception being handled, as Ruby sees it. A `throw` or `break` on its

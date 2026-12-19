@@ -3407,8 +3407,13 @@ pub const Compiler = struct {
             }
 
             // `def foo(&b)` or `proc { |&b| }`: bind the frame's block slot to the local.
-            if (params.*.block) |blk_node| {
-                if (c.PM_NODE_TYPE(blk_node) == c.PM_NO_BLOCK_PARAMETER_NODE) return cc.notImplemented(blk_node, "a `&nil` parameter");
+            if (params.*.block) |blk_node| blk: {
+                if (c.PM_NODE_TYPE(blk_node) == c.PM_NO_BLOCK_PARAMETER_NODE) {
+                    scope.arity.no_block = true;
+                    const reject = comptime primitive.indexOf(&primitive.table, "rb_reject_block").?;
+                    _ = try scope.pushInvokeBuiltin(reject, "rb_reject_block", &.{try scope.pushLoadBlockAs(false)});
+                    break :blk;
+                }
                 const blk_param: *const c.pm_block_parameter_node_t = @ptrCast(@alignCast(blk_node));
                 scope.arity.has_block = true;
                 const blk_var = if (blk_param.*.name == 0) try hiddenLocal(scope, "&") else try cc.localVar(scope, blk_param.*.name);

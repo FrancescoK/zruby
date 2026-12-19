@@ -78,7 +78,7 @@ pub const ArityRecord = extern struct {
     no_keywords: bool,
     has_block: bool,
     packs: bool,
-    pad2: [1]u8 = .{0},
+    no_block: bool,
 };
 
 pub const SerializedMeta = extern struct {
@@ -411,6 +411,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                     .no_keywords = arity.no_keywords,
                     .has_block = arity.has_block,
                     .packs = arity.packs,
+                    .no_block = arity.no_block,
                 },
                 .trusted = iseq.meta.trusted,
                 .sealed = iseq.meta.sealed,
@@ -742,6 +743,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     .no_keywords = ar.no_keywords,
                     .has_block = ar.has_block,
                     .packs = ar.packs,
+                    .no_block = ar.no_block,
                 },
                 .trusted = m.trusted,
                 .sealed = m.sealed,
@@ -976,6 +978,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 .no_keywords = ar.no_keywords,
                 .has_block = ar.has_block,
                 .packs = ar.packs,
+                .no_block = ar.no_block,
             },
             .locals_in_env = rec.locals_in_env != 0,
             .locals_escape = m.locals_escape,

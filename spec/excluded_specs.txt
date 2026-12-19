@@ -2,9 +2,7 @@ load_error	spec/ruby/core/kernel/eval_spec.rb
 timeout	spec/ruby/core/kernel/exit_spec.rb
 timeout	spec/ruby/core/kernel/printf_spec.rb
 timeout	spec/ruby/core/kernel/require_spec.rb
-load_error	spec/ruby/core/method/parameters_spec.rb
 timeout	spec/ruby/core/module/alias_method_spec.rb
-load_error	spec/ruby/core/proc/parameters_spec.rb
 timeout	spec/ruby/core/process/exit_spec.rb
 load_error	spec/ruby/core/regexp/source_spec.rb
 timeout	spec/ruby/core/thread/raise_spec.rb
@@ -151,6 +149,5 @@ combined_error	spec/ruby/core/process/waitall_spec.rb
 combined_error	spec/ruby/core/unboundmethod/equal_value_spec.rb
 combined_error	spec/ruby/core/kernel/require_spec.rb
 combined_error	spec/ruby/core/kernel/require_relative_spec.rb
-combined_error	spec/ruby/core/proc/parameters_spec.rb
 combined_error	spec/ruby/core/kernel/load_spec.rb
 combined_error	spec/ruby/language/proc_spec.rb

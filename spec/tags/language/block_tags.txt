@@ -16,4 +16,3 @@ fails:A block taking |a, | arguments raises a TypeError if #to_ary does not retu
 fails:A block taking |(a, b), c| arguments calls #to_ary to convert a single yielded object to an Array
 fails:A block taking |*a, b:| merges the hash into the splatted array
 fails:A block pre and post parameters assigns nil to unassigned required arguments
-fails:`it` calls without arguments in a block works alongside disallowed block argument
