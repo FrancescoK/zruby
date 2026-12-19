@@ -8,7 +8,6 @@ class TestMatchDataDeconstructKeys < ZRuby::TestCase
   end
 
   def test_unknown_key_does_not_match
-    # Two keys for two groups, so it gets past the key count to the unknown name.
     matched = case /(?<year>\d+)-(?<month>\d+)/.match("2024-02")
               in {year:, day:} then true
               else false

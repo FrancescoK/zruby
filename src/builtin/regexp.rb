@@ -212,8 +212,6 @@ class MatchData
     h
   end
 
-  # For hash patterns (`case m in {year:}`). Keys are taken in order until the
-  # first one that isn't a group name, as CRuby does.
   # @frozen
   #: (Array[Symbol]?) -> Hash[Symbol, String?]
   def deconstruct_keys keys
