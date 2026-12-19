@@ -11,6 +11,7 @@ const Barrier = @import("barrier.zig").Barrier;
 const Runtime = @import("runtime.zig").Runtime;
 const VM = @import("backends/vm/interpreter.zig").VM;
 const RactorState = @import("ractor.zig").State;
+const embedded = @import("embedded.zig");
 
 pub const Shared = struct {
     gc: *Gc,
@@ -75,6 +76,8 @@ pub const Shared = struct {
     next_ractor_id: std.atomic.Value(u32) = .init(1),
 
     c_handles: HandlePool,
+    lazy_builtins: embedded.Archive = .{},
+    embedded: embedded.Archive = .{},
 
     /// Takes ownership of `gc`.
     pub fn init(mem: std.mem.Allocator, gc: *Gc) !*Shared {

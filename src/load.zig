@@ -14,11 +14,64 @@ const handle = @import("handle.zig");
 const object = @import("object.zig");
 const io = @import("io.zig");
 const encoding = @import("encoding.zig");
+const embedded = @import("embedded.zig");
+const iseq_binary = @import("iseq_binary.zig");
+const vm_interp = @import("backends/vm/interpreter.zig");
 
 const LoadMode = union(enum) {
     require,
     load: Value,
 };
+
+/// `Primitive.rb_lazy_builtin_index(name)` — index into `lazy_builtins`, or nil.
+pub fn builtinLazyBuiltinIndex(rt: *Runtime, name_arg: Value) Error!Value {
+    const name: []const u8 = if (name_arg.isSymbol())
+        rt.shared.symbols.nameOf(name_arg.toSymbolId())
+    else if (name_arg.isString())
+        name_arg.cast(RString).slice()
+    else
+        return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Symbol", .{rt.nameOfClassOf(name_arg)});
+
+    const idx = rt.shared.lazy_builtins.findIndex(name) orelse return .qnil;
+    return Value.fromInt(@intCast(idx));
+}
+
+/// `Primitive.rb_load_lazy_builtin(index)` — deserialize and evaluate a lazy builtin.
+pub fn builtinLoadLazyBuiltin(rt: *Runtime, index_arg: Value) Error!Value {
+    if (!index_arg.isFixnum()) return rt.raiseWith(rt.eArgumentError, "invalid lazy builtin index");
+    const raw = index_arg.toInt();
+    if (raw < 0 or raw >= rt.shared.lazy_builtins.entries.len) {
+        return rt.raiseWith(rt.eArgumentError, "lazy builtin index out of range");
+    }
+    const entry = rt.shared.lazy_builtins.entries[@intCast(raw)];
+
+    var scope = rt.newScope();
+    defer scope.release();
+    const prev_wrapper = scope.holdRef(rt.scheduler.current.top_wrapper);
+    const prev_self = scope.holdRef(rt.scheduler.current.top_self);
+    defer {
+        rt.scheduler.current.top_wrapper = prev_wrapper.get();
+        rt.scheduler.current.top_self = prev_self.get();
+    }
+    rt.scheduler.current.top_wrapper = .qnil;
+
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+
+    const iseqs = iseq_binary.load(arena.allocator(), rt, &scope, rt.shared.lazy_builtins.slice(entry)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return rt.raisef(rt.eLoadError, "cannot load builtin {s} ({t})", .{ entry.path, err }),
+    };
+    if (iseqs.len != 1) return rt.raisef(rt.eLoadError, "corrupt builtin {s}", .{entry.path});
+    const iseq = iseqs[0];
+
+    const prev_booting = rt.booting;
+    rt.booting = true;
+    defer rt.booting = prev_booting;
+    _ = try runTopLevel(rt, iseq.get());
+    vm_interp.link(rt, iseq.get().cast(RISeq));
+    return .qtrue;
+}
 
 /// `Primitive.rb_require_file(path)`
 pub fn builtinRequireFile(rt: *Runtime, path_arg: Value) Error!Value {
@@ -45,7 +98,7 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     const path = pathbuf[0..path_in.len];
     const path_z: [*:0]const u8 = @ptrCast(&pathbuf);
 
-    const scope = rt.newScope();
+    var scope = rt.newScope();
     defer scope.release();
     const wrap = switch (mode) {
         .require => null,
@@ -60,6 +113,10 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     if (mode == .require) {
         // CRuby clears only `top_wrapper` across `require`, leaving `top_self` intact.
         rt.scheduler.current.top_wrapper = .qnil;
+    }
+
+    if (rt.shared.embedded.find(path)) |entry| {
+        return loadEmbedded(rt, entry, wrap, &scope);
     }
 
     if (namesDylibFile(path)) {
@@ -94,6 +151,38 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
         }
     }
 
+    _ = try runTopLevel(rt, iseq.get());
+    return .qtrue;
+}
+
+fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, wrap: ?handle.Ref, scope: *handle.Scope) Error!Value {
+    try checkWrapArg(rt, wrap);
+
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+
+    const iseqs = iseq_binary.load(arena.allocator(), rt, scope, rt.shared.embedded.slice(entry)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return rt.raisef(rt.eLoadError, "cannot load embedded {s} ({t})", .{ entry.path, err }),
+    };
+    if (iseqs.len != 1) return rt.raisef(rt.eLoadError, "corrupt embedded {s}", .{entry.path});
+    const iseq = iseqs[0];
+
+    const abs_id = try rt.intern(entry.path);
+    iseq.get().cast(RISeq).setAbsolutePathTree(abs_id);
+
+    if (wrap) |w| {
+        if (w.get().isTruthy()) {
+            const wrapper = scope.holdRef(if (w.get().isModule()) w.get() else try RClass.initModule(rt, .qnil, rt.cModule));
+            const new_self = scope.holdRef(try object.objClone(rt, rt.top_self));
+            const sclass = scope.holdRef(try rt.singletonClassOf(new_self.get()));
+            try rt.includeModule(sclass.get(), wrapper.get());
+            rt.scheduler.current.top_wrapper = wrapper.get();
+            rt.scheduler.current.top_self = new_self.get();
+        }
+    }
+
+    vm_interp.link(rt, iseq.get().cast(RISeq));
     _ = try runTopLevel(rt, iseq.get());
     return .qtrue;
 }
@@ -146,11 +235,22 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
         return rt.raiseWith(rt.eLoadError, "cannot infer basepath of caller file");
     if (std.fs.path.isAbsolute(feature_arg.cast(RString).slice())) return feature_arg;
 
+    const caller = rt.shared.symbols.nameOf(iseq.origin_path);
+    const feature = feature_arg.cast(RString).slice();
+
+    if (rt.shared.embedded.find(caller)) |entry| {
+        const dir = std.fs.path.dirname(entry.path) orelse "";
+        var resbuf: [std.fs.max_path_bytes * 2]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&resbuf);
+        const resolved = std.fs.path.resolve(fba.allocator(), &.{ dir, feature }) catch
+            return rt.raiseWith(rt.eLoadError, "path too long");
+        return try rt.newString(resolved);
+    }
+
     // Absolutize the calling file so the join below starts with '/' (pathish),
     // letting `require`'s resolver canonicalize the `..` away. realpath succeeds
     // because the caller file is, by definition, one we are executing.
     var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-    const caller = rt.shared.symbols.nameOf(iseq.origin_path);
     if (caller.len >= pathbuf.len) return rt.raiseWith(rt.eLoadError, "path too long");
     @memcpy(pathbuf[0..caller.len], caller);
     pathbuf[caller.len] = 0;
@@ -160,7 +260,6 @@ pub fn builtinExpandRelative(rt: *Runtime, feature_arg: Value) Error!Value {
         return rt.raiseWith(rt.eLoadError, "cannot infer basepath of caller file");
     const dir = std.fs.path.dirname(std.mem.span(resolved)) orelse "/";
 
-    const feature = feature_arg.cast(RString).slice();
     var joined: [std.fs.max_path_bytes]u8 = undefined;
     if (dir.len + 1 + feature.len >= joined.len) return rt.raiseWith(rt.eLoadError, "path too long");
     @memcpy(joined[0..dir.len], dir);
@@ -291,6 +390,7 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
     const feature = featbuf[0..feature_in.len];
 
     const named_direct = exact_arg.isTruthy() or namesRubyFile(feature) or namesDylibFile(feature);
+    if (try resolveEmbedded(rt, feature, named_direct)) |found| return found;
     if (isPathish(feature)) return resolve(rt, feature, named_direct);
 
     const scope = rt.newScope();
@@ -311,10 +411,29 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
         joined[dir.len] = '/';
         @memcpy(joined[dir.len + 1 ..][0..feature.len], feature);
 
-        const found = try resolve(rt, joined[0 .. dir.len + 1 + feature.len], named_direct);
+        const candidate = joined[0 .. dir.len + 1 + feature.len];
+        if (try resolveEmbedded(rt, candidate, named_direct)) |found| return found;
+        const found = try resolve(rt, candidate, named_direct);
         if (!found.isNil()) return found;
     }
     return .qnil;
+}
+
+fn resolveEmbedded(rt: *Runtime, candidate: []const u8, named_direct: bool) Error!?Value {
+    if (rt.shared.embedded.find(candidate)) |entry| {
+        return try rt.newString(entry.path);
+    }
+    if (!named_direct) {
+        var with_ext: [std.fs.max_path_bytes]u8 = undefined;
+        if (candidate.len + 3 < with_ext.len) {
+            @memcpy(with_ext[0..candidate.len], candidate);
+            @memcpy(with_ext[candidate.len..][0..3], ".rb");
+            if (rt.shared.embedded.find(with_ext[0 .. candidate.len + 3])) |entry| {
+                return try rt.newString(entry.path);
+            }
+        }
+    }
+    return null;
 }
 
 fn namesRubyFile(feature: []const u8) bool {
@@ -1171,4 +1290,60 @@ test "File.expand_path keeps the encoding of the path, or of dir for a relative 
         \\[File.absolute_path("a".b), File.expand_path("a", "/x".b), File.expand_path("a".b, "/x"), File.expand_path("/a".b, "/x")].map(&:encoding).push(bad).inspect
     );
     try testing.expectEqualStrings("[#<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:UTF-8>, #<Encoding:BINARY (ASCII-8BIT)>, \"incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)\"]", v.cast(RString).slice());
+}
+
+test "embedded non-builtin archive supports $LOAD_PATH, require_relative, __dir__, and shadowing" {
+    const mem = testing.allocator;
+    const function_mod = @import("frontend/function.zig");
+    const lir = @import("backends/vm/lir.zig");
+
+    var fx = try Fixture.init(mem);
+    defer fx.deinit(mem);
+    try fx.write("shadowed.rb", "$shadowed = :disk\n");
+
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    var arena = std.heap.ArenaAllocator.init(mem);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const files = [_]struct { path: []const u8, src: []const u8 }{
+        .{ .path = "/emb/a.rb", .src = "require_relative 'sub/b'; $emb_dirs << __dir__" },
+        .{ .path = "/emb/c.rb", .src = "$emb_dirs << __dir__" },
+        .{ .path = "/emb/shadowed.rb", .src = "$shadowed = :embedded" },
+        .{ .path = "/emb/sub/b.rb", .src = "require_relative '../c'; $emb_dirs << __dir__" },
+    };
+
+    var blob: std.ArrayList(u8) = .empty;
+    var entries: [files.len]embedded.Entry = undefined;
+    for (files, 0..) |f, i| {
+        while (blob.items.len % 8 != 0) try blob.append(alloc, 0);
+        const off = blob.items.len;
+        const func = try function_mod.compileScope(alloc, f.path, f.src);
+        const enc = try vm_interp.compileISeq(alloc, func, lir.num_regs);
+        const bytes = try iseq_binary.dump(alloc, &.{enc});
+        try blob.appendSlice(alloc, bytes);
+        entries[i] = .{ .path = f.path, .offset = off, .len = bytes.len };
+    }
+
+    const prev = vm.shared.embedded;
+    vm.shared.embedded = .{ .blob = blob.items, .entries = &entries };
+    defer vm.shared.embedded = prev;
+
+    const src = try std.fmt.allocPrint(mem,
+        \\$emb_dirs = []
+        \\$LOAD_PATH.unshift "/emb"
+        \\$LOAD_PATH.unshift "{s}"
+        \\r1 = require "a"
+        \\r2 = require "a"
+        \\require "shadowed"
+        \\[r1, r2, $emb_dirs, $shadowed].inspect
+    , .{fx.dir});
+    defer mem.free(src);
+
+    const out = try vm.evalString(mem, src);
+    try testing.expectEqualStrings(
+        \\[true, false, ["/emb", "/emb/sub", "/emb"], :disk]
+    , out.cast(RString).slice());
 }

@@ -19,7 +19,7 @@ const encoding = @import("encoding.zig");
 pub const primitive = @import("primitive.zig");
 const Function = function_mod.Function;
 const lir = @import("backends/vm/lir.zig");
-const EncodedISeq = vm_interp.EncodedISeq;
+pub const EncodedISeq = vm_interp.EncodedISeq;
 
 /// One builtin feature: a name for failure reports and the embedded source.
 pub const Feature = struct {
@@ -31,7 +31,7 @@ pub const Feature = struct {
 /// Load order is meaningful — a later file may reopen classes or call methods
 /// an earlier one defined — so this is an ordered list, not a directory scan.
 /// CRuby's `rb_call_builtin_inits` is the same hand-maintained list.
-pub const core_features = [_]Feature{
+pub const eager_features = [_]Feature{
     .{ .name = "object", .file = "<internal:object>", .source = @embedFile("builtin/object.rb") },
     .{ .name = "class", .file = "<internal:class>", .source = @embedFile("builtin/class.rb") },
     .{ .name = "module", .file = "<internal:module>", .source = @embedFile("builtin/module.rb") },
@@ -55,9 +55,6 @@ pub const core_features = [_]Feature{
     .{ .name = "io", .file = "<internal:io>", .source = @embedFile("builtin/io.rb") },
     .{ .name = "file", .file = "<internal:file>", .source = @embedFile("builtin/file.rb") },
     .{ .name = "dir", .file = "<internal:dir>", .source = @embedFile("builtin/dir.rb") },
-    .{ .name = "pathname", .file = "<internal:pathname>", .source = @embedFile("builtin/pathname.rb") },
-    .{ .name = "socket", .file = "<internal:socket>", .source = @embedFile("builtin/socket.rb") },
-    .{ .name = "fcntl", .file = "<internal:fcntl>", .source = @embedFile("builtin/fcntl.rb") },
     .{ .name = "require", .file = "<internal:require>", .source = @embedFile("builtin/require.rb") },
     .{ .name = "ruby_vm/instruction_sequence", .file = "<internal:ruby_vm>", .source = @embedFile("builtin/ruby_vm/instruction_sequence.rb") },
     .{ .name = "thread", .file = "<internal:thread>", .source = @embedFile("builtin/thread.rb") },
@@ -74,14 +71,22 @@ pub const core_features = [_]Feature{
     .{ .name = "ractor", .file = "<internal:ractor>", .source = @embedFile("builtin/ractor.rb") },
     .{ .name = "math", .file = "<internal:math>", .source = @embedFile("builtin/math.rb") },
     .{ .name = "random", .file = "<internal:random>", .source = @embedFile("builtin/random.rb") },
+};
+
+/// Builtins precompiled into the embedded archive and loaded on demand via
+/// `autoload` or `require`. Each `file` must be unique.
+pub const lazy_features = [_]Feature{
+    .{ .name = "pathname", .file = "<internal:pathname>", .source = @embedFile("builtin/pathname.rb") },
+    .{ .name = "socket", .file = "<internal:socket>", .source = @embedFile("builtin/socket.rb") },
+    .{ .name = "fcntl", .file = "<internal:fcntl>", .source = @embedFile("builtin/fcntl.rb") },
     .{ .name = "marshal", .file = "<internal:marshal>", .source = @embedFile("builtin/marshal.rb") },
-    .{ .name = "zruby/profiler", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/profiler.rb") },
-    .{ .name = "zruby/json", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/json.rb") },
-    .{ .name = "zruby/zlib", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/zlib.rb") },
-    .{ .name = "zruby/openssl", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/openssl.rb") },
-    .{ .name = "zruby/prism", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/prism.rb") },
-    .{ .name = "zruby/io_console", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/io_console.rb") },
-    .{ .name = "zruby/etc", .file = "<internal:zruby>", .source = @embedFile("builtin/zruby/etc.rb") },
+    .{ .name = "zruby/profiler", .file = "<internal:zruby/profiler>", .source = @embedFile("builtin/zruby/profiler.rb") },
+    .{ .name = "zruby/json", .file = "<internal:zruby/json>", .source = @embedFile("builtin/zruby/json.rb") },
+    .{ .name = "zruby/zlib", .file = "<internal:zruby/zlib>", .source = @embedFile("builtin/zruby/zlib.rb") },
+    .{ .name = "zruby/openssl", .file = "<internal:zruby/openssl>", .source = @embedFile("builtin/zruby/openssl.rb") },
+    .{ .name = "zruby/prism", .file = "<internal:zruby/prism>", .source = @embedFile("builtin/zruby/prism.rb") },
+    .{ .name = "zruby/io_console", .file = "<internal:zruby/io_console>", .source = @embedFile("builtin/zruby/io_console.rb") },
+    .{ .name = "zruby/etc", .file = "<internal:zruby/etc>", .source = @embedFile("builtin/zruby/etc.rb") },
 };
 
 /// Loaded only where the primitives behind it exist. See `primitive.test_builtins`.
@@ -91,40 +96,91 @@ pub const test_features = [_]Feature{
     .{ .name = "objspace", .file = "<internal:objspace>", .source = @embedFile("builtin/objspace.rb") },
 };
 
+pub const core_features = eager_features ++ lazy_features;
+pub const all_eager_features = eager_features ++ test_features;
 pub const all_features = core_features ++ test_features;
 
 pub const features = core_features ++ if (primitive.test_builtins) test_features else [_]Feature{};
 
-/// Compile builtin features into `Runtime`-free `EncodedISeq`s in `alloc`.
-pub fn compileFeatures(alloc: std.mem.Allocator, feat_list: []const Feature, prims: []const primitive.Builtin) ![]const EncodedISeq {
+pub const CompiledSplit = struct {
+    eager: []const EncodedISeq,
+    lazy: []const EncodedISeq,
+};
+
+/// Compile eager and lazy builtins together so lazy features still inline core
+/// methods, without letting eager features inline lazy ones or letting one lazy
+/// feature depend on another unloaded lazy feature.
+pub fn compileSplitFeatures(
+    alloc: std.mem.Allocator,
+    eager_list: []const Feature,
+    lazy_list: []const Feature,
+    prims: []const primitive.Builtin,
+) !CompiledSplit {
     var scratch_arena = std.heap.ArenaAllocator.init(alloc);
     defer scratch_arena.deinit();
     const scratch = scratch_arena.allocator();
 
-    var funcs: std.ArrayList(*Function) = .empty;
-    var map: Function.ClassTable = .empty;
+    var eager_funcs: std.ArrayList(*Function) = .empty;
+    var eager_map: Function.ClassTable = .empty;
 
-    for (feat_list) |feature| {
+    for (eager_list) |feature| {
         const func = try function_mod.compileBuiltinScopeWithPrimitives(scratch, feature.file, feature.source, prims);
-        try func.gatherMethods(scratch, &map);
-        try funcs.append(scratch, func);
+        try func.gatherMethods(scratch, &eager_map);
+        try eager_funcs.append(scratch, func);
     }
 
-    // Now that we've collected all functions, lets give them an
-    // opportunity to do inlining
-    var it = map.iterator();
-    while (it.next()) |class| {
+    var eit = eager_map.iterator();
+    while (eit.next()) |class| {
         var methods = class.value_ptr.*.valueIterator();
         while (methods.next()) |method| {
-            try method.*.tryInline(&map, class.key_ptr.*);
+            try method.*.tryInline(&eager_map, class.key_ptr.*);
         }
     }
 
-    const encoded = try alloc.alloc(EncodedISeq, funcs.items.len);
-    for (funcs.items, encoded) |func, *slot| {
+    const eager_encoded = try alloc.alloc(EncodedISeq, eager_funcs.items.len);
+    for (eager_funcs.items, eager_encoded) |func, *slot| {
         slot.* = try vm_interp.compileISeq(alloc, func, lir.num_regs);
     }
-    return encoded;
+
+    const lazy_encoded = try alloc.alloc(EncodedISeq, lazy_list.len);
+    for (lazy_list, lazy_encoded) |feature, *slot| {
+        const func = try function_mod.compileBuiltinScopeWithPrimitives(scratch, feature.file, feature.source, prims);
+        var own_map: Function.ClassTable = .empty;
+        try func.gatherMethods(scratch, &own_map);
+
+        var combined: Function.ClassTable = try eager_map.clone(scratch);
+        var oit = own_map.iterator();
+        while (oit.next()) |entry| {
+            const gop = try combined.getOrPut(scratch, entry.key_ptr.*);
+            if (!gop.found_existing) {
+                gop.value_ptr.* = entry.value_ptr.*;
+            } else {
+                const merged = try scratch.create(Function.FunctionTable);
+                merged.* = try gop.value_ptr.*.clone(scratch);
+                var mit = entry.value_ptr.*.iterator();
+                while (mit.next()) |m| try merged.put(scratch, m.key_ptr.*, m.value_ptr.*);
+                gop.value_ptr.* = merged;
+            }
+        }
+
+        var it = own_map.iterator();
+        while (it.next()) |class| {
+            var methods = class.value_ptr.*.valueIterator();
+            while (methods.next()) |method| {
+                try method.*.tryInline(&combined, class.key_ptr.*);
+            }
+        }
+
+        slot.* = try vm_interp.compileISeq(alloc, func, lir.num_regs);
+    }
+
+    return .{ .eager = eager_encoded, .lazy = lazy_encoded };
+}
+
+/// Compile builtin features into `Runtime`-free `EncodedISeq`s in `alloc`.
+pub fn compileFeatures(alloc: std.mem.Allocator, feat_list: []const Feature, prims: []const primitive.Builtin) ![]const EncodedISeq {
+    const split = try compileSplitFeatures(alloc, feat_list, &.{}, prims);
+    return split.eager;
 }
 
 pub fn compile(alloc: std.mem.Allocator) ![]const EncodedISeq {

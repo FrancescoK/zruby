@@ -1938,10 +1938,16 @@ pub const Runtime = struct {
 
         const table = owner.get().readIvarInternal(self, try self.intern("__autoload__"));
         if (table.isHeapObject()) {
-            const path = scope.holdRef(try RHash.aref(self, table, Value.fromSymbolId(id)));
-            if (path.get().isString()) {
+            const entry = scope.holdRef(try RHash.aref(self, table, Value.fromSymbolId(id)));
+            if (entry.get().isString()) {
+                const run_id = try self.intern("run_autoload");
                 const loader = self.lookupConstant("RubyVM::FeatureLoader").?;
-                const settled = try self.funcall(loader, try self.intern("run_autoload"), &.{path.get()});
+                const settled = try self.funcall(loader, run_id, &.{entry.get()});
+                if (!settled.isTruthy()) return false;
+            } else if (entry.get().isFixnum()) {
+                const run_id = try self.intern("run_lazy_builtin");
+                const loader = self.lookupConstant("RubyVM::FeatureLoader").?;
+                const settled = try self.funcall(loader, run_id, &.{entry.get()});
                 if (!settled.isTruthy()) return false;
             }
         }

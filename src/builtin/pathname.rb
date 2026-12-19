@@ -937,13 +937,3 @@ class Pathname
     end
   end
 end
-
-module Kernel
-  # @frozen
-  #: (untyped) -> Pathname
-  def Pathname path
-    return path if Pathname === path
-    Pathname.new(path)
-  end
-  module_function :Pathname
-end

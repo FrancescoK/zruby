@@ -833,11 +833,14 @@ pub const RClass = extern struct {
         const p = scope.holdRef(path);
         const id = try autoloadName(rt, name);
         try rt.checkClassOwner(m.get());
-        if (!p.get().isString()) {
-            return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(p.get())});
+        if (!(rt.booting and p.get().isFixnum())) {
+            if (!p.get().isString()) {
+                return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(p.get())});
+            }
+            if (p.get().cast(RString).slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty file name");
         }
-        if (p.get().cast(RString).slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty file name");
         if (m.get().cast(RClass).constGet(id) != null) return Value.qnil;
+        if (m.get().isFrozen()) return rt.raiseFrozen(m.get());
 
         const key = try rt.intern("__autoload__");
         var table = scope.holdRef(m.get().readIvarInternal(rt, key));
@@ -871,7 +874,8 @@ pub const RClass = extern struct {
         const owner_h = scope.holdRef(owner);
         const table = owner_h.get().readIvarInternal(rt, try rt.intern("__autoload__"));
         if (!table.isHeapObject()) return Value.qnil;
-        return RHash.aref(rt, table, Value.fromSymbolId(id));
+        const val = try RHash.aref(rt, table, Value.fromSymbolId(id));
+        return if (val.isString()) val else Value.qnil;
     }
 
     fn autoloadName(rt: *Runtime, name: Value) Error!SymbolId {
