@@ -3012,7 +3012,7 @@ pub const VM = struct {
                 } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
                     missing = info.name;
                     break :mm self.rt.findMethodMissing(regs[0]) orelse {
-                        const err = self.rt.raiseNoMethod(regs[0], info.name);
+                        const err = if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
                         try self.intoHandler(err, cursor, entry_sp);
                         continue :vm v.step(publish, pc);
                     };
@@ -5265,13 +5265,13 @@ inline fn opOf(word: u64) Op {
 /// keyword names for a keyword site.
 pub const CallInfoEntry = struct {
     name: []const u8,
-    argc: u16,
+    argc: u15,
     flags: CallInfo.Flags,
     kw_names: []const []const u8 = &.{},
 };
 
 fn callInfoEntryEql(a: CallInfoEntry, b: CallInfoEntry) bool {
-    if (a.argc != b.argc or @as(u8, @bitCast(a.flags)) != @as(u8, @bitCast(b.flags))) return false;
+    if (a.argc != b.argc or @as(u9, @bitCast(a.flags)) != @as(u9, @bitCast(b.flags))) return false;
     if (!std.mem.eql(u8, a.name, b.name) or a.kw_names.len != b.kw_names.len) return false;
     for (a.kw_names, b.kw_names) |x, y| {
         if (!std.mem.eql(u8, x, y)) return false;
@@ -5355,6 +5355,7 @@ const Pools = struct {
             .has_forward = call.has_forward,
             .has_kwsplat = call.has_kwsplat,
             .dispatch = call.dispatch,
+            .vcall = call.vcall,
             .has_kw = kw_names.len > 0,
         };
         if (self.call_infos.items.len == std.math.maxInt(u16)) return error.TooManyCallInfos;
@@ -6595,6 +6596,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
                 .has_forward = info.flags.has_forward,
                 .has_kwsplat = info.flags.has_kwsplat,
                 .dispatch = info.flags.dispatch,
+                .vcall = info.flags.vcall,
                 .kw_names = kw_names,
                 .saved = x.saved,
                 .static = if (x.op == .callstatic) staticClassName(rt, iseq.constSlice()[x.k]) else null,

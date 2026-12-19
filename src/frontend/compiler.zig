@@ -1904,7 +1904,10 @@ pub const Compiler = struct {
     /// The arguments, block and dispatch of a call whose receiver is already compiled.
     /// `bound_types` are what a `new` binds, from `typedNew`.
     fn compileCallWithReceiver(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t, recv_op: Scope.Receiver, is_self_call: bool, bound_types: ?rbs.TypeApplication) !*Insn {
-        var flags: ir.CallFlags = .{ .self_call = is_self_call };
+        var flags: ir.CallFlags = .{
+            .self_call = is_self_call,
+            .vcall = (node.*.base.flags & c.PM_CALL_NODE_FLAGS_VARIABLE_CALL) != 0,
+        };
 
         // `x.y = v` / `a[i] = v` returns `v` regardless of writer returns.
         var assigned: ?*Insn = null;

@@ -59,6 +59,23 @@ class Regexp
     Primitive.rb_reg_timeout(self)
   end
 
+  # `/n` alone does not distinguish two Regexps; a fixed encoding does.
+  # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    return false unless ::Regexp === other
+    mask = IGNORECASE | EXTENDED | MULTILINE | FIXEDENCODING
+    source == other.source && (options & mask) == (other.options & mask)
+  end
+  alias eql? ==
+
+  # @frozen
+  #: () -> Integer
+  def hash
+    [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
+  end
+
   # In source order: the name table's own order is not.
   # @frozen
   #: () -> Array[String]

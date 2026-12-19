@@ -4100,9 +4100,9 @@ pub const Runtime = struct {
     /// `NoMethodError` worded as CRuby words it, `prefix` naming the kind of miss. The
     /// receiver half is CRuby's `%3$s%4$s` (`rb_make_no_method_exception`): named by what
     /// it is where that reads better than naming its class.
-    fn raiseNoMethodAs(self: *Runtime, comptime prefix: []const u8, recv: Value, id: SymbolId) Error {
+    fn raiseNoMethodAs(self: *Runtime, comptime class_field: []const u8, comptime prefix: []const u8, recv: Value, id: SymbolId) Error {
         const name = self.shared.symbols.nameOf(id);
-        const e = self.eNoMethodError;
+        const e = @field(self, class_field);
         var buf: [128]u8 = undefined;
         if (recv == Value.qnil) return self.raisef(e, prefix ++ " '{s}' for nil", .{name});
         if (recv == Value.qtrue) return self.raisef(e, prefix ++ " '{s}' for true", .{name});
@@ -4140,12 +4140,17 @@ pub const Runtime = struct {
     }
 
     pub fn raiseNoMethod(self: *Runtime, recv: Value, id: SymbolId) Error {
-        return self.raiseNoMethodAs("undefined method", recv, id);
+        return self.raiseNoMethodAs("eNoMethodError", "undefined method", recv, id);
+    }
+
+    /// A bare name, `foo`, that is neither a local nor a method.
+    pub fn raiseUndefinedName(self: *Runtime, recv: Value, id: SymbolId) Error {
+        return self.raiseNoMethodAs("eNameError", "undefined local variable or method", recv, id);
     }
 
     /// `super` found no method above the running entry (`../ruby/vm_eval.c:995`).
     pub fn raiseNoSuperMethod(self: *Runtime, recv: Value, id: SymbolId) Error {
-        return self.raiseNoMethodAs("super: no superclass method", recv, id);
+        return self.raiseNoMethodAs("eNoMethodError", "super: no superclass method", recv, id);
     }
 
     /// `super` in a class body, a module body, or `eval` — the frame's entry carries

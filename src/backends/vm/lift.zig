@@ -847,6 +847,7 @@ const Lifter = struct {
                 .has_forward = x.has_forward,
                 .has_kwsplat = x.has_kwsplat,
                 .dispatch = x.dispatch,
+                .vcall = x.vcall,
                 .kw_names = kw_names,
                 .static = if (x.static) |class| try self.scope.arena.allocator().dupe(u8, class) else null,
                 .final = if (x.final) |class| try self.scope.arena.allocator().dupe(u8, class) else null,

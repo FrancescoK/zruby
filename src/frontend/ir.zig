@@ -36,6 +36,8 @@ pub const CallFlags = struct {
     /// `Primitive.send`: a builtin asking for whatever the receiver's class defines,
     /// like CRuby's `rb_funcall`, so it is never made `static`.
     dispatch: bool = false,
+    /// A bare name, `foo`, with no receiver, arguments or parentheses.
+    vcall: bool = false,
 };
 
 /// A builtin class an `isbuiltin` can name, each one a field on `Runtime`.

@@ -56,10 +56,10 @@ pub const Position = struct {
 /// This is the decoded view.  We use tagged pointers like CRuby.
 pub const CallInfo = bitpack struct(u56) {
     name: SymbolId,
-    argc: u16, // Argument count including the receiver
+    argc: u15, // Argument count including the receiver
     flags: Flags,
 
-    pub const Flags = bitpack struct(u8) {
+    pub const Flags = bitpack struct(u9) {
         has_block: bool = false,
         self_call: bool = false,
         is_super: bool = false,
@@ -68,6 +68,8 @@ pub const CallInfo = bitpack struct(u56) {
         has_forward: bool = false,
         has_kwsplat: bool = false,
         dispatch: bool = false,
+        /// A bare name, `foo`: a missing method is a `NameError`.
+        vcall: bool = false,
     };
 
     pub fn toValue(self: CallInfo) Value {
@@ -88,7 +90,7 @@ pub const CallInfo = bitpack struct(u56) {
 pub const RCallInfo = struct {
     header: ObjectHeader,
     name: SymbolId,
-    argc: u16,
+    argc: u15,
     flags: CallInfo.Flags,
     kw_len: u16,
 

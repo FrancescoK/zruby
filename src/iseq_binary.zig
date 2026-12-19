@@ -138,8 +138,7 @@ pub const ISeqRecord = extern struct {
 pub const SerializedCallInfo = extern struct {
     name_str: u32,
     argc: u16,
-    flags: u8,
-    pad: u8 = 0,
+    flags: u16,
     kw_names_offset: u32,
     kw_names_len: u32,
 };
@@ -324,7 +323,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 sci.* = .{
                     .name_str = try encodeSym(&sym_pool, alloc, ci.name),
                     .argc = ci.argc,
-                    .flags = @bitCast(ci.flags),
+                    .flags = @as(u9, @bitCast(ci.flags)),
                     .kw_names_offset = ci_kw_offset,
                     .kw_names_len = @intCast(ci.kw_names.len),
                 };
@@ -669,8 +668,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 const ci_kw_names = try readNames(alloc, payload, sym_strings, sci.kw_names_offset, sci.kw_names_len);
                 list[ci_idx] = .{
                     .name = try resolveSymName(sym_strings, sci.name_str),
-                    .argc = sci.argc,
-                    .flags = @bitCast(sci.flags),
+                    .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
+                    .flags = @bitCast(@as(u9, @intCast(sci.flags))),
                     .kw_names = ci_kw_names,
                 };
             }
@@ -899,8 +898,8 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 const sci = sci_ptr[ci_idx];
                 const info: CallInfo = .{
                     .name = try resolveSymId(sym_lut, sci.name_str),
-                    .argc = sci.argc,
-                    .flags = @bitCast(sci.flags),
+                    .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
+                    .flags = @bitCast(@as(u9, @intCast(sci.flags))),
                 };
                 const val = if (sci.kw_names_len == 0)
                     info.toValue()
