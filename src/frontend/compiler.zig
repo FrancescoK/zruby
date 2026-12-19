@@ -1692,9 +1692,9 @@ pub const Compiler = struct {
     /// Under `-n` or `-p`, `gets` and `readline` keep the line in `$_`, and a bare
     /// `print` prints it.
     fn compileLastLineCall(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
-        if (node.*.receiver == null and node.*.block == null) {
+        if (node.*.receiver == null) {
             const name = cc.stringFromId(node.*.name);
-            if (std.mem.eql(u8, name, "print") and node.*.arguments == null)
+            if (std.mem.eql(u8, name, "print") and node.*.arguments == null and node.*.block == null)
                 return try scope.pushSend(.self, "print", &.{try cc.readLastLine(scope, @ptrCast(node))}, null, .{});
             if (std.mem.eql(u8, name, "gets") or std.mem.eql(u8, name, "readline")) {
                 const line = try cc.compileCallNode(scope, node);

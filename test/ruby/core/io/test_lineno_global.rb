@@ -28,6 +28,16 @@ class TestLinenoGlobal < ZRuby::TestCase
     assert_equal 7, $.
   end
 
+  def test_assignment_takes_an_int
+    assert_raise(RangeError) { $. = 2**31 }
+    assert_raise(RangeError) { $. = 2**62 }
+    assert_equal 7, ($. = 7)
+  end
+
+  def test_global_variables_lists_it
+    assert global_variables.include?(:$.)
+  end
+
   def test_a_ractor_has_its_own
     read_lines 1
     r = Ractor.new(__FILE__) do |path|

@@ -1623,6 +1623,7 @@ pub const Runtime = struct {
         collector.add(.@"$?");
         collector.add(.@"$!");
         collector.add(.@"$~");
+        collector.add(.@"$.");
         if (collector.err) |e| return e;
 
         const ary = try RArray.init(self, ids.items.len, self.cArray);
@@ -1656,7 +1657,12 @@ pub const Runtime = struct {
             },
             .inplace => if (!v.isNil()) return encoding.REncoding.coerceToStr(self, v),
             .verbose => if (!v.isNil()) return Value.fromBool(v.isTruthy()),
-            .integer => return Value.fromInt(try RNumeric.toLong(self, v)),
+            .integer => {
+                const n = try RNumeric.toLong(self, v);
+                const i = std.math.cast(c_int, n) orelse
+                    return self.raisef(self.eRangeError, "integer {d} too {s} to convert to 'int'", .{ n, if (n < 0) "small" else "big" });
+                return Value.fromInt(i);
+            },
         }
         return held.get();
     }

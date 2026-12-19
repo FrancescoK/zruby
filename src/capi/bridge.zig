@@ -1942,8 +1942,8 @@ pub export fn rb_gv_set(name: [*:0]const u8, c_val: usize) callconv(.c) usize {
     defer scope.release();
     const held = scope.holdRef(val);
     const id = rt.intern(gname) catch |err| raiseErr(rt, err);
-    rt.checkGlobalAccess(id) catch |err| raiseErr(rt, err);
-    unwrapVoid(rt, rt.globalSet(id, held.get()));
+    const checked = unwrap(rt, rt.primitiveGvarCheck(Value.fromSymbolId(id), held.get()));
+    unwrapVoid(rt, rt.globalSet(id, checked));
     return c_val;
 }
 

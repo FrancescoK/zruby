@@ -42,6 +42,7 @@ class TestCommandLineLoop < ZRuby::TestCase
 
   def test_gets_in_the_program_replaces_the_line
     assert_prints "b\n", "-n", "-e", "gets; print"
+    assert_prints "b\n", "-n", "-e", "gets {}; print"
   end
 
   def test_line_number_follows_the_loop
