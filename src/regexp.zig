@@ -1229,7 +1229,8 @@ fn expand(
                 i = close;
                 switch (m) {
                     .re => |r| {
-                        const n = c.onig_name_to_backref_number(r.reg, name.ptr, name.ptr + name.len, null);
+                        // With the region, a duplicate name picks its last group that matched.
+                        const n = c.onig_name_to_backref_number(r.reg, name.ptr, name.ptr + name.len, region);
                         if (n < 1) return rt.raisef(rt.eIndexError, "undefined group name reference: {s}", .{name});
                         break :blk @intCast(n);
                     },
@@ -1887,11 +1888,21 @@ fn nameArg(rt: *Runtime, arg: Value) Error![]const u8 {
     return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into Integer", .{rt.nameOfClassOf(arg)});
 }
 
+/// For a name used by more than one group, the last of them that took part in the
+/// match (or the last one if none did), as CRuby does.
 fn groupNumber(rt: *Runtime, md: *RMatchData, name: []const u8) Error!usize {
     const re = md.regexp.cast(RRegexp);
-    const n = c.onig_name_to_backref_number(re.ptr, name.ptr, name.ptr + name.len, null);
-    if (n < 0) return rt.raisef(rt.eIndexError, "undefined group name reference: {s}", .{name});
-    return @intCast(n);
+    var nums: [*c]c_int = undefined;
+    const count = c.onig_name_to_group_numbers(re.ptr, name.ptr, name.ptr + name.len, &nums);
+    if (count <= 0) return rt.raisef(rt.eIndexError, "undefined group name reference: {s}", .{name});
+    const groups = nums[0..@intCast(count)];
+    var i = groups.len;
+    while (i > 0) {
+        i -= 1;
+        const g: usize = @intCast(groups[i]);
+        if (g < md.num_regs and md.range(g) != null) return g;
+    }
+    return @intCast(groups[groups.len - 1]);
 }
 
 fn mdSize(rt: *Runtime, recv: Value) Error!Value {
