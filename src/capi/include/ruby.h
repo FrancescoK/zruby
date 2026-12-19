@@ -515,7 +515,9 @@ VALUE rb_str_append(VALUE str, VALUE str2);
 VALUE rb_str_concat(VALUE str, VALUE str2);
 VALUE rb_str_plus(VALUE str1, VALUE str2);
 VALUE rb_str_dup(VALUE str);
-VALUE rb_str_new4(VALUE str);
+VALUE rb_str_new_frozen(VALUE str);
+#define rb_str_new4 rb_str_new_frozen
+#define rb_str_dup_frozen rb_str_new_frozen
 #define rb_str_resurrect rb_str_dup
 VALUE rb_str_drop_bytes(VALUE str, long len);
 VALUE rb_str_substr(VALUE str, long beg, long len);
@@ -699,6 +701,9 @@ VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw_
 
 int rb_block_given_p(void);
 VALUE rb_block_proc(void);
+VALUE rb_obj_is_proc(VALUE obj);
+int rb_proc_arity(VALUE proc);
+VALUE rb_proc_call(VALUE proc, VALUE args);
 VALUE rb_yield(VALUE val);
 VALUE rb_yield_values(int n, ...);
 VALUE rb_yield_values2(int n, const VALUE *argv);

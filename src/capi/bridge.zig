@@ -15,6 +15,7 @@ const RFloat = @import("../numeric.zig").RFloat;
 const RException = @import("../exception.zig").RException;
 const RMethod = @import("../method.zig").RMethod;
 const RMethodDef = @import("../method.zig").RMethodDef;
+const RBlock = @import("../method.zig").RBlock;
 const data_mod = @import("../data.zig");
 const RData = data_mod.RData;
 const CRbDataType = data_mod.CRbDataType;
@@ -1860,13 +1861,49 @@ pub export fn rb_class2name(c_klass: usize) callconv(.c) [*:0]const u8 {
     return (rt.shared.c_handles.setSlotCStr(c_klass, name) catch "Object") orelse "Object";
 }
 
+/// Qtrue or Qfalse. ZRuby's Qfalse isn't 0, so C code comparing with Qfalse
+/// needs the real one.
 inline fn cBool(b: bool) usize {
-    return if (b) Value.qtrue.raw() else 0;
+    return if (b) Value.qtrue.raw() else Value.qfalse.raw();
 }
 
 pub export fn rb_obj_is_kind_of(c_obj: usize, c_klass: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     return cBool(rt.isKindOf(toVal(rt, c_obj), toVal(rt, c_klass)));
+}
+
+/// Whether `obj` is a Proc object, by its layout as CRuby checks its data type.
+pub export fn rb_obj_is_proc(c_obj: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    return cBool(toVal(rt, c_obj).isLayout(.block));
+}
+
+fn checkProc(rt: *Runtime, obj: Value) void {
+    if (!obj.isLayout(.block)) {
+        raiseErr(rt, rt.raisef(rt.eTypeError, "wrong argument type {s} (expected proc)", .{rt.nameOfClassOf(obj)}));
+    }
+}
+
+/// The Proc's own arity, as Proc#arity computes it, without calling a method.
+pub export fn rb_proc_arity(c_proc: usize) callconv(.c) c_int {
+    const rt = getActiveRuntime();
+    const proc = toVal(rt, c_proc);
+    checkProc(rt, proc);
+    const arity = unwrap(rt, RBlock.procArity(rt, proc));
+    return @intCast(arity.toInt());
+}
+
+/// Calls the Proc with the elements of `args`, an Array, like `rb_apply`. It runs
+/// the block directly, as Proc#call does, so nothing can redefine what it calls.
+pub export fn rb_proc_call(c_proc: usize, c_args: usize) callconv(.c) usize {
+    const rt = getActiveRuntime();
+    const scope = rt.newScope();
+    defer scope.release();
+    const proc = scope.holdRef(toVal(rt, c_proc));
+    checkProc(rt, proc.get());
+    const args_val = toVal(rt, c_args);
+    if (!args_val.isArray()) raiseErr(rt, rt.raiseWith(rt.eTypeError, "rb_proc_call: args must be an Array"));
+    return toC(rt, unwrap(rt, rt.vm.callBlock(proc.get(), args_val.cast(RArray).slice())));
 }
 
 pub export fn rb_obj_is_instance_of(c_obj: usize, c_klass: usize) callconv(.c) usize {
@@ -3578,14 +3615,15 @@ pub export fn rb_syserr_new(n: c_int, mesg: ?[*:0]const u8) callconv(.c) usize {
     return toC(rt, unwrap(rt, rt.callRuby(rt.eSystemCallError, "new", &.{ msg, Value.fromInt(n) })));
 }
 
-pub export fn rb_str_new4(c_str: usize) callconv(.c) usize {
+pub export fn rb_str_new_frozen(c_str: usize) callconv(.c) usize {
     const rt = getActiveRuntime();
     syncStringRead(rt, c_str);
     const v = toVal(rt, c_str);
     if (v.isString() and v.isFrozen()) return c_str;
     const scope = rt.newScope();
     defer scope.release();
-    const dup = scope.holdRef(unwrap(rt, RString.initFrom(rt, v, rt.cString)));
+    // Keeps the class of a String subclass, as CRuby's str_new_frozen does.
+    const dup = scope.holdRef(unwrap(rt, RString.initFrom(rt, v, rt.realClassOf(v))));
     unwrapVoid(rt, object.freeze(rt, dup.get()));
     return toC(rt, dup.get());
 }
@@ -4476,6 +4514,73 @@ test "RARRAY_CONST_PTR is aligned, roots element handles across GC, and stays co
         const res = try vm.evalString(mem, "RarrayConstPtrRactorRunner.run");
         try testing.expectEqual(Value.qtrue, res);
     }
+}
+
+test "rb_str_new_frozen, rb_obj_is_proc, rb_proc_arity and rb_proc_call" {
+    const testing = std.testing;
+    const Process = @import("../process.zig").Process;
+
+    const Helper = struct {
+        fn frozenCopy(recv: usize, str: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_str_new_frozen(str);
+        }
+
+        fn isProc(recv: usize, obj: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_obj_is_proc(obj);
+        }
+
+        fn procArity(recv: usize, proc: usize) callconv(.c) usize {
+            _ = recv;
+            return Value.fromInt(rb_proc_arity(proc)).raw();
+        }
+
+        fn procCall(recv: usize, proc: usize, args: usize) callconv(.c) usize {
+            _ = recv;
+            return rb_proc_call(proc, args);
+        }
+
+        fn notProcIsQfalse(recv: usize, obj: usize) callconv(.c) usize {
+            _ = recv;
+            return Value.fromBool(rb_obj_is_proc(obj) == Value.qfalse.raw()).raw();
+        }
+    };
+
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    rb_define_method(rb_cObject, "c_frozen_copy", @ptrCast(&Helper.frozenCopy), 1);
+    rb_define_method(rb_cObject, "c_is_proc", @ptrCast(&Helper.isProc), 1);
+    rb_define_method(rb_cObject, "c_proc_arity", @ptrCast(&Helper.procArity), 1);
+    rb_define_method(rb_cObject, "c_proc_call", @ptrCast(&Helper.procCall), 2);
+    rb_define_method(rb_cObject, "c_not_proc_is_qfalse", @ptrCast(&Helper.notProcIsQfalse), 1);
+
+    const res = try vm.evalString(mem,
+        \\s = +"abc"
+        \\copy = c_frozen_copy(s)
+        \\frozen = "kept".freeze
+        \\class MyStr < String; end
+        \\sub_copy = c_frozen_copy(MyStr.new("sub"))
+        \\errors = [-> { c_proc_call(-> {}, 1) }, -> { c_proc_call(method(:puts), []) }, -> { c_proc_arity(:x) }].map do |f|
+        \\  f.call
+        \\rescue TypeError => e
+        \\  e.message
+        \\end
+        \\[
+        \\  copy, copy.frozen?, copy.equal?(s), s.frozen?, c_frozen_copy(frozen).equal?(frozen),
+        \\  sub_copy.class, sub_copy.frozen?,
+        \\  c_is_proc(-> {}), c_is_proc(proc {}), c_is_proc(method(:puts)), c_is_proc(nil), c_not_proc_is_qfalse(nil),
+        \\  c_proc_arity(->(a, b) {}), c_proc_arity(proc { |*a| }), c_proc_arity(->(a, b = 1) {}),
+        \\  c_proc_call(->(a, b) { a + b }, [1, 2]), errors,
+        \\].inspect
+    );
+    try testing.expectEqualStrings(
+        "[\"abc\", true, false, false, true, MyStr, true, true, true, false, false, true, 2, -1, -2, 3, " ++
+            "[\"rb_proc_call: args must be an Array\", \"wrong argument type Method (expected proc)\", \"wrong argument type Symbol (expected proc)\"]]",
+        res.cast(RString).slice(),
+    );
 }
 
 test "C methods with 6 to 15 parameters get every argument in its place" {
