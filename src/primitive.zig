@@ -274,6 +274,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_math_frexp", RNumeric.builtinMathFrexp, .initOne(.array)).leaf(),
     Builtin.of("rb_math_lgamma", RNumeric.builtinMathLgamma, .initOne(.array)).leaf(),
     Builtin.of("rb_str_to_inum", RString.builtinStrToInum, .initMany(&.{ .fixnum, .bignum, .nil })),
+    Builtin.of("rb_int_parse_lenient", RString.builtinIntParseLenient, .initMany(&.{ .fixnum, .bignum, .nil })),
     Builtin.of("rb_str_to_dbl", RString.builtinStrToDbl, .initMany(&.{ .flonum, .heap_float, .nil })),
     Builtin.of("rb_str_set_len", RString.builtinStrSetLen, .initOne(.string)),
     Builtin.of("rb_str_tr", RString.builtinStrTr, .initMany(&.{ .string, .nil })),
