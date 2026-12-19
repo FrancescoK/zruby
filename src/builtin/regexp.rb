@@ -167,6 +167,21 @@ end
 
 class MatchData
   # @frozen
+  #: (*untyped) -> Array[String?]
+  def values_at *indexes
+    ary = to_a
+    result = []
+    indexes.each do |i|
+      if Primitive.rb_builtin_is_string(i) || ::Symbol === i
+        result << Primitive.rb_match_aref(self, i)
+      else
+        result.concat ary.values_at(i)
+      end
+    end
+    result
+  end
+
+  # @frozen
   #: (untyped, ?untyped) -> (String | Array[String?])?
   def [] index, length = nil
     if nil.equal?(length)

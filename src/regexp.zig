@@ -877,7 +877,6 @@ pub const RMatchData = struct {
         try rt.defineFrozenMethod(rt.cMatchData, "size", mdSize);
         try rt.defineFrozenMethod(rt.cMatchData, "length", mdSize);
         try rt.defineFrozenMethod(rt.cMatchData, "to_a", mdToA);
-        try rt.defineFrozenMethod(rt.cMatchData, "values_at", mdValuesAt);
         try rt.defineFrozenMethod(rt.cMatchData, "captures", mdCaptures);
         try rt.defineFrozenMethod(rt.cMatchData, "to_s", mdToS);
         try rt.defineFrozenMethod(rt.cMatchData, "pre_match", mdPreMatch);
@@ -1898,29 +1897,6 @@ fn mdSize(rt: *Runtime, recv: Value) Error!Value {
 
 fn mdToA(rt: *Runtime, recv: Value) Error!Value {
     return groupArray(rt, try castMatchData(rt, recv), 0);
-}
-
-fn mdValuesAt(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
-    const scope = rt.newScope();
-    defer scope.release();
-    const md_h = scope.holdRef(recv);
-    const ary = scope.holdRef(try groupArray(rt, try castMatchData(rt, recv), 0));
-    for (args) |a| {
-        if (a.isString() or a.isSymbol()) break;
-    } else return rt.callRuby(ary.get(), "values_at", args);
-    // A group name picks that group; anything else (index, Range) goes to `Array#values_at`.
-    const out = scope.holdRef(try rt.newArray(args.len));
-    for (args, 0..) |a, k| {
-        if (a.isString() or a.isSymbol()) {
-            const i = try mdGroupIndex(rt, md_h, a);
-            const v = try md_h.get().cast(RMatchData).group(rt, i);
-            try out.get().cast(RArray).push(rt, v);
-        } else {
-            const part = scope.holdRef(try rt.callRuby(ary.get(), "values_at", args[k .. k + 1]));
-            _ = try rt.callRuby(out.get(), "concat", &.{part.get()});
-        }
-    }
-    return out.get();
 }
 
 fn mdCaptures(rt: *Runtime, recv: Value) Error!Value {
