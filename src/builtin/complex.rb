@@ -564,6 +564,14 @@ class Complex
 end
 
 class Numeric
+  # @rbs!
+  #   def magnitude: () -> Numeric
+  #   def angle: () -> (Integer | Float)
+  #   def phase: () -> (Integer | Float)
+  #   def imag: () -> Integer
+  #   def rect: () -> [self, Integer]
+  #   def conj: () -> self
+
   # @frozen
   #: () -> Numeric
   def abs
@@ -603,11 +611,7 @@ class Numeric
     0
   end
 
-  # @frozen
-  #: () -> Integer
-  def imag
-    0
-  end
+  alias imag imaginary
 
   # @frozen
   #: () -> [self, Integer]
@@ -615,11 +619,7 @@ class Numeric
     [self, 0]
   end
 
-  # @frozen
-  #: () -> [self, Integer]
-  def rect
-    rectangular
-  end
+  alias rect rectangular
 
   # @frozen
   #: () -> Complex
@@ -639,11 +639,7 @@ class Numeric
     self
   end
 
-  # @frozen
-  #: () -> self
-  def conj
-    self
-  end
+  alias conj conjugate
 
   # @frozen
   #: () -> Numeric
@@ -755,4 +751,10 @@ module Kernel
     end
   end
   module_function :Complex
+end
+
+# After the Numeric section above, which defines Numeric#i.
+class Complex
+  undef_method :%, :<, :<=, :>, :>=, :between?, :clamp, :div, :divmod, :floor, :ceil,
+    :modulo, :remainder, :round, :step, :truncate, :i, :positive?, :negative?
 end

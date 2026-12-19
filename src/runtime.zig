@@ -1025,6 +1025,10 @@ pub const Runtime = struct {
         };
     }
 
+    fn refusesSingleton(obj: Value) bool {
+        return obj.isBignum() or obj.isFloat() or (obj.isString() and object.isFstring(obj));
+    }
+
     /// Get or lazily create `obj`'s singleton class (metaclass). CRuby model: a
     /// class's metaclass has as its super the metaclass of the class's real
     /// superclass (skipping included module iclasses), created on the way up and
@@ -1040,9 +1044,7 @@ pub const Runtime = struct {
                 else => self.raiseWith(self.eTypeError, "can't define singleton"),
             };
         }
-        if (obj_in.isString() and object.isFstring(obj_in)) {
-            return self.raiseWith(self.eTypeError, "can't define singleton");
-        }
+        if (refusesSingleton(obj_in)) return self.raiseWith(self.eTypeError, "can't define singleton");
 
         const scope = self.newScope();
         defer scope.release();
@@ -2374,7 +2376,7 @@ pub const Runtime = struct {
     }
 
     pub fn defineSingletonISeqMethod(self: *Runtime, recv: Value, id: SymbolId, cref: Value, is: Value) !void {
-        if (recv.isHeapObject() and recv.isFrozen()) return self.raiseFrozen(recv);
+        if (recv.isHeapObject() and recv.isFrozen() and !refusesSingleton(recv)) return self.raiseFrozen(recv);
 
         const scope = self.newScope();
         defer scope.release();

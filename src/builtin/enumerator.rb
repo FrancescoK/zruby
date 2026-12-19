@@ -276,6 +276,7 @@ class Enumerator
         return (s > 0 ? b <= e : b >= e) ? 1 : 0 if s.infinite?
         n = (e - b) / s
         return Float::INFINITY if n == Float::INFINITY
+        return n if n.nan?
         err = (b.abs + e.abs + (e - b).abs) / s.abs * Float::EPSILON
         err = 0.5 if err > 0.5
         if excl
@@ -473,7 +474,9 @@ class Enumerator
       ::Kernel.raise FloatDomainError, "NaN" if (b.is_a?(Float) && b.nan?) || (s.is_a?(Float) && s.nan?)
       return Float::INFINITY if e.nil?
       if b.is_a?(Float) || e.is_a?(Float) || s.is_a?(Float)
-        return Primitive.send(ArithmeticSequence, :float_step_size, coerce_float(b), coerce_float(e), coerce_float(s), @exclude_end)
+        n = Primitive.send(ArithmeticSequence, :float_step_size, coerce_float(b), coerce_float(e), coerce_float(s), @exclude_end)
+        ::Kernel.raise FloatDomainError, "NaN" if n.is_a?(Float) && n.nan?
+        return n
       end
       if s > 0
         return 0 if b > e

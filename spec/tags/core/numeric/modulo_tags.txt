@@ -1,2 +1,0 @@
-fails:Numeric#modulo is an alias of Numeric#%
-fails:Numeric#% returns self - other * self.div(other)
