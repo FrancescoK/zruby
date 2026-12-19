@@ -305,6 +305,15 @@ class NoMatchingPatternKeyError < NoMatchingPatternError
   end
 end
 
+class NoMemoryError < Exception
+end
+
+class SecurityError < Exception
+end
+
+class AbstractMethodError < ScriptError
+end
+
 class StopIteration < IndexError
   # @frozen
   #: () -> untyped
