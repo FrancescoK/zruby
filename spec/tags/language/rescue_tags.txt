@@ -1,0 +1,2 @@
+incompatible(sealed-builtins):The rescue keyword uses === to compare against rescued classes
+fails:The rescue keyword can capture the raised exception in a class variable

@@ -1102,7 +1102,12 @@ pub const Compiler = struct {
                 const target: *const c.pm_global_variable_target_node_t = @ptrCast(@alignCast(ref));
                 try cc.writeGlobalNode(scope, ref, cc.stringFromId(target.*.name), exc);
             },
-            else => return cc.notImplemented(ref, "rescue binding to anything but a local or global"),
+            else => {
+                var preps: TargetPreps = .{};
+                defer preps.deinit(cc.allocator);
+                try cc.prepareTarget(scope, ref, &preps);
+                try cc.assignTarget(scope, ref, exc, &preps);
+            },
         }
     }
 
@@ -6429,12 +6434,7 @@ pub const Compiler = struct {
         // from it belongs to the enclosing `rescue`, and an `ensure` that assigns to
         // a local cannot change what was already read. A declared return type is
         // checked there too.
-        const val = try cc.checkReturn(scope, target, if (node.*.arguments) |arg| val_blk: {
-            const args = arg.*.arguments.nodes[0..arg.*.arguments.size];
-            if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
-                break :val_blk try cc.compileArrayElements(scope, args, null);
-            break :val_blk try cc.compileNode(scope, args[0]);
-        } else try scope.pushLoadNil());
+        const val = try cc.checkReturn(scope, target, try cc.jumpValue(scope, node.*.arguments));
 
         // Before the bodies run, not after: on a return out of a `rescue` arm, the
         // caught exception is no longer in flight by the time `ensure` sees `$!`.
@@ -6588,12 +6588,7 @@ pub const Compiler = struct {
 
     fn compileBreakNode(cc: *Compiler, scope: *Scope, node: *const c.pm_break_node_t) !*Insn {
         // Value: `break` == nil, `break EXPR` == EXPR, `break a, b` == [a, b].
-        const val = if (node.*.arguments) |arg| val_blk: {
-            const args = arg.*.arguments.nodes[0..arg.*.arguments.size];
-            if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
-                break :val_blk try cc.compileArrayElements(scope, args, null);
-            break :val_blk try cc.compileNode(scope, args[0]);
-        } else try scope.pushLoadNil();
+        const val = try cc.jumpValue(scope, node.*.arguments);
 
         const target = findEnclosingTarget(scope) orelse
             return cc.notImplemented(@ptrCast(node), "`break` outside a loop or block");
@@ -7056,9 +7051,6 @@ pub const Compiler = struct {
         switch (c.PM_NODE_TYPE(target)) {
             c.PM_CALL_TARGET_NODE => {
                 const t: *const c.pm_call_target_node_t = @ptrCast(@alignCast(target));
-                if ((t.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0)
-                    return cc.notImplemented(target, "a call target with `&.`");
-
                 const recv = try cc.compileNode(scope, t.*.receiver);
                 try preps.items.append(cc.allocator, .{
                     .recv = recv,
@@ -7166,7 +7158,13 @@ pub const Compiler = struct {
                 const name = self.stringFromId(t.*.name);
                 const self_call = (t.*.base.flags & c.PM_CALL_NODE_FLAGS_IGNORE_VISIBILITY) != 0 or
                     c.PM_NODE_TYPE(t.*.receiver) == c.PM_SELF_NODE;
-                _ = try scope.pushCallWithBlock(prep.recv, name, &.{value}, null, .{ .self_call = self_call });
+                if ((t.*.base.flags & c.PM_CALL_NODE_FLAGS_SAFE_NAVIGATION) != 0) {
+                    const skip = try beginNilSkip(scope, prep.recv);
+                    const called = try scope.pushCallWithBlock(prep.recv, name, &.{value}, null, .{ .self_call = self_call });
+                    _ = try self.endNilSkip(scope, skip, called);
+                } else {
+                    _ = try scope.pushCallWithBlock(prep.recv, name, &.{value}, null, .{ .self_call = self_call });
+                }
             },
             // `a[i] = v` as a target. The receiver and the indexes were evaluated
             // before the right-hand side; all that is left is the store.
@@ -7351,14 +7349,8 @@ pub const Compiler = struct {
         // Outside a block too, this is Ruby's "Invalid next" syntax error.
         if (!scope.is_block) return cc.notImplemented(@ptrCast(node), "`next` outside a block");
 
-        // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b].
-        const val = if (node.*.arguments) |args_ptr| val_blk: {
-            const args = args_ptr.*.arguments.nodes[0..args_ptr.*.arguments.size];
-            if (args.len == 0) break :val_blk try scope.pushLoadNil();
-            if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
-                break :val_blk try cc.compileArrayElements(scope, args, null);
-            break :val_blk try cc.compileNode(scope, args[0]);
-        } else try scope.pushLoadNil();
+        // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b], and that is the block's value here.
+        const val = try cc.jumpValue(scope, node.*.arguments);
 
         try cc.restoreErrinfo(scope, 0);
 
@@ -7366,6 +7358,16 @@ pub const Compiler = struct {
         if (try cc.runPendingEnsures(scope, 0)) return val;
 
         return try scope.pushLeave(val);
+    }
+
+    /// What `return`, `break` and `next` carry: nil, the one value, or an Array of
+    /// several or of a splat.
+    fn jumpValue(cc: *Compiler, scope: *Scope, arguments: ?*const c.pm_arguments_node_t) !*Insn {
+        const arg = arguments orelse return try scope.pushLoadNil();
+        const args = arg.*.arguments.nodes[0..arg.*.arguments.size];
+        if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
+            return try cc.compileArrayElements(scope, args, null);
+        return try cc.compileNode(scope, args[0]);
     }
 
     fn compileNextNode(cc: *Compiler, scope: *Scope, node: *const c.pm_next_node_t) !*Insn {
@@ -7399,13 +7401,7 @@ pub const Compiler = struct {
                     try scope.pushJump(frame.next_target);
                     return sentinel;
                 } else {
-                    const val = if (node.*.arguments) |args_ptr| val_blk: {
-                        const arg_size = args_ptr.*.arguments.size;
-                        const args = args_ptr.*.arguments.nodes[0..arg_size];
-                        if (arg_size > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
-                            break :val_blk try cc.compileArrayElements(scope, args, null);
-                        break :val_blk try cc.compileNode(scope, args[0]);
-                    } else try scope.pushLoadNil();
+                    const val = try cc.jumpValue(scope, node.*.arguments);
 
                     try cc.restoreErrinfo(scope, 0);
                     if (try cc.runPendingEnsures(scope, 0)) return val;
@@ -7419,13 +7415,7 @@ pub const Compiler = struct {
                 if (b.scope == scope) {
                     return cc.compileBlockNext(scope, node);
                 } else {
-                    const val = if (node.*.arguments) |args_ptr| val_blk: {
-                        const arg_size = args_ptr.*.arguments.size;
-                        const args = args_ptr.*.arguments.nodes[0..arg_size];
-                        if (arg_size > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
-                            break :val_blk try cc.compileArrayElements(scope, args, null);
-                        break :val_blk try cc.compileNode(scope, args[0]);
-                    } else try scope.pushLoadNil();
+                    const val = try cc.jumpValue(scope, node.*.arguments);
 
                     try cc.restoreErrinfo(scope, 0);
                     if (try cc.runPendingEnsures(scope, 0)) return val;
