@@ -232,6 +232,15 @@ pub const Process = struct {
         return try Compiler.compileString(mem, self.vm.rt, code);
     }
 
+    /// The main program, under `-n`/`-p` when given.
+    pub fn compileMainString(self: *Process, mem: std.mem.Allocator, code: []const u8, command_line: Compiler.CommandLine) !Value {
+        return try Compiler.compileMainString(mem, self.vm.rt, code, command_line);
+    }
+
+    pub fn compileMainFile(self: *Process, mem: std.mem.Allocator, io: std.Io, path: []const u8, command_line: Compiler.CommandLine) !Value {
+        return try Compiler.compileMainFile(mem, self.vm.rt, io, path, command_line);
+    }
+
     // Compile file to ISeq
     pub fn compileFile(self: *Process, mem: std.mem.Allocator, io: std.Io, path: []const u8) !Value {
         return try Compiler.compileFile(mem, self.vm.rt, io, path);

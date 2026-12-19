@@ -154,6 +154,8 @@ Common execution flags (accepted by both `zruby` and `zruby run`):
 * `-r <lib>`: Require a library before running (may be repeated).
 * `-I <dir>`: Add colon-delimited directories to `$LOAD_PATH` (may be repeated).
 * `-c`, `--check`: Compile and check syntax only (`Syntax OK`).
+* `-n`: Run the program once for each line read by `gets`, as `while gets; ...; end`.
+* `-p`: Like `-n`, and print `$_` after each pass.
 * `-v`, `--verbose`: Print the version banner and set `$VERBOSE = true`.
 * `-W0` / `-W1` / `-W2`: Set warning level (`$VERBOSE`).
 * `--enable-frozen-string-literal` / `--disable-frozen-string-literal`: Control default string literal mutability when no magic comment is present.
@@ -280,6 +282,34 @@ Zone conversion methods such as `Time#utc`, `Time#gmtime`, and `Time#localtime` 
 ZRuby doesn't support `ruby2_keywords`.  You can call `ruby2_keywords`, but it doesn't do anything.
 
 ZRuby also doesn't support `set_trace_func`, `trace_var`, or `untrace_var`.
+
+### No `$_` outside of `-n` and `-p`
+
+ZRuby doesn't support `$_` in normal programs.
+`gets` doesn't set it, `print` with no arguments doesn't print it, and reading or assigning `$_` (or using a bare `/re/` as a condition, which matches against it) is a `SyntaxError`:
+
+```ruby
+while gets
+  print if /error/ # boom: $_ is only available with -n or -p
+end
+```
+
+Use the line `gets` returns instead:
+
+```ruby
+while line = gets
+  print line if line.match?(/error/)
+end
+```
+
+`$_` still works in one-liners run with `-n` or `-p`, where it's the line the loop read:
+
+```
+$ zruby -ne 'print if /error/' < log.txt
+```
+
+`$.` is the line number of the last line the current thread read, rather than a process-wide global, so every thread and Ractor has its own.
+To get the line number of a particular IO, use `IO#lineno` or `each_line.with_index(1)`.
 
 ### RBS comments are enforced
 

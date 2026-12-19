@@ -418,6 +418,8 @@ pub const ThreadState = struct {
     transfer: Value = Value.absent,
     transfer_error: ?Error = null,
     last_status: Value = Value.qnil,
+    /// `$.`: the line number of the last line this thread read.
+    last_lineno: i64 = 0,
     /// Active wrapper `Module` while inside wrapped `Kernel#load(path, wrap)`.
     top_wrapper: Value = Value.qnil,
     /// Cloned `main` active while inside wrapped `Kernel#load(path, wrap)`.

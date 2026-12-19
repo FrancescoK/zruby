@@ -915,7 +915,6 @@ module Zlib
 
     #: (*untyped) -> nil
     def print *args
-      args = [$_] if args.empty?
       args.each { |a| write(a.to_s) }
       write($\) if $\
       nil
@@ -1273,9 +1272,7 @@ module Zlib
     #: (*untyped) -> String?
     def gets *args
       __check_closed
-      dst = __gets(*args)
-      $_ = dst unless dst.nil?
-      dst
+      __gets(*args)
     end
 
     #: (*untyped) -> String

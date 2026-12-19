@@ -1,1 +1,2 @@
 incompatible(utf8-only):IO.foreach reads a file when given a path string in a non-UTF-8, ASCII-compatible encoding containing non-ASCII characters
+incompatible(no-dollar-underscore):IO.foreach sets $_ to nil

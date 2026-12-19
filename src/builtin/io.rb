@@ -607,8 +607,7 @@ class IO
   #: (?(String | Integer)?, ?Integer?, ?chomp: bool) -> String?
   def gets sep = $/, limit = nil, chomp: false
     sep, limit = io_parse_gets_args(sep, limit)
-    line = io_gets_raw(sep, limit, chomp)
-    $_ = line
+    io_gets_raw(sep, limit, chomp)
   end
 
   private def io_parse_gets_args sep, limit
@@ -804,7 +803,7 @@ class IO
     File.open(path, mode, **open_opts) do |f|
       f.each_line(sep, limit, chomp: chomp, &block)
     end
-    $_ = nil
+    nil
   end
 
   # @frozen
@@ -1303,7 +1302,6 @@ class IO
   # @frozen
   #: (*untyped) -> nil
   def print *args
-    args << $_ if args.empty?
     i = 0
     while i < args.length
       if i > 0
@@ -1340,8 +1338,7 @@ class << ARGF
   # @frozen
   #: (*untyped, **untyped) -> String?
   def gets *args, **opts
-    line = opts.empty? ? $stdin.gets(*args) : $stdin.gets(*args, **opts)
-    $_ = line
+    opts.empty? ? $stdin.gets(*args) : $stdin.gets(*args, **opts)
   end
 
   # @frozen
@@ -1370,7 +1367,6 @@ module Kernel
   #: (*untyped) -> nil
   def print *args
     out = $stdout
-    args << $_ if args.empty?
     i = 0
     while i < args.length
       if i > 0
@@ -1416,15 +1412,13 @@ module Kernel
   # @frozen
   #: (*untyped, **untyped) -> String?
   def gets *args, **opts
-    line = opts.empty? ? ARGF.gets(*args) : ARGF.gets(*args, **opts)
-    $_ = line
+    opts.empty? ? ARGF.gets(*args) : ARGF.gets(*args, **opts)
   end
 
   # @frozen
   #: (*untyped, **untyped) -> String
   def readline *args, **opts
-    line = opts.empty? ? ARGF.readline(*args) : ARGF.readline(*args, **opts)
-    $_ = line
+    opts.empty? ? ARGF.readline(*args) : ARGF.readline(*args, **opts)
   end
 
   # @frozen

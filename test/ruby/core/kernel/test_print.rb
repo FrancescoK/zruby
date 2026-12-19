@@ -42,10 +42,9 @@ class TestKernelPrint < ZRuby::TestCase
     assert_equal [[:write, Integer, 123], [:write, NilClass, nil], [:write, Symbol, :sym]], seen
   end
 
-  def test_kernel_print_separators_lastline_and_stdout_capture
+  def test_kernel_print_separators_and_stdout_capture
     orig_fs = $,
     orig_rs = $\
-    orig_last = $_
     seen = []
     out = Object.new
     out.define_singleton_method(:write) do |a|
@@ -57,7 +56,6 @@ class TestKernelPrint < ZRuby::TestCase
     end
     begin
       with_stdout(out) do
-        $_ = "from_last"
         print
         quietly do
           $, = ","
@@ -71,9 +69,8 @@ class TestKernelPrint < ZRuby::TestCase
         $, = orig_fs
         $\ = orig_rs
       end
-      $_ = orig_last
     end
-    assert_equal ["from_last", "a", ",", "b", "!", "first", ";", "second", ";", "third", "?"], seen
+    assert_equal ["a", ",", "b", "!", "first", ";", "second", ";", "third", "?"], seen
 
     # $stdout is captured once per print call, and private #write is still invoked.
     first_seen = []
@@ -97,7 +94,6 @@ class TestKernelPrint < ZRuby::TestCase
     r, w = IO.pipe
     orig_fs = $,
     orig_rs = $\
-    orig_last = $_
     begin
       seen = []
       w.define_singleton_method(:write) do |arg|
@@ -105,14 +101,13 @@ class TestKernelPrint < ZRuby::TestCase
         arg.to_s.bytesize
       end
       quietly do
-        $_ = "last"
         $, = ","
         $\ = "!"
         assert_nil w.print
         assert_nil w.print(123, nil, :sym)
       end
       assert_equal [
-        [String, "last"], [String, "!"],
+        [String, "!"],
         [Integer, 123], [String, ","], [NilClass, nil], [String, ","], [Symbol, :sym], [String, "!"]
       ], seen
     ensure
@@ -120,7 +115,6 @@ class TestKernelPrint < ZRuby::TestCase
         $, = orig_fs
         $\ = orig_rs
       end
-      $_ = orig_last
       r.close
       w.close
     end

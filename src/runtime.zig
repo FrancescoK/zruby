@@ -173,7 +173,7 @@ const builtin_global_aliases = [_]struct { []const u8, []const u8 }{
 
 /// What `Primitive.rb_gvar_check` does before a global, by its canonical name, is
 /// stored.
-pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, program_name, inplace, verbose };
+pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, program_name, inplace, verbose, integer };
 
 pub fn globalSetter(id: SymbolId) ?GlobalSetter {
     return switch (id) {
@@ -186,6 +186,7 @@ pub fn globalSetter(id: SymbolId) ?GlobalSetter {
         .@"$0" => .program_name,
         .@"$-i" => .inplace,
         .@"$VERBOSE" => .verbose,
+        .@"$." => .integer,
         else => null,
     };
 }
@@ -199,7 +200,7 @@ pub fn globalSetterNamed(name: []const u8) ?GlobalSetter {
 /// `shared.global_variables` (CRuby's `rb_define_virtual_variable`).
 pub fn isVirtualGlobal(id: SymbolId) bool {
     return switch (id) {
-        .@"$!", .@"$@", .@"$~", .@"$&", .@"$`", .@"$'", .@"$+", .@"$?" => true,
+        .@"$!", .@"$@", .@"$~", .@"$&", .@"$`", .@"$'", .@"$+", .@"$?", .@"$." => true,
         else => false,
     };
 }
@@ -776,7 +777,6 @@ pub const Runtime = struct {
             defer scope.release();
             const argv = scope.holdRef(try self.defineConst("ARGV", try RArray.init(self, 0, self.cArray)));
             try self.globalSet(.@"$*", argv.get());
-            try self.globalSet(try self.intern("$."), Value.fromInt(0));
             inline for (builtin_global_aliases) |pair| {
                 try self.setGlobalAlias(try self.intern(pair[0]), try self.intern(pair[1]));
             }
@@ -1540,6 +1540,7 @@ pub const Runtime = struct {
 
     pub fn globalGetRaw(self: *Runtime, id: SymbolId) Value {
         if (id == .@"$?") return self.scheduler.current.last_status;
+        if (id == .@"$.") return Value.fromInt(self.scheduler.current.last_lineno);
         const table = @atomicLoad(Value, self.globalTable(id), .acquire);
         if (!table.isHeapObject()) return Value.qnil;
         return table.cast(IdTable).get(id) orelse Value.qnil;
@@ -1560,6 +1561,10 @@ pub const Runtime = struct {
     pub fn globalSet(self: *Runtime, id: SymbolId, val: Value) !void {
         if (id == .@"$?") {
             self.scheduler.current.last_status = val;
+            return;
+        }
+        if (id == .@"$.") {
+            self.scheduler.current.last_lineno = if (val.isFixnum()) val.toInt() else 0;
             return;
         }
         const slot = self.globalTable(id);
@@ -1651,6 +1656,7 @@ pub const Runtime = struct {
             },
             .inplace => if (!v.isNil()) return encoding.REncoding.coerceToStr(self, v),
             .verbose => if (!v.isNil()) return Value.fromBool(v.isTruthy()),
+            .integer => return Value.fromInt(try RNumeric.toLong(self, v)),
         }
         return held.get();
     }

@@ -234,12 +234,10 @@ class TestStringIO < ZRuby::TestCase
     assert_raise(ArgumentError) { StringIO.new("café\n").gets("\xC3".b) }
     assert_raise(ArgumentError) { StringIO.new("café\n".b).gets("é") }
 
-    # gets(0) at EOF returns "" without clobbering $_.
+    # gets(0) at EOF returns "".
     eof_io = StringIO.new("a")
     eof_io.gets
-    assert_equal "a", $_
     assert_equal "", eof_io.gets(0)
-    assert_equal "a", $_
 
     # Multibyte limit does not split a UTF-8 codepoint mid-sequence.
     mb = StringIO.new("aé😀z")

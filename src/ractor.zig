@@ -829,7 +829,7 @@ pub fn primitiveInfo(rt: *Runtime, r: Value) Error!Value {
 pub fn isLocalGlobal(id: SymbolId) bool {
     return switch (id) {
         .@"$stdin", .@"$stdout", .@"$>", .@"$stderr", .@"$VERBOSE", .@"$-v", .@"$-w",
-        .@"$DEBUG", .@"$-d", .@"$_", .@"$/", .@"$-0", .@"$-i", .@"$-p",
+        .@"$DEBUG", .@"$-d", .@"$.", .@"$/", .@"$-0", .@"$-i", .@"$-p",
         .@"$-l", .@"$-a", .@"$$", .@"$?", .@"$~", .@"$&", .@"$`",
         .@"$'", .@"$+", .@"$!", .@"$@", .@"$-W",
         => true,

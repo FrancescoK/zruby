@@ -113,16 +113,6 @@ class TestEnglishAndGlobalAlias < ZRuby::TestCase
     assert_equal $., $INPUT_LINE_NUMBER
     assert_kind_of Integer, $NR
 
-    # $LAST_READ_LINE ($_)
-    orig_last = $_
-    begin
-      $LAST_READ_LINE = "line"
-      assert_equal "line", $_
-      assert_equal "line", $LAST_READ_LINE
-    ensure
-      $_ = orig_last
-    end
-
     # $CHILD_STATUS ($?)
     system("true")
     refute_nil $CHILD_STATUS

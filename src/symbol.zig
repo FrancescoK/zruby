@@ -62,6 +62,7 @@ pub const SymbolId = enum(u32) {
     @"$-d",
     @"$_",
     @"$-0",
+    @"$.",
 
     // Implicit `it` parameter
     it,
