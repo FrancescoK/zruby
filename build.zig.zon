@@ -57,6 +57,18 @@
             .url = "https://github.com/ruby/prime/archive/refs/tags/v0.1.4.tar.gz",
             .hash = "N-V-__8AABC6AABGDx65qF9jJaOD6BXiLN8zD_V0OyNtITVp",
         },
+        .gem_csv = .{
+            .url = "https://github.com/ruby/csv/archive/refs/tags/v3.3.7.tar.gz",
+            .hash = "N-V-__8AALwuBwCxQZN9AiyNaQ5xZogFu1MCMUufkPtx888K",
+        },
+        .gem_matrix = .{
+            .url = "https://github.com/ruby/matrix/archive/refs/tags/v0.4.3.tar.gz",
+            .hash = "N-V-__8AAE0lAgBMsisqNYWPel3QdxOXUT8VfQ_g-f_1ednh",
+        },
+        .gem_logger = .{
+            .url = "https://github.com/ruby/logger/archive/refs/tags/v1.7.0.tar.gz",
+            .hash = "N-V-__8AANtjAQDvIQgIuxPxjlMy_fEtxBi3iSM4ehL8xh9Y",
+        },
     },
     .paths = .{
         "build.zig",

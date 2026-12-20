@@ -576,7 +576,10 @@ const BundledGem = struct {
 const bundled_gems = [_]BundledGem{
     .{ .dep = "gem_abbrev", .name = "abbrev", .version = "0.1.2" },
     .{ .dep = "gem_base64", .name = "base64", .version = "0.3.0" },
+    .{ .dep = "gem_csv", .name = "csv", .version = "3.3.7" },
     .{ .dep = "gem_getoptlong", .name = "getoptlong", .version = "0.2.1" },
+    .{ .dep = "gem_logger", .name = "logger", .version = "1.7.0" },
+    .{ .dep = "gem_matrix", .name = "matrix", .version = "0.4.3" },
     .{ .dep = "gem_observer", .name = "observer", .version = "0.1.2" },
     .{ .dep = "gem_ostruct", .name = "ostruct", .version = "0.6.3" },
     .{ .dep = "gem_prime", .name = "prime", .version = "0.1.4", .deps = "singleton,forwardable" },
@@ -688,6 +691,14 @@ fn builtinsDataSource(
     }
     run.addArgs(&.{ "--embed", ruby_version ++ "/rubygems/defaults/zruby.rb" });
     run.addFileArg(b.path("lib/rubygems/defaults/zruby.rb"));
+    // logger 1.7.0 opens __FILE__ at load time to probe File.new(fd, path:).
+    // Embedded gems have no file on disk, so probe IO::NULL instead.
+    run.addArgs(&.{
+        "--patch",
+        "gems/" ++ ruby_version ++ "/gems/logger-1.7.0/lib/logger/log_device.rb",
+        "File.open(__FILE__)",
+        "File.open(IO::NULL)",
+    });
     for (bundled_gems) |gem| {
         const dep = b.dependency(gem.dep, .{});
         run.addArgs(&.{ "--embed-gem", gem.name, gem.version, gem.deps });

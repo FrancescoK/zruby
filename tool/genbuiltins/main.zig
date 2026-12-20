@@ -73,6 +73,29 @@ const GemMeta = struct {
     files: []const []const u8,
 };
 
+const FilePatch = struct {
+    logical_path: []const u8,
+    needle: []const u8,
+    replacement: []const u8,
+    applied: bool = false,
+};
+
+fn applyPatches(alloc: std.mem.Allocator, patches: []FilePatch, logical_path: []const u8, raw: []const u8) ![]const u8 {
+    var src = raw;
+    for (patches) |*p| {
+        if (!std.mem.eql(u8, p.logical_path, logical_path)) continue;
+        const pos = std.mem.indexOf(u8, src, p.needle) orelse
+            std.debug.panic("patch target not found in {s}: {s}", .{ logical_path, p.needle });
+        src = try std.mem.concat(alloc, u8, &.{
+            src[0..pos],
+            p.replacement,
+            src[pos + p.needle.len ..],
+        });
+        p.applied = true;
+    }
+    return src;
+}
+
 fn splitCsv(alloc: std.mem.Allocator, raw: []const u8) ![]const []const u8 {
     if (raw.len == 0) return &.{};
     var out: std.ArrayList([]const u8) = .empty;
@@ -148,6 +171,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var ruby_version: []const u8 = "4.1.0";
+    var patches: std.ArrayList(FilePatch) = .empty;
     var embed_paths: std.ArrayList([]const u8) = .empty;
     var release_embed_encoded: std.ArrayList(builtins.EncodedISeq) = .empty;
     var test_embed_encoded: std.ArrayList(builtins.EncodedISeq) = .empty;
@@ -157,10 +181,20 @@ pub fn main(init: std.process.Init) !void {
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--ruby-version")) {
             ruby_version = args.next() orelse return error.InvalidArgs;
+        } else if (std.mem.eql(u8, arg, "--patch")) {
+            const logical_path = args.next() orelse return error.InvalidArgs;
+            const needle = args.next() orelse return error.InvalidArgs;
+            const replacement = args.next() orelse return error.InvalidArgs;
+            try patches.append(scratch, .{
+                .logical_path = logical_path,
+                .needle = needle,
+                .replacement = replacement,
+            });
         } else if (std.mem.eql(u8, arg, "--embed")) {
             const logical_path = args.next() orelse return error.InvalidArgs;
             const file_path = args.next() orelse return error.InvalidArgs;
-            const src = try std.Io.Dir.cwd().readFileAlloc(io, file_path, scratch, .unlimited);
+            const raw = try std.Io.Dir.cwd().readFileAlloc(io, file_path, scratch, .unlimited);
+            const src = try applyPatches(scratch, patches.items, logical_path, raw);
             const enc = try builtins.compileUserFile(scratch, logical_path, src, null);
             try embed_paths.append(scratch, logical_path);
             try release_embed_encoded.append(scratch, enc);
@@ -205,12 +239,13 @@ pub fn main(init: std.process.Init) !void {
             }.lessThan);
 
             for (rel_files.items) |rel| {
-                const src = try dir.readFileAlloc(io, rel, scratch, .unlimited);
+                const raw = try dir.readFileAlloc(io, rel, scratch, .unlimited);
                 const logical_path = try std.fmt.allocPrint(
                     scratch,
                     "gems/{s}/gems/{s}-{s}/lib/{s}",
                     .{ ruby_version, name, version, rel },
                 );
+                const src = try applyPatches(scratch, patches.items, logical_path, raw);
                 const enc = try builtins.compileUserFile(scratch, logical_path, src, null);
                 try embed_paths.append(scratch, logical_path);
                 try release_embed_encoded.append(scratch, enc);
@@ -234,6 +269,10 @@ pub fn main(init: std.process.Init) !void {
                 .files = try splitCsv(scratch, files_csv),
             });
         }
+    }
+
+    for (patches.items) |p| {
+        if (!p.applied) std.debug.panic("unused --patch for {s}", .{p.logical_path});
     }
 
     if (bundled_gems.items.len > 0 or default_gems.items.len > 0) {
