@@ -28,6 +28,7 @@ const version = @import("version.zig");
 const build_options = @import("build_options");
 const load = @import("load.zig");
 const symbol = @import("symbol.zig");
+const Gc = @import("gc.zig").Gc;
 const signal = @import("signal.zig");
 const SymbolTable = symbol.SymbolTable;
 const Profiler = @import("profiler.zig").Profiler;
@@ -61,6 +62,8 @@ const main_params = clap.parseParamsComptime(
 const MainArgs = clap.ResultEx(clap.Help, &main_params, main_parsers);
 
 pub fn main(init: std.process.Init) !void {
+    Gc.ensureInit();
+
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 

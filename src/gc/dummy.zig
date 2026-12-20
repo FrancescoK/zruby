@@ -279,6 +279,8 @@ pub const Gc = struct {
         live: usize,
     };
 
+    pub fn ensureInit() void {}
+
     pub fn init(mem: std.mem.Allocator) !*Gc {
         const gc = try mem.create(Gc);
         errdefer mem.destroy(gc);

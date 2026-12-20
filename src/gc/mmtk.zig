@@ -33,6 +33,10 @@ pub const Gc = struct {
         live: usize,
     };
 
+    pub fn ensureInit() void {
+        mmtk.ensureInit();
+    }
+
     /// Takes the backing allocator for interface parity with the Zig collector;
     /// MMTk owns its own heap, so it's ignored.
     pub fn init(mem: std.mem.Allocator) !*Gc {
