@@ -1766,8 +1766,10 @@ pub const Runtime = struct {
             break :blk if (std.c.realpath(@ptrCast(&path_z), &real_buf)) |p| std.mem.span(p) else raw_dir;
         } else raw_dir;
 
-        if (self.shared.lib_dir) |old| self.mem.free(old);
-        self.shared.lib_dir = try self.mem.dupe(u8, dir);
+        if (std.fs.path.dirname(dir)) |lib_prefix| {
+            if (self.shared.lib_prefix) |old| self.mem.free(old);
+            self.shared.lib_prefix = try self.mem.dupe(u8, lib_prefix);
+        }
 
         const scope = self.newScope();
         defer scope.release();

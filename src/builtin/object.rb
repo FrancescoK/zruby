@@ -291,7 +291,7 @@ module Kernel
     if body.nil?
       raise ArgumentError, "tried to create Proc object without a block"
     end
-    Primitive.rb_define_method singleton_class, name, body, nil
+    Primitive.rb_define_method self, name, body, true
   end
 
   # @frozen

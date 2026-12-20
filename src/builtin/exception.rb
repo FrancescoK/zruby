@@ -254,6 +254,55 @@ class SystemCallError
   end
 end
 
+class NameError < StandardError
+  # @frozen
+  #: (?untyped, ?untyped, ?receiver: untyped) -> void
+  def initialize message = nil, name = nil, receiver: no_receiver = true
+    super(message)
+    @name = name
+    @receiver = receiver unless no_receiver
+  end
+
+  # @frozen
+  #: () -> untyped
+  def name
+    @name
+  end
+
+  # @frozen
+  #: () -> untyped
+  def receiver
+    raise ArgumentError, "no receiver is available" unless instance_variable_defined?(:@receiver)
+    @receiver
+  end
+end
+
+class NoMethodError < NameError
+  # @frozen
+  #: (?untyped, ?untyped, ?Array[untyped]?, ?bool, ?receiver: untyped) -> void
+  def initialize message = nil, name = nil, args = nil, priv = false, receiver: no_receiver = true
+    if no_receiver
+      super(message, name)
+    else
+      super(message, name, receiver: receiver)
+    end
+    @args = args
+    @private_call = !!priv
+  end
+
+  # @frozen
+  #: () -> Array[untyped]?
+  def args
+    @args
+  end
+
+  # @frozen
+  #: () -> bool
+  def private_call?
+    @private_call
+  end
+end
+
 class KeyError < IndexError
   # @frozen
   #: (?untyped, ?receiver: untyped, ?key: untyped) -> void

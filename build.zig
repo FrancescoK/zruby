@@ -566,10 +566,36 @@ fn transcodeDataSource(b: *std.Build) std.Build.LazyPath {
     return out_dir.path(b, "transcode_data.zig");
 }
 
+const BundledGem = struct {
+    dep: []const u8,
+    name: []const u8,
+    version: []const u8,
+    deps: []const u8 = "",
+};
+
+const bundled_gems = [_]BundledGem{
+    .{ .dep = "gem_abbrev", .name = "abbrev", .version = "0.1.2" },
+    .{ .dep = "gem_base64", .name = "base64", .version = "0.3.0" },
+    .{ .dep = "gem_getoptlong", .name = "getoptlong", .version = "0.2.1" },
+    .{ .dep = "gem_observer", .name = "observer", .version = "0.1.2" },
+    .{ .dep = "gem_ostruct", .name = "ostruct", .version = "0.6.3" },
+    .{ .dep = "gem_prime", .name = "prime", .version = "0.1.4", .deps = "singleton,forwardable" },
+};
+
+const DefaultGem = struct {
+    name: []const u8,
+    version: []const u8,
+    files: []const u8,
+};
+
+const default_gems = [_]DefaultGem{
+    .{ .name = "forwardable", .version = "1.4.0", .files = "forwardable.rb,forwardable/impl.rb" },
+    .{ .name = "singleton", .version = "0.3.0", .files = "singleton.rb" },
+};
+
 /// The minimal RubyGems subset loaded on `require "rubygems"` (matching CRuby's
 /// boot set); commands, installer, resolver, etc. stay autoloaded from disk.
 const rubygems_boot_lib = [_][]const u8{
-    "rubygems.rb",
     "rubygems/defaults.rb",
     "rubygems/deprecate.rb",
     "rubygems/errors.rb",
@@ -589,6 +615,7 @@ const rubygems_boot_lib = [_][]const u8{
     "rubygems/content_address.rb",
     "rubygems/dependency.rb",
     "rubygems/core_ext/kernel_gem.rb",
+    "rubygems/core_ext/kernel_require.rb",
 };
 
 fn builtinsDataSource(
@@ -602,6 +629,7 @@ fn builtinsDataSource(
     build_options_mod: *std.Build.Module,
     rbs_signatures_mod: *std.Build.Module,
     transcode_data_mod: *std.Build.Module,
+    rbconfig: std.Build.LazyPath,
     mmtk: bool,
 ) std.Build.LazyPath {
     const builtins_mod = b.createModule(.{
@@ -645,9 +673,28 @@ fn builtinsDataSource(
     });
     const run = b.addRunArtifact(gen);
     const out_dir = run.addOutputDirectoryArg("builtins_data");
+    run.addArgs(&.{ "--ruby-version", ruby_version });
+    run.addArgs(&.{ "--embed", ruby_version ++ "/rbconfig.rb" });
+    run.addFileArg(rbconfig);
+    run.addArgs(&.{ "--embed-prim", ruby_version ++ "/rubygems.rb" });
+    run.addFileArg(b.path("test/cruby/lib/rubygems.rb"));
+    run.addArgs(&.{
+        "eval File.read(path), nil, \"<internal:#{path}>\"",
+        "Primitive.rb_load_file(path, false, true)",
+    });
     for (rubygems_boot_lib) |rel| {
-        run.addArgs(&.{ "--embed", rel });
+        run.addArgs(&.{ "--embed", b.fmt("{s}/{s}", .{ ruby_version, rel }) });
         run.addFileArg(b.path(b.pathJoin(&.{ "test/cruby/lib", rel })));
+    }
+    run.addArgs(&.{ "--embed", ruby_version ++ "/rubygems/defaults/zruby.rb" });
+    run.addFileArg(b.path("lib/rubygems/defaults/zruby.rb"));
+    for (bundled_gems) |gem| {
+        const dep = b.dependency(gem.dep, .{});
+        run.addArgs(&.{ "--embed-gem", gem.name, gem.version, gem.deps });
+        run.addDirectoryArg(dep.path("lib"));
+    }
+    for (default_gems) |gem| {
+        run.addArgs(&.{ "--default-gem", gem.name, gem.version, gem.files });
     }
     for (builtinRubySources(b)) |rel| run.addFileArg(b.path(rel));
     return out_dir.path(b, "builtins_data.zig");
@@ -839,6 +886,8 @@ pub fn build(b: *std.Build) void {
 
     const transcode_data_mod = b.createModule(.{ .root_source_file = transcodeDataSource(b) });
 
+    const rbconfig = b.addWriteFiles().add("rbconfig.rb", rbconfigSource(b, target, platform));
+
     const host = b.graph.host;
     const builtins_data_src = builtinsDataSource(
         b,
@@ -851,6 +900,7 @@ pub fn build(b: *std.Build) void {
         build_options_mod,
         rbs_signatures_mod,
         transcode_data_mod,
+        rbconfig,
         gc_backend == .mmtk,
     );
     const builtins_data_mod = b.createModule(.{ .root_source_file = builtins_data_src });
@@ -907,7 +957,6 @@ pub fn build(b: *std.Build) void {
     // step when running `zig build`).
     b.installArtifact(exe);
 
-    const rbconfig = b.addWriteFiles().add("rbconfig.rb", rbconfigSource(b, target, platform));
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(rbconfig, .{ .custom = ruby_lib_dir }, "rbconfig.rb").step);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(sizeofSource(b, target), .{ .custom = ruby_lib_dir ++ "/rbconfig" }, "sizeof.rb").step);
     b.installDirectory(.{

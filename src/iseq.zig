@@ -3,6 +3,7 @@ const Value = @import("value.zig").Value;
 const object = @import("object.zig");
 const ObjectHeader = object.ObjectHeader;
 const ArrayBuffer = @import("array.zig").ArrayBuffer;
+const RString = @import("string.zig").RString;
 const Gc = @import("gc.zig").Gc;
 const Heap = @import("heap.zig").Heap;
 const Arity = @import("frontend/function.zig").Arity;
@@ -521,13 +522,21 @@ pub const RISeq = extern struct {
         }
     }
 
-    pub fn setPathTree(self: *RISeq, path_id: SymbolId) void {
+    pub fn setPathTree(self: *RISeq, rt: *Runtime, path_id: SymbolId, path_str: Value) void {
         const orig = self.origin_path;
+        const orig_name = rt.shared.symbols.nameOf(orig);
         self.origin_path = path_id;
         self.absolute_path = path_id;
+        if (orig_name.len > 0 and self.consts.isHeapObject()) {
+            for (self.constSlice()) |*slot| {
+                if (slot.isString() and std.mem.eql(u8, slot.cast(RString).slice(), orig_name)) {
+                    rt.heap.writeRef(self.consts, slot, path_str);
+                }
+            }
+        }
         for (self.childSlice()) |child| {
             const c = child.cast(RISeq);
-            if (c.origin_path == orig) c.setPathTree(path_id);
+            if (c.origin_path == orig) c.setPathTree(rt, path_id, path_str);
         }
     }
 

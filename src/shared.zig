@@ -78,7 +78,7 @@ pub const Shared = struct {
     c_handles: HandlePool,
     lazy_builtins: embedded.Archive = .{},
     embedded: embedded.Archive = .{},
-    lib_dir: ?[]u8 = null,
+    lib_prefix: ?[]u8 = null,
 
     /// Takes ownership of `gc`.
     pub fn init(mem: std.mem.Allocator, gc: *Gc) !*Shared {
@@ -296,7 +296,7 @@ pub const Shared = struct {
         for (self.ractor_states.items) |state| state.destroy(mem);
         self.ractor_states.deinit(mem);
         if (self.environ_initialized) self.environ_map.deinit();
-        if (self.lib_dir) |d| mem.free(d);
+        if (self.lib_prefix) |d| mem.free(d);
         self.transcoders.deinit(mem);
         self.sym_fast.deinit(mem);
         self.symbols.deinit(mem);

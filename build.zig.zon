@@ -33,6 +33,30 @@
             .url = "git+https://codeberg.org/ziglang/translate-c#df05238d1c11de0f5abab4111ddca558ccf5ccd1",
             .hash = "translate_c-3.0.0-dev.5-Q_BUWrNrBwAUdJRx9GiviM-EpTLd5J3WfRCBdKTnevvD",
         },
+        .gem_abbrev = .{
+            .url = "https://github.com/ruby/abbrev/archive/refs/tags/v0.1.2.tar.gz",
+            .hash = "N-V-__8AAK0oAABkuCbwHytpKD6hfa8RFe7ycONXn6Fr9z4G",
+        },
+        .gem_base64 = .{
+            .url = "https://github.com/ruby/base64/archive/refs/tags/v0.3.0.tar.gz",
+            .hash = "N-V-__8AADS6AABLwRtW200B_NH6jLmqmZ4kiTaY1IFEPorc",
+        },
+        .gem_getoptlong = .{
+            .url = "https://github.com/ruby/getoptlong/archive/refs/tags/v0.2.1.tar.gz",
+            .hash = "N-V-__8AABWIAAA8K-REmz4h3AmYJWTok7yYzC1Gq_0_fkJf",
+        },
+        .gem_observer = .{
+            .url = "https://github.com/ruby/observer/archive/refs/tags/v0.1.2.tar.gz",
+            .hash = "N-V-__8AAKs-AADUbDf_8glgo1-l7hVVRpqY78JYUVihmGor",
+        },
+        .gem_ostruct = .{
+            .url = "https://github.com/ruby/ostruct/archive/refs/tags/v0.6.3.tar.gz",
+            .hash = "N-V-__8AAOqSAAClXInXE93lX21trUUcYuc7HYd9ESgl8Run",
+        },
+        .gem_prime = .{
+            .url = "https://github.com/ruby/prime/archive/refs/tags/v0.1.4.tar.gz",
+            .hash = "N-V-__8AABC6AABGDx65qF9jJaOD6BXiLN8zD_V0OyNtITVp",
+        },
     },
     .paths = .{
         "build.zig",

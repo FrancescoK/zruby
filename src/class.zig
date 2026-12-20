@@ -1948,7 +1948,7 @@ pub const RClass = extern struct {
         try rt.defineFrozenMethod(rt.cModule, "attr_accessor", modAttrAccessor);
         try rt.defineFrozenMethod(rt.cModule, "alias_method", modAliasMethod);
         try rt.defineFrozenMethod(rt.cModule, "undef_method", modUndefMethod);
-        try rt.definePrivateFrozenMethod(rt.cModule, "remove_method", modRemoveMethod);
+        try rt.defineFrozenMethod(rt.cModule, "remove_method", modRemoveMethod);
         try rt.defineFrozenMethod(rt.cModule, "const_missing", modConstMissing);
         try rt.defineFrozenMethod(rt.cModule, "private", modPrivate);
         try rt.defineFrozenMethod(rt.cModule, "public", modPublic);

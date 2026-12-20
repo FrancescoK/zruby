@@ -200,7 +200,7 @@ module Kernel
   #: (untyped, ?untyped) -> bool
   def load path, wrap = false
     path = File.path(path)
-    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path, wrap)
+    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path, wrap, false)
   end
 
   #: (String) -> bool

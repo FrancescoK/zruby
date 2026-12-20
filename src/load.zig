@@ -20,7 +20,7 @@ const vm_interp = @import("backends/vm/interpreter.zig");
 
 const LoadMode = union(enum) {
     require,
-    load: Value,
+    load: struct { wrap: Value, internal: bool },
 };
 
 /// `Primitive.rb_lazy_builtin_index(name)` — index into `lazy_builtins`, or nil.
@@ -78,9 +78,9 @@ pub fn builtinRequireFile(rt: *Runtime, path_arg: Value) Error!Value {
     return loadFile(rt, path_arg, .require);
 }
 
-/// `Primitive.rb_load_file(path, wrap)`
-pub fn builtinLoadFile(rt: *Runtime, path_arg: Value, wrap_arg: Value) Error!Value {
-    return loadFile(rt, path_arg, .{ .load = wrap_arg });
+/// `Primitive.rb_load_file(path, wrap, internal)`
+pub fn builtinLoadFile(rt: *Runtime, path_arg: Value, wrap_arg: Value, internal_arg: Value) Error!Value {
+    return loadFile(rt, path_arg, .{ .load = .{ .wrap = wrap_arg, .internal = internal_arg.isTruthy() } });
 }
 
 fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
@@ -102,7 +102,11 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     defer scope.release();
     const wrap = switch (mode) {
         .require => null,
-        .load => |w| scope.holdRef(w),
+        .load => |l| scope.holdRef(l.wrap),
+    };
+    const internal = switch (mode) {
+        .require => false,
+        .load => |l| l.internal,
     };
     const prev_wrapper = scope.holdRef(rt.scheduler.current.top_wrapper);
     const prev_self = scope.holdRef(rt.scheduler.current.top_self);
@@ -116,7 +120,7 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     }
 
     if (findEmbedded(rt, path)) |entry| {
-        return loadEmbedded(rt, entry, path, wrap, &scope);
+        return loadEmbedded(rt, entry, path, wrap, internal, &scope);
     }
 
     if (namesDylibFile(path)) {
@@ -155,7 +159,7 @@ fn loadFile(rt: *Runtime, path_arg: Value, mode: LoadMode) Error!Value {
     return .qtrue;
 }
 
-fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, path: []const u8, wrap: ?handle.Ref, scope: *handle.Scope) Error!Value {
+fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, path: []const u8, wrap: ?handle.Ref, internal: bool, scope: *handle.Scope) Error!Value {
     try checkWrapArg(rt, wrap);
 
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -168,8 +172,15 @@ fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, path: []const u8, wrap: ?ha
     if (iseqs.len != 1) return rt.raisef(rt.eLoadError, "corrupt embedded {s}", .{path});
     const iseq = iseqs[0];
 
-    const path_id = try rt.intern(path);
-    iseq.get().cast(RISeq).setPathTree(path_id);
+    var ibuf: [std.fs.max_path_bytes + 12]u8 = undefined;
+    const display_path = if (internal)
+        std.fmt.bufPrint(&ibuf, "<internal:{s}>", .{path}) catch
+            return rt.raiseWith(rt.eLoadError, "path too long")
+    else
+        path;
+    const path_id = try rt.intern(display_path);
+    const path_str = try rt.newFrozenString(display_path);
+    iseq.get().cast(RISeq).setPathTree(rt, path_id, path_str);
 
     if (wrap) |w| {
         if (w.get().isTruthy()) {
@@ -423,12 +434,12 @@ pub fn builtinFindFeature(rt: *Runtime, feature_arg: Value, exact_arg: Value) Er
 
 fn findEmbedded(rt: *Runtime, candidate: []const u8) ?embedded.Entry {
     if (rt.shared.embedded.find(candidate)) |entry| return entry;
-    if (rt.shared.lib_dir) |lib_dir| {
-        if (candidate.len > lib_dir.len + 1 and
-            std.mem.startsWith(u8, candidate, lib_dir) and
-            candidate[lib_dir.len] == '/')
+    if (rt.shared.lib_prefix) |lib_prefix| {
+        if (candidate.len > lib_prefix.len + 1 and
+            std.mem.startsWith(u8, candidate, lib_prefix) and
+            candidate[lib_prefix.len] == '/')
         {
-            return rt.shared.embedded.find(candidate[lib_dir.len + 1 ..]);
+            return rt.shared.embedded.find(candidate[lib_prefix.len + 1 ..]);
         }
     }
     return null;

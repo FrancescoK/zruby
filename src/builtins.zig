@@ -178,10 +178,19 @@ pub fn compileSplitFeatures(
 }
 
 /// Compile a non-builtin Ruby file (stdlib or gem) into a `Runtime`-free `EncodedISeq`.
-pub fn compileUserFile(alloc: std.mem.Allocator, path: []const u8, source: []const u8) !EncodedISeq {
+/// Pass `prims` only when the embedded file needs the `Primitive` escape hatch.
+pub fn compileUserFile(
+    alloc: std.mem.Allocator,
+    path: []const u8,
+    source: []const u8,
+    prims: ?[]const primitive.Builtin,
+) !EncodedISeq {
     var scratch_arena = std.heap.ArenaAllocator.init(alloc);
     defer scratch_arena.deinit();
-    const func = try function_mod.compileScope(scratch_arena.allocator(), path, source);
+    const func = if (prims) |p|
+        try function_mod.compileUserScopeWithPrimitives(scratch_arena.allocator(), path, source, p)
+    else
+        try function_mod.compileScope(scratch_arena.allocator(), path, source);
     return try vm_interp.compileISeq(alloc, func, lir.num_regs);
 }
 

@@ -1434,7 +1434,7 @@ module Kernel
 end
 
 module Warning
-  @categories = { deprecated: false, experimental: true, performance: false, strict_unused_block: false }
+  @categories = { deprecated: false, experimental: true, performance: false, strict_unused_block: false }.freeze
 
   #: (String, ?category: Symbol?) -> nil
   def warn message, category: nil
@@ -1460,7 +1460,8 @@ module Warning
   # @frozen
   #: (Symbol, untyped) -> untyped
   def self.[]= category, enabled
-    @categories[check_category(category)] = enabled ? true : false
+    cat = check_category(category)
+    @categories = @categories.merge(cat => (enabled ? true : false)).freeze
     enabled
   end
 

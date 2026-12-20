@@ -4490,19 +4490,24 @@ pub fn compileBuiltinScope(allocator: std.mem.Allocator, file: []const u8, code:
 }
 
 pub fn compileBuiltinScopeWithPrimitives(allocator: std.mem.Allocator, file: []const u8, code: []const u8, prims: []const primitive.Builtin) !*Function {
-    return compileScopeInner(allocator, file, code, prims);
+    return compileScopeOptions(allocator, file, code, prims, true, false);
+}
+
+/// Like `compileScope`, with `Primitive` calls enabled but normal user semantics.
+pub fn compileUserScopeWithPrimitives(allocator: std.mem.Allocator, file: []const u8, code: []const u8, prims: []const primitive.Builtin) !*Function {
+    return compileScopeOptions(allocator, file, code, prims, false, false);
 }
 
 /// Like `compileScope`, as a program is compiled when the builtins can't be redefined.
 pub fn compileSealedScope(allocator: std.mem.Allocator, file: []const u8, code: []const u8) !*Function {
-    return compileScopeOptions(allocator, file, code, null, true);
+    return compileScopeOptions(allocator, file, code, null, false, true);
 }
 
 fn compileScopeInner(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin) !*Function {
-    return compileScopeOptions(allocator, file, code, builtin_table, false);
+    return compileScopeOptions(allocator, file, code, builtin_table, builtin_table != null, false);
 }
 
-fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin, sealed: bool) !*Function {
+fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin, is_builtin: bool, sealed: bool) !*Function {
     const pm_opts = try prism.Options.init();
     defer pm_opts.deinit();
     pm_opts.frozenStringLiteral(true);
@@ -4514,6 +4519,7 @@ fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []c
     const cc = try Compiler.init(allocator, parser, file);
     defer cc.deinit(allocator);
     cc.builtin_table = builtin_table;
+    cc.is_builtin = is_builtin;
     cc.sealed = sealed;
     return try cc.compile(&scope_node, null);
 }

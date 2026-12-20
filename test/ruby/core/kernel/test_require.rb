@@ -60,4 +60,51 @@ class TestKernelRequire < ZRuby::TestCase
     refute "e\u0301".unicode_normalized?(:nfc)
     assert "é".unicode_normalized?(:nfc)
   end
+
+  def test_embedded_bundled_gems_specs_and_overrides
+    spec = Gem::Specification.find_by_name("ostruct")
+    refute_predicate spec, :default_gem?
+    assert spec.contains_requirable_file?("ostruct")
+    refute File.exist?(spec.loaded_from)
+
+    gem "ostruct", ">= 0.6"
+    require "ostruct"
+    assert_equal spec.version, Gem.loaded_specs["ostruct"].version
+    assert_equal 1, OpenStruct.new(a: 1).a
+
+    Dir.mktmpdir do |dir|
+      # Isolated records outside Gem.default_dir do not include embedded bundled gems.
+      assert_equal [], Gem::SpecificationRecord.from_path(dir).stubs.reject(&:default_gem?)
+
+      # A newer gem installed on disk overrides the embedded bundled gem.
+      Dir.mkdir(File.join(dir, "specifications"))
+      Dir.mkdir(File.join(dir, "gems"))
+      Dir.mkdir(File.join(dir, "gems", "ostruct-9.9.9"))
+      Dir.mkdir(File.join(dir, "gems", "ostruct-9.9.9", "lib"))
+      File.write(File.join(dir, "gems", "ostruct-9.9.9", "lib", "ostruct.rb"), "OSTRUCT_OVERRIDE = :disk\n")
+      File.write(File.join(dir, "specifications", "ostruct-9.9.9.gemspec"), <<~RUBY)
+        # -*- encoding: utf-8 -*-
+        # stub: ostruct 9.9.9 ruby lib
+        Gem::Specification.new do |s|
+          s.name = "ostruct"
+          s.version = "9.9.9"
+          s.summary = "override"
+          s.require_paths = ["lib"]
+        end
+      RUBY
+
+      out = IO.popen(
+        { "GEM_HOME" => dir, "GEM_PATH" => "#{dir}:#{Gem.default_dir}" },
+        [RbConfig.ruby, "run", "-e", 'require "ostruct"; p [Gem.loaded_specs["ostruct"].version.to_s, OSTRUCT_OVERRIDE]'],
+        &:read
+      )
+      assert_equal "[\"9.9.9\", :disk]\n", out
+    end
+
+    disabled = IO.popen(
+      [RbConfig.ruby, "run", "--disable-gems", "-e", 'begin; require "ostruct"; rescue LoadError => e; p e.path; end'],
+      &:read
+    )
+    assert_equal "\"ostruct\"\n", disabled
+  end
 end
