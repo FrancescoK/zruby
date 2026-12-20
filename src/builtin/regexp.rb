@@ -1,5 +1,20 @@
 class Regexp
   # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    return false unless ::Regexp === other
+    (options & ~NOENCODING) == (other.options & ~NOENCODING) && source == other.source
+  end
+  alias eql? ==
+
+  # @frozen
+  #: () -> Integer
+  def hash
+    [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
+  end
+
+  # @frozen
   #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
   def self.new pattern, options = nil, kcode = nil, timeout: nil
     re = Primitive.rb_reg_new(pattern, options, kcode, self)

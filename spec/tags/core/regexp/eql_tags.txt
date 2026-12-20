@@ -1,1 +1,0 @@
-fails:Regexp#eql? is an alias of Regexp#==
