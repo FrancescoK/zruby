@@ -140,8 +140,8 @@ pub const Compiler = struct {
         return compileStringOptions(allocator, rt, code, path, top_label, .{});
     }
 
-    pub fn compileMainString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, command_line: CommandLine) !Value {
-        return compileStringOptions(allocator, rt, code, "-e", "<main>", command_line);
+    pub fn compileMainString(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, command_line: CommandLine) !Value {
+        return compileStringOptions(allocator, rt, code, path, "<main>", command_line);
     }
 
     fn compileStringOptions(allocator: std.mem.Allocator, rt: *Runtime, code: []const u8, path: []const u8, top_label: []const u8, command_line: CommandLine) !Value {

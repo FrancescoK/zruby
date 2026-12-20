@@ -530,7 +530,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\-p               Like -n, and print each line ($_) after the program runs on it.
         \\
     ) ++
-        \\<str>            Ruby file to run (omit when using -e).
+        \\<str>            Ruby file to run; omit it, or pass -, to read the program from stdin (not with -e).
         \\
     );
 
@@ -564,7 +564,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     if (res.args.verbose != 0 and !have_program)
         return printVersion(io, res.args.verbose >= 2);
 
-    if (!have_program) return error.MissingFile;
+    // With no program named, or `-`, the program is stdin, as in Ruby.
+    const from_stdin = eval.len == 0 and (res.positionals[0] == null or std.mem.eql(u8, res.positionals[0].?, "-"));
 
     // Checked before the VM exists, so a typo is a usage error rather than a boot.
     // A bare `-W` would need a value clap cannot leave off, so only the attached
@@ -585,13 +586,21 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
 
     // `label` stands in for the filename in error reports — "-e" for eval, matching
     // how `ruby -e` names its own frames.
-    const label: []const u8 = if (eval.len != 0) "-e" else res.positionals[0].?;
+    const label: []const u8 = if (eval.len != 0) "-e" else if (from_stdin) "-" else res.positionals[0].?;
 
     // The source text, parse tree and HIR all die together the moment the ISeq exists,
     // so they go in an arena. The ISeq does not: it is a GC-managed object in the VM's
     // own heap, reclaimed with it.
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
+
+    const source: ?[]const u8 = if (eval.len != 0)
+        try std.mem.join(arena.allocator(), "\n", eval)
+    else if (from_stdin) blk: {
+        var ibuf: [4096]u8 = undefined;
+        var in = std.Io.File.stdin().readerStreaming(io, &ibuf);
+        break :blk try in.interface.allocRemaining(arena.allocator(), .unlimited);
+    } else null;
 
     const vm = try Process.initWithEnviron(gpa, io, environ);
     defer vm.deinit(gpa);
@@ -733,8 +742,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     const data = Value.fromRaw(@intFromPtr(&e));
 
     if (res.args.check != 0) {
-        const compiled = if (eval.len != 0)
-            vm.compileMainString(gpa, try std.mem.join(arena.allocator(), "\n", eval), command_line)
+        const compiled = if (source) |code|
+            vm.compileMainString(gpa, code, label, command_line)
         else
             vm.compileMainFile(gpa, io, label, command_line);
         _ = compiled catch |err| switch (err) {
@@ -785,8 +794,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         }
     }
     if (e.rt == null) {
-        const compiled = if (eval.len != 0)
-            vm.compileMainString(gpa, try std.mem.join(arena.allocator(), "\n", eval), command_line)
+        const compiled = if (source) |code|
+            vm.compileMainString(gpa, code, label, command_line)
         else
             vm.compileMainFile(gpa, io, label, command_line);
         if (compiled) |iseq| {

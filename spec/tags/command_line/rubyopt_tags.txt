@@ -5,12 +5,7 @@ fails:Processing RUBYOPT ignores whitespace around the option
 fails:Processing RUBYOPT sets $VERBOSE to true for '-w'
 fails:Processing RUBYOPT sets $VERBOSE to true for '-W'
 fails:Processing RUBYOPT sets $VERBOSE to nil for '-W0'
-fails:Processing RUBYOPT sets $VERBOSE to false for '-W1'
 fails:Processing RUBYOPT sets $VERBOSE to true for '-W2'
-fails:Processing RUBYOPT is overwritten by a cli switch
-fails:Processing RUBYOPT suppresses deprecation warnings for '-W:no-deprecated'
-fails:Processing RUBYOPT suppresses experimental warnings for '-W:no-experimental'
-fails:Processing RUBYOPT suppresses deprecation and experimental warnings for '-W:no-deprecated -W:no-experimental'
 fails:Processing RUBYOPT requires the file for '-r'
 fails:Processing RUBYOPT requires from CLI -r first and then from RUBYOPT -r
 fails:Processing RUBYOPT raises a RuntimeError for '-a'

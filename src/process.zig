@@ -242,8 +242,8 @@ pub const Process = struct {
     }
 
     /// The main program, under `-n`/`-p` when given.
-    pub fn compileMainString(self: *Process, mem: std.mem.Allocator, code: []const u8, command_line: Compiler.CommandLine) !Value {
-        return try Compiler.compileMainString(mem, self.vm.rt, code, command_line);
+    pub fn compileMainString(self: *Process, mem: std.mem.Allocator, code: []const u8, path: []const u8, command_line: Compiler.CommandLine) !Value {
+        return try Compiler.compileMainString(mem, self.vm.rt, code, path, command_line);
     }
 
     pub fn compileMainFile(self: *Process, mem: std.mem.Allocator, io: std.Io, path: []const u8, command_line: Compiler.CommandLine) !Value {
