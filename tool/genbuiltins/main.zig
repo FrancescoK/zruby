@@ -143,7 +143,50 @@ fn splitCsv(alloc: std.mem.Allocator, raw: []const u8) ![]const []const u8 {
 }
 
 fn writeRubyString(w: *std.Io.Writer, s: []const u8) !void {
-    try w.print("\"{f}\"", .{std.zig.fmtString(s)});
+    try w.writeByte('"');
+    for (s) |b| switch (b) {
+        '\\' => try w.writeAll("\\\\"),
+        '"' => try w.writeAll("\\\""),
+        '#' => try w.writeAll("\\#"),
+        '\n' => try w.writeAll("\\n"),
+        '\r' => try w.writeAll("\\r"),
+        '\t' => try w.writeAll("\\t"),
+        else => if (b >= 0x20 and b < 0x7f)
+            try w.writeByte(b)
+        else
+            try w.print("\\x{x:0>2}", .{b}),
+    };
+    try w.writeByte('"');
+}
+
+const HeaderFile = struct {
+    rel: []const u8,
+    content: []const u8,
+};
+
+fn generateEmbeddedHeadersRuby(alloc: std.mem.Allocator, headers: []const HeaderFile) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    try out.writer.writeAll(
+        \\# frozen_string_literal: true
+        \\module ZRuby
+        \\  module Headers
+        \\    FILES = {
+        \\
+    );
+    for (headers) |h| {
+        try out.writer.writeAll("      ");
+        try writeRubyString(&out.writer, h.rel);
+        try out.writer.writeAll(" => ");
+        try writeRubyString(&out.writer, h.content);
+        try out.writer.writeAll(",\n");
+    }
+    try out.writer.writeAll(
+        \\    }.freeze
+        \\  end
+        \\end
+        \\
+    );
+    return out.written();
 }
 
 fn writeGemList(w: *std.Io.Writer, const_name: []const u8, gems: []const GemMeta) !void {
@@ -217,6 +260,7 @@ pub fn main(init: std.process.Init) !void {
     var test_embed = ArchiveBuilder{ .target_hash = test_hash, .compressor = compressor };
     var bundled_gems: std.ArrayList(GemMeta) = .empty;
     var default_gems: std.ArrayList(GemMeta) = .empty;
+    var header_files: std.ArrayList(HeaderFile) = .empty;
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--ruby-version")) {
@@ -344,6 +388,29 @@ pub fn main(init: std.process.Init) !void {
                 .deps = try splitCsv(scratch, deps_csv),
                 .files = try rel_files.toOwnedSlice(scratch),
             });
+        } else if (std.mem.eql(u8, arg, "--embed-headers")) {
+            const dir_path = args.next() orelse return error.InvalidArgs;
+            var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+            defer dir.close(io);
+
+            var rel_files: std.ArrayList([]const u8) = .empty;
+            var walker = try dir.walk(scratch);
+            defer walker.deinit(io);
+            while (try walker.next(io)) |entry| {
+                if (entry.kind != .file) continue;
+                if (!std.mem.endsWith(u8, entry.basename, ".h")) continue;
+                try rel_files.append(scratch, try scratch.dupe(u8, entry.path));
+            }
+            std.mem.sort([]const u8, rel_files.items, {}, struct {
+                fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+                    return std.mem.lessThan(u8, a, b);
+                }
+            }.lessThan);
+
+            for (rel_files.items) |rel| {
+                const content = try dir.readFileAlloc(io, rel, scratch, .unlimited);
+                try header_files.append(scratch, .{ .rel = rel, .content = content });
+            }
         } else if (std.mem.eql(u8, arg, "--default-gem")) {
             const name = args.next() orelse return error.InvalidArgs;
             const version = args.next() orelse return error.InvalidArgs;
@@ -369,6 +436,16 @@ pub fn main(init: std.process.Init) !void {
         );
         const gems_src = try generateEmbeddedGemsRuby(scratch, bundled_gems.items, default_gems.items);
         try compileAndAppend(scratch, &release_embed, &test_embed, gems_logical_path, gems_src);
+    }
+
+    if (header_files.items.len > 0) {
+        const headers_logical_path = try std.fmt.allocPrint(
+            scratch,
+            "{s}/zruby/headers_data.rb",
+            .{ruby_version},
+        );
+        const headers_src = try generateEmbeddedHeadersRuby(scratch, header_files.items);
+        try compileAndAppend(scratch, &release_embed, &test_embed, headers_logical_path, headers_src);
     }
 
     var lazy_names: [builtins.lazy_features.len][]const u8 = undefined;

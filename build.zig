@@ -681,11 +681,20 @@ fn builtinsDataSource(
         ruby_version ++ "/ruby/",
         ruby_version ++ "/yaml/",
     }) |pfx| run.addArgs(&.{ "--exclude-prefix", pfx });
+    // Extract embedded C-API headers lazily when mkmf loads so ZRuby works as a single binary.
+    run.addArgs(&.{
+        "--patch",
+        ruby_version ++ "/mkmf.rb",
+        "require 'rbconfig'\n",
+        "require 'rbconfig'\nrequire 'zruby/headers'\nZRuby::Headers.configure_rbconfig\n",
+    });
     // ZRuby's own lib/ takes precedence over test/cruby/lib.
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("lib"));
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("test/cruby/lib"));
+    run.addArg("--embed-headers");
+    run.addDirectoryArg(b.path("src/capi/include"));
     // logger 1.7.0 opens __FILE__ at load time to probe File.new(fd, path:).
     // Embedded gems have no file on disk, so probe IO::NULL instead.
     run.addArgs(&.{
@@ -966,12 +975,6 @@ pub fn build(b: *std.Build) void {
     // standard location when the user invokes the "install" step (the default
     // step when running `zig build`).
     b.installArtifact(exe);
-
-    b.installDirectory(.{
-        .source_dir = b.path("src/capi/include"),
-        .install_dir = .{ .custom = "include/zruby-" ++ ruby_version },
-        .install_subdir = "",
-    });
 
     // This *creates* a Run step in the build graph, to be executed when another
     // step is evaluated that depends on it. The next line below will establish
