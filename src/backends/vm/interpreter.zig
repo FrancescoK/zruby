@@ -5883,12 +5883,11 @@ fn canBeSimple(info: CallInfo) bool {
         info.argc <= lir.max_args;
 }
 
-/// Bind each `callstatic` in `iseq` and the sequences nested in it to the method its
-/// class defines now. The words are the relocation table: a `callstatic`'s `k` names a
-/// pair of slots holding the class's path and the method's name, as Symbols, until this
+/// Bind each `callstatic` in `iseq` and the sequences nested in it to its builtin
+/// method. The words are the relocation table: a `callstatic`'s `k` names a pair of
+/// slots holding the class's path and the method's name, as Symbols, until this
 /// replaces them with the class and the method. Unbound, a site dispatches as a plain
-/// `call`; bound to `nil`, the class had no such method and the site raises
-/// NoMethodError. Allocates nothing.
+/// `call`. Allocates nothing.
 pub fn link(rt: *Runtime, iseq: *RISeq) void {
     const consts = iseq.constSlice();
     const cis = iseq.callInfoSlice();
@@ -5898,11 +5897,23 @@ pub fn link(rt: *Runtime, iseq: *RISeq) void {
         const class_slot = &consts[x.k];
         const method_slot = &consts[x.k + 1];
         if (method_slot.isSymbol()) {
-            if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, rt.resolveConstant(rt.id2name(class_slot.toSymbolId())));
-            const class = class_slot.*;
-            const found = rt.findInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
-            const method = if (found.isNil()) found else rt.resolveZSuper(class, found) orelse Value.qnil;
-            if (!iseq.trusted and (method.isNil() or !method.cast(RMethod).builtin)) continue;
+            const class = if (class_slot.isSymbol())
+                (if (iseq.trusted)
+                    rt.lookupBuiltinConstant(rt.id2name(class_slot.toSymbolId()))
+                else
+                    rt.lookupConstant(rt.id2name(class_slot.toSymbolId()))) orelse continue
+            else
+                class_slot.*;
+            if (!class.cast(RClass).builtin) continue;
+            const method = if (iseq.trusted) blk: {
+                const found = rt.findBuiltinInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
+                break :blk if (found.isNil()) found else rt.resolveBuiltinZSuper(class, found) orelse Value.qnil;
+            } else blk: {
+                const found = rt.findInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
+                break :blk if (found.isNil()) found else rt.resolveZSuper(class, found) orelse Value.qnil;
+            };
+            if (method.isNil() or !method.cast(RMethod).builtin) continue;
+            if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, class);
             rt.heap.writeRef(iseq.consts, method_slot, method);
         }
         if (!iseq.trusted) {

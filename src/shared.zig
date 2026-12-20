@@ -78,6 +78,11 @@ pub const Shared = struct {
     c_handles: HandlePool,
     lazy_builtins: embedded.Archive = .{},
     embedded: embedded.Archive = .{},
+    /// Original builtin methods and constants saved when user code shadows them,
+    /// as `[owner, sym, original]` triples in immutable `ArrayBuffer`s. Lets lazy
+    /// builtins link to the same builtins as eager ones.
+    shadowed_builtin_methods: Value = Value.qnil,
+    shadowed_builtin_consts: Value = Value.qnil,
     lib_prefix: ?[]u8 = null,
 
     /// Takes ownership of `gc`.

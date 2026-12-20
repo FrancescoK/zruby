@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../../helper"
+require "rbconfig"
 
 BOOT_LOADED = $LOADED_FEATURES.dup.freeze
 
@@ -60,6 +61,48 @@ class TestLazyBuiltins < ZRuby::TestCase
           "patched"
         end
       end
+    end
+  end
+
+  def test_lazy_builtins_link_original_builtins_despite_prior_monkeypatches
+    cases = [
+      [{}, <<~RUBY],
+        class Array
+          def + other
+            ["PATCHED"]
+          end
+        end
+        puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
+      RUBY
+      [{}, <<~RUBY],
+        module M
+          def + other
+            ["PREPENDED"]
+          end
+        end
+        Array.prepend(M)
+        puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
+      RUBY
+      [{ "ZRUBY_RELAXED" => "1" }, <<~RUBY],
+        class Array
+          undef_method :+
+        end
+        Array = Class.new
+        puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
+      RUBY
+      [{ "ZRUBY_RELAXED" => "1" }, <<~RUBY],
+        class Array
+          remove_method :+
+        end
+        Object.send(:remove_const, :Array)
+        puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
+      RUBY
+    ]
+
+    cases.each do |env, script|
+      out = IO.popen(env, [RbConfig.ruby, "run", "-e", script], err: [:child, :out], &:read)
+      assert $?.success?, "script failed: #{out}"
+      assert_equal "../b\n", out
     end
   end
 end

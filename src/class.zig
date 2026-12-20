@@ -658,6 +658,14 @@ pub const RClass = extern struct {
         const cls = scope.hold(RClass, Value.fromHeapPtr(self));
         const val = scope.holdRef(value);
 
+        if (!rt.booting and cls.ptr().builtin) {
+            if (cls.ptr().constGet(name)) |existing| {
+                if ((existing.isClass() or existing.isModule()) and existing.cast(RClass).builtin and existing != val.get()) {
+                    try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, cls.get(), name, existing);
+                }
+            }
+        }
+
         if (!cls.ptr().constTable().isHeapObject()) {
             const table = try IdTable.initDefault(rt);
             // `cls.ptr()` re-derives after the allocation; repoint through the barrier.
@@ -1172,6 +1180,11 @@ pub const RClass = extern struct {
             return rt.raisef(rt.eNameError, "constant {s}::{s} not defined", .{ mod.get().cast(RClass).class2name(&buf), rt.id2name(id) });
         };
         const old = scope.holdRef(if (entry.value == Value.absent) Value.qnil else entry.value);
+        if (!rt.booting and mod.get().cast(RClass).builtin and
+            (old.get().isClass() or old.get().isModule()) and old.get().cast(RClass).builtin)
+        {
+            try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, mod.get(), id, old.get());
+        }
         mod.get().cast(RClass).constRemove(rt.heap, id);
         if (entry.deprecated) try rt.warnDeprecatedConst(mod.get(), id, null);
         return old.get();
