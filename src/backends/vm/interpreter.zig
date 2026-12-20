@@ -1346,6 +1346,16 @@ pub const VM = struct {
 
         /// Convert keyword arguments at the end of the call into a single positional `Hash`
         /// argument for a callee that declares no keywords.
+        fn dropTrailingArg(self: *CallConv) void {
+            self.given -= 1;
+            if (self.sp > self.base_sp) {
+                const over = overflowFor(self.given);
+                self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
+                self.sp = self.base_sp + over + 1;
+                self.vm.ec.sp = self.sp;
+            }
+        }
+
         fn keywordsToHash(self: *CallConv, site: Value, splat: bool) RtError!void {
             const vm = self.vm;
 
@@ -1356,13 +1366,7 @@ pub const VM = struct {
                     return vm.rt.raiseWith(vm.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
                 }
                 if (src.cast(RHash).size() == 0) {
-                    self.given -= 1;
-                    if (self.sp > self.base_sp) {
-                        const over = overflowFor(self.given);
-                        self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
-                        self.sp = self.base_sp + over + 1;
-                        self.vm.ec.sp = self.sp;
-                    }
+                    self.dropTrailingArg();
                     return;
                 }
                 self.set(last, try RHash.copy(vm.rt, src, vm.rt.cHash));
@@ -1658,8 +1662,28 @@ pub const VM = struct {
             const kw_tail = (def.kind == .iseq or def.kind == .bmethod) and hasKeywordTail(ar);
             const block_kw_splat = def.kind == .block_call and kw_splat and blk_kw: {
                 const bar = method_mod.codeIseq(vm.ec.regs[lir.arg(0)]).cast(RISeq).arity;
-                break :blk_kw hasKeywordTail(bar) or bar.keywords() > 0;
+                break :blk_kw hasKeywordTail(bar) or bar.keywords() > 0 or bar.no_keywords;
             };
+
+            if (ar.no_keywords and kw_site != null) {
+                if (kw_splat) {
+                    const hash = self.get(self.given - 1);
+                    if (!hash.isHash()) {
+                        vm.ec.sp = self.sp;
+                        return vm.rt.raiseWith(vm.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
+                    }
+                    if (hash.cast(RHash).size() > 0) {
+                        vm.ec.sp = self.sp;
+                        return vm.rt.raiseWith(vm.rt.eArgumentError, "no keywords accepted");
+                    }
+                    self.dropTrailingArg();
+                    kw_site = null;
+                    kw_splat = false;
+                } else if (CallInfo.kwNamesOf(kw_site.?).len > 0) {
+                    vm.ec.sp = self.sp;
+                    return vm.rt.raiseWith(vm.rt.eArgumentError, "no keywords accepted");
+                }
+            }
 
             if (kw_site != null and callee_kw.len == 0 and !kw_tail and !block_kw_splat and
                 (kw_splat or CallInfo.kwNamesOf(kw_site.?).len > 0))
@@ -1736,6 +1760,12 @@ pub const VM = struct {
         const iseq = method_mod.codeIseq(blk).cast(RISeq);
         const ar = iseq.arity;
         var cc: CallConv = .{ .vm = self, .base_sp = base_sp, .sp = sp, .given = @intCast(given_in) };
+        if (ar.no_keywords and kwsplat and cc.given > 0) {
+            const hash = cc.get(cc.given - 1);
+            if (!hash.isHash()) return self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
+            if (hash.cast(RHash).size() > 0) return self.rt.raiseWith(self.rt.eArgumentError, "no keywords accepted");
+            cc.dropTrailingArg();
+        }
         if (hasKeywordTail(ar)) {
             if (lambda) {
                 const kw_count: usize = if (kwsplat) 1 else 0;
@@ -3752,7 +3782,8 @@ pub const VM = struct {
                 }
 
                 const kw_callee = hasKeywordTail(bar) or bar.keywords() > 0;
-                if (x.kwsplat == 1 and given > 0) {
+                var yield_kwsplat = x.kwsplat == 1;
+                if (yield_kwsplat and given > 0) {
                     const last_val = regs[lir.arg(@intCast(given))];
                     if (!last_val.isHash()) {
                         try self.intoHandler(self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet"), cursor, entry_sp);
@@ -3760,6 +3791,7 @@ pub const VM = struct {
                     }
                     if (!kw_callee and last_val.cast(RHash).size() == 0) {
                         given -= 1;
+                        yield_kwsplat = false;
                     }
                 }
 
@@ -3780,7 +3812,7 @@ pub const VM = struct {
                 }
 
                 self.ec.sp = sp;
-                const bound = self.bindBlockArgs(sp, sp, regs[lir.blk_transfer], lambda, given, x.kwsplat == 1) catch |err| {
+                const bound = self.bindBlockArgs(sp, sp, regs[lir.blk_transfer], lambda, given, yield_kwsplat) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -5845,12 +5877,11 @@ fn canBeSimple(info: CallInfo) bool {
         info.argc <= lir.max_args;
 }
 
-/// Bind each `callstatic` in `iseq` and the sequences nested in it to the method its
-/// class defines now. The words are the relocation table: a `callstatic`'s `k` names a
-/// pair of slots holding the class's path and the method's name, as Symbols, until this
+/// Bind each `callstatic` in `iseq` and the sequences nested in it to its builtin
+/// method. The words are the relocation table: a `callstatic`'s `k` names a pair of
+/// slots holding the class's path and the method's name, as Symbols, until this
 /// replaces them with the class and the method. Unbound, a site dispatches as a plain
-/// `call`; bound to `nil`, the class had no such method and the site raises
-/// NoMethodError. Allocates nothing.
+/// `call`. Allocates nothing.
 pub fn link(rt: *Runtime, iseq: *RISeq) void {
     const consts = iseq.constSlice();
     const cis = iseq.callInfoSlice();
@@ -5860,11 +5891,23 @@ pub fn link(rt: *Runtime, iseq: *RISeq) void {
         const class_slot = &consts[x.k];
         const method_slot = &consts[x.k + 1];
         if (method_slot.isSymbol()) {
-            if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, rt.resolveConstant(rt.id2name(class_slot.toSymbolId())));
-            const class = class_slot.*;
-            const found = rt.findInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
-            const method = if (found.isNil()) found else rt.resolveZSuper(class, found) orelse Value.qnil;
-            if (!iseq.trusted and (method.isNil() or !method.cast(RMethod).builtin)) continue;
+            const class = if (class_slot.isSymbol())
+                (if (iseq.trusted)
+                    rt.lookupBuiltinConstant(rt.id2name(class_slot.toSymbolId()))
+                else
+                    rt.lookupConstant(rt.id2name(class_slot.toSymbolId()))) orelse continue
+            else
+                class_slot.*;
+            if (!class.cast(RClass).builtin) continue;
+            const method = if (iseq.trusted) blk: {
+                const found = rt.findBuiltinInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
+                break :blk if (found.isNil()) found else rt.resolveBuiltinZSuper(class, found) orelse Value.qnil;
+            } else blk: {
+                const found = rt.findInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
+                break :blk if (found.isNil()) found else rt.resolveZSuper(class, found) orelse Value.qnil;
+            };
+            if (method.isNil() or !method.cast(RMethod).builtin) continue;
+            if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, class);
             rt.heap.writeRef(iseq.consts, method_slot, method);
         }
         if (!iseq.trusted) {
@@ -11489,11 +11532,13 @@ test "a method declaring more than 64 keywords is refused" {
     try testing.expectEqual(Value.fromInt(7), try evalSource(mem, "def t(" ++ params[0 .. params.len - ", k64: 64".len] ++ ") = k63\nt(k63: 7)"));
 }
 
-test "a block `next` this compiler cannot place yet is refused" {
+test "a block `next` with several values returns an Array" {
     const mem = testing.allocator;
 
-    // `next a, b` has to build the Array the block answers.
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "def one; yield 1; end; one { |x| next 1, 2 }"));
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const out = try vm.evalString(mem, "def one; yield 1; end; one { |x| next x, 2 }.inspect");
+    try testing.expectEqualStrings("[1, 2]", out.cast(RString).slice());
 }
 
 test "code Prism or the compiler rejects raises SyntaxError before any of it runs" {

@@ -540,7 +540,7 @@ class Thread
           raise ArgumentError, "negative size (#{length})" if length < 0
         end
 
-        flat = Primitive.rb_caller_locations(start + 2)
+        flat = Primitive.rb_caller_locations(start + 2, false)
         return nil if flat.nil?
         count = flat.size / 4
         unless last.nil?

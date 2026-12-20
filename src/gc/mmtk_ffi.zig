@@ -44,9 +44,6 @@ extern fn mmtk_zruby_disable_gc() bool;
 extern fn mmtk_zruby_gc_count() u64;
 extern fn mmtk_zruby_write_barrier(m: *Mutator, src: usize, slot: usize, target: usize) void;
 extern fn mmtk_zruby_register_finalizer(object: usize) void;
-extern fn mmtk_zruby_pin_object(object: usize) bool;
-extern fn mmtk_zruby_unpin_object(object: usize) bool;
-extern fn mmtk_zruby_is_pinned(object: usize) bool;
 extern fn mmtk_zruby_before_fork() void;
 extern fn mmtk_zruby_after_fork() void;
 
@@ -150,25 +147,6 @@ pub fn writeBarrier(m: *Mutator, src: usize, slot: usize, target: usize) void {
 pub fn registerFinalizer(object: usize) void {
     ensureInit();
     mmtk_zruby_register_finalizer(object);
-}
-
-/// Forbid relocation of `object` until `unpin`. Returns true when this call is
-/// what pinned it — a pin is a bit, not a count, so nesting is the caller's
-/// bookkeeping and that return value is how a caller keeps it.
-///
-/// Honoured because the plan is StickyImmix and `ImmixSpace` is the one MMTk
-/// policy that implements pinning. Reclamation is unaffected: a pinned object that
-/// nothing references is still collected. Pinning only promises an address.
-pub fn pin(object: usize) bool {
-    return mmtk_zruby_pin_object(object);
-}
-
-pub fn unpin(object: usize) bool {
-    return mmtk_zruby_unpin_object(object);
-}
-
-pub fn isPinned(object: usize) bool {
-    return mmtk_zruby_is_pinned(object);
 }
 
 /// Bytes currently held by live objects (page-granular). For tests to observe

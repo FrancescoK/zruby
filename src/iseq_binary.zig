@@ -75,9 +75,10 @@ pub const ArityRecord = extern struct {
     forwards: bool,
     lambda: bool,
     kw_rest: bool,
+    no_keywords: bool,
     has_block: bool,
     packs: bool,
-    pad2: [2]u8 = .{ 0, 0 },
+    pad2: [1]u8 = .{0},
 };
 
 pub const SerializedMeta = extern struct {
@@ -407,6 +408,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                     .forwards = arity.forwards,
                     .lambda = arity.lambda,
                     .kw_rest = arity.kw_rest,
+                    .no_keywords = arity.no_keywords,
                     .has_block = arity.has_block,
                     .packs = arity.packs,
                 },
@@ -737,6 +739,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     .forwards = ar.forwards,
                     .lambda = ar.lambda,
                     .kw_rest = ar.kw_rest,
+                    .no_keywords = ar.no_keywords,
                     .has_block = ar.has_block,
                     .packs = ar.packs,
                 },
@@ -945,12 +948,13 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             break :blk payload[rec.node_prog_offset..][0..rec.node_prog_len];
         };
 
-        const origin_path: SymbolId = if (rec.origin_prog_len == 0)
+        const origin_path_raw = try resolveSymId(sym_lut, rec.origin_path_str);
+        const origin_path_name = rt.shared.symbols.nameOf(origin_path_raw);
+        const origin_path: SymbolId = if (origin_path_name.len == 0)
             @fromBackingInt(0)
         else
-            try resolveSymId(sym_lut, rec.origin_path_str);
-        const absolute_path: SymbolId = if (rec.origin_prog_len != 0 and
-            std.mem.startsWith(u8, rt.shared.symbols.nameOf(origin_path), "(eval at "))
+            origin_path_raw;
+        const absolute_path: SymbolId = if (std.mem.startsWith(u8, origin_path_name, "(eval at "))
             @fromBackingInt(0)
         else
             origin_path;
@@ -969,11 +973,14 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 .forwards = ar.forwards,
                 .lambda = ar.lambda,
                 .kw_rest = ar.kw_rest,
+                .no_keywords = ar.no_keywords,
                 .has_block = ar.has_block,
                 .packs = ar.packs,
             },
             .locals_in_env = rec.locals_in_env != 0,
             .locals_escape = m.locals_escape,
+            .backref_slot = m.backref_slot,
+            .backref_depth = m.backref_depth,
             .is_method = m.is_method,
             .qualify_owner = m.qualify_owner,
             .block_level = m.block_level,

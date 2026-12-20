@@ -16,6 +16,7 @@ const Compiler = @import("frontend/compiler.zig").Compiler;
 const Function = @import("frontend/function.zig").Function;
 const builtins = @import("builtins.zig");
 const builtins_data = @import("builtins_data");
+const embedded = @import("embedded.zig");
 const Gc = @import("gc.zig").Gc;
 const Heap = @import("heap.zig").Heap;
 const Shared = @import("shared.zig").Shared;
@@ -79,6 +80,14 @@ pub const Process = struct {
 
         const primitive = @import("primitive.zig");
         const data = if (primitive.test_builtins) builtins_data.test_data else builtins_data.release_data;
+        shared.lazy_builtins = if (primitive.test_builtins)
+            embedded.fromGenerated(builtins_data.test_lazy_builtins_blob, &builtins_data.test_lazy_builtins_entries)
+        else
+            embedded.fromGenerated(builtins_data.release_lazy_builtins_blob, &builtins_data.release_lazy_builtins_entries);
+        shared.embedded = if (primitive.test_builtins)
+            embedded.fromGenerated(builtins_data.test_embedded_blob, &builtins_data.test_embedded_entries)
+        else
+            embedded.fromGenerated(builtins_data.release_embedded_blob, &builtins_data.release_embedded_entries);
         const quiet_boot = @hasField(Gc, "gc_stress") and !options.stress_boot;
         const gc_stress = if (quiet_boot) gc.gc_stress else false;
         if (quiet_boot) gc.gc_stress = false;
@@ -376,6 +385,13 @@ pub const Process = struct {
             self.vm.ec.errinfo = Value.qnil;
             return e_proc(self.vm.rt, exception, data2);
         };
+    }
+
+    pub fn enableLazyGems(self: *Process) !void {
+        const rt = self.runtime();
+        const fl_id = try rt.intern("FeatureLoader");
+        const fl = rt.mRubyVM.cast(@import("class.zig").RClass).constGet(fl_id).?;
+        _ = try rt.callRuby(fl, "enable_gems", &.{});
     }
 
     pub fn expectISeqRaises(self: *Process, class: Value, code: Value) !*RException {

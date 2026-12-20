@@ -193,6 +193,7 @@ pub const Arity = extern struct {
     forwards: bool = false,
     lambda: bool = false,
     kw_rest: bool = false,
+    no_keywords: bool = false,
     has_block: bool = false,
     packs: bool = false,
 
@@ -4489,20 +4490,31 @@ pub fn compileBuiltinScope(allocator: std.mem.Allocator, file: []const u8, code:
     return compileScopeInner(allocator, file, code, &primitive.table);
 }
 
+const ScopeOptions = struct {
+    builtin_table: ?[]const primitive.Builtin = null,
+    is_builtin: bool = false,
+    sealed: bool = false,
+};
+
 pub fn compileBuiltinScopeWithPrimitives(allocator: std.mem.Allocator, file: []const u8, code: []const u8, prims: []const primitive.Builtin) !*Function {
-    return compileScopeInner(allocator, file, code, prims);
+    return compileScopeOptions(allocator, file, code, .{ .builtin_table = prims, .is_builtin = true });
+}
+
+/// Like `compileScope`, with `Primitive` calls enabled but normal user semantics.
+pub fn compileUserScopeWithPrimitives(allocator: std.mem.Allocator, file: []const u8, code: []const u8, prims: []const primitive.Builtin) !*Function {
+    return compileScopeOptions(allocator, file, code, .{ .builtin_table = prims });
 }
 
 /// Like `compileScope`, as a program is compiled when the builtins can't be redefined.
 pub fn compileSealedScope(allocator: std.mem.Allocator, file: []const u8, code: []const u8) !*Function {
-    return compileScopeOptions(allocator, file, code, null, true);
+    return compileScopeOptions(allocator, file, code, .{ .sealed = true });
 }
 
 fn compileScopeInner(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin) !*Function {
-    return compileScopeOptions(allocator, file, code, builtin_table, false);
+    return compileScopeOptions(allocator, file, code, .{ .builtin_table = builtin_table, .is_builtin = builtin_table != null });
 }
 
-fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []const u8, builtin_table: ?[]const primitive.Builtin, sealed: bool) !*Function {
+fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []const u8, opts: ScopeOptions) !*Function {
     const pm_opts = try prism.Options.init();
     defer pm_opts.deinit();
     pm_opts.frozenStringLiteral(true);
@@ -4513,8 +4525,9 @@ fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []c
     var scope_node = try prism.pmNewScopeNode(root);
     const cc = try Compiler.init(allocator, parser, file);
     defer cc.deinit(allocator);
-    cc.builtin_table = builtin_table;
-    cc.sealed = sealed;
+    cc.builtin_table = opts.builtin_table;
+    cc.is_builtin = opts.is_builtin;
+    cc.sealed = opts.sealed;
     return try cc.compile(&scope_node, null);
 }
 

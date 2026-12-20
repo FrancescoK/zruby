@@ -4,16 +4,26 @@ $LOADED_FEATURES = []
 module RubyVM
   module FeatureLoader
     LOADING = {}
+    LOADED_BUILTINS = {}
+    @lazy_gems = false
 
     # Features built into the binary, so requiring them is a no-op.
     PROVIDED = Set.new(%w[
       thread thread.rb fiber fiber.rb fiber.so monitor monitor.rb monitor.so
-      socket socket.rb socket.so fcntl fcntl.rb fcntl.so
       io/nonblock io/nonblock.rb io/nonblock.so
       io/wait io/wait.rb io/wait.so
       set set.rb enumerator enumerator.so rational rational.so complex complex.so
       ruby2_keywords ruby2_keywords.rb
     ]).freeze
+
+    LAZY_BUILTINS = {
+      "socket" => Primitive.rb_lazy_builtin_index(:socket),
+      "socket.rb" => Primitive.rb_lazy_builtin_index(:socket),
+      "socket.so" => Primitive.rb_lazy_builtin_index(:socket),
+      "fcntl" => Primitive.rb_lazy_builtin_index(:fcntl),
+      "fcntl.rb" => Primitive.rb_lazy_builtin_index(:fcntl),
+      "fcntl.so" => Primitive.rb_lazy_builtin_index(:fcntl),
+    }.freeze
 
     # @frozen
     #: (String) -> String?
@@ -38,7 +48,7 @@ module RubyVM
     # true when this thread now holds `path`, otherwise the thread that does. Only
     # native calls between the read and the write, so no thread switch splits them.
     # @frozen
-    #: (String) -> (bool | Thread)
+    #: (String | Integer) -> (bool | Thread)
     def self.claim path
       owner = LOADING[path]
       return owner if owner
@@ -47,7 +57,7 @@ module RubyVM
     end
 
     # @frozen
-    #: (String, Thread) -> bool
+    #: (String | Integer, Thread) -> bool
     def self.held_by? path, thread
       LOADING[path].equal?(thread)
     end
@@ -62,7 +72,7 @@ module RubyVM
     end
 
     # @frozen
-    #: (String) -> void
+    #: (String | Integer) -> void
     def self.abandon(path)
       LOADING.delete(path)
     end
@@ -96,8 +106,62 @@ module RubyVM
     #: (String) -> bool
     def self.run_autoload feature
       Primitive.send(TOPLEVEL_BINDING.receiver, :require, feature)
-      path = find_feature_or_file(feature)
+      path = find_feature_or_file(feature) || LAZY_BUILTINS[feature]
       path.nil? || !held_by?(path, Thread.current)
+    end
+
+    # @frozen
+    #: (Integer) -> bool
+    def self.load_lazy_builtin idx
+      return false if LOADED_BUILTINS[idx]
+      owner = claim(idx)
+      while owner != true
+        return false if owner.equal?(Thread.current)
+        Thread.pass while held_by?(idx, owner)
+        return false if LOADED_BUILTINS[idx]
+        owner = claim(idx)
+      end
+
+      if LOADED_BUILTINS[idx]
+        abandon(idx)
+        return false
+      end
+
+      begin
+        Primitive.rb_load_lazy_builtin(idx)
+        LOADING.delete(idx)
+        LOADED_BUILTINS[idx] = true
+      ensure
+        abandon(idx)
+      end
+      true
+    end
+
+    # @frozen
+    #: (Integer) -> bool
+    def self.run_lazy_builtin idx
+      load_lazy_builtin(idx)
+      !held_by?(idx, Thread.current)
+    end
+
+    #: () -> nil
+    def self.enable_gems
+      @lazy_gems = true
+      Object.autoload(:Gem, "rubygems")
+      Object.autoload(:RbConfig, "rbconfig")
+      ::Kernel.define_method(:gem) do |gem_name, *requirements|
+        ::RubyVM::FeatureLoader.load_rubygems
+        ::Kernel.instance_method(:gem).bind_call(self, gem_name, *requirements)
+      end
+      ::Kernel.send(:private, :gem)
+      nil
+    end
+
+    #: () -> bool
+    def self.load_rubygems
+      return false unless @lazy_gems
+      @lazy_gems = false
+      ::Kernel.require("rubygems")
     end
   end
 end
@@ -110,7 +174,12 @@ module Kernel
     return false if feature == "monitor" || feature == "monitor.rb"
     path = RubyVM::FeatureLoader.find_feature_or_file(feature)
     if path.nil?
+      idx = RubyVM::FeatureLoader::LAZY_BUILTINS[feature]
+      return RubyVM::FeatureLoader.load_lazy_builtin(idx) unless idx.nil?
       return false if RubyVM::FeatureLoader::PROVIDED.include?(feature)
+      if RubyVM::FeatureLoader.load_rubygems
+        return ::Kernel.instance_method(:require).bind_call(self, feature)
+      end
       raise Primitive.rb_new_load_error("cannot load such file -- #{feature}", feature)
     end
 
@@ -155,7 +224,7 @@ module Kernel
   #: (untyped, ?untyped) -> bool
   def load path, wrap = false
     path = File.path(path)
-    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path, wrap)
+    Primitive.rb_load_file(RubyVM::FeatureLoader.find_file(path) || path, wrap, false)
   end
 
   #: (String) -> bool
@@ -170,5 +239,37 @@ module Kernel
     path = iseq&.absolute_path
     path.nil? ? nil : File.dirname(path)
   end
-  module_function :require, :require_relative, :load, :autoload, :autoload?, :autoload_relative, :__dir__
+  # @frozen
+  #: (untyped) -> Pathname
+  def Pathname path
+    return path if ::Pathname === path
+    ::Pathname.new(path)
+  end
+
+  module_function :require, :require_relative, :load, :autoload, :autoload?, :autoload_relative, :__dir__, :Pathname
+end
+
+Primitive.rb_autoload(Object, :Pathname, Primitive.rb_lazy_builtin_index(:pathname))
+Primitive.rb_autoload(Object, :Marshal, Primitive.rb_lazy_builtin_index(:marshal))
+socket_idx = Primitive.rb_lazy_builtin_index(:socket)
+Primitive.rb_autoload(Object, :SocketError, socket_idx)
+Primitive.rb_autoload(Object, :BasicSocket, socket_idx)
+Primitive.rb_autoload(Object, :IPSocket, socket_idx)
+Primitive.rb_autoload(Object, :TCPSocket, socket_idx)
+Primitive.rb_autoload(Object, :TCPServer, socket_idx)
+Primitive.rb_autoload(Object, :UDPSocket, socket_idx)
+Primitive.rb_autoload(Object, :UNIXSocket, socket_idx)
+Primitive.rb_autoload(Object, :UNIXServer, socket_idx)
+Primitive.rb_autoload(Object, :Socket, socket_idx)
+Primitive.rb_autoload(Object, :Addrinfo, socket_idx)
+Primitive.rb_autoload(Object, :Fcntl, Primitive.rb_lazy_builtin_index(:fcntl))
+
+module ZRuby
+  Primitive.rb_autoload(self, :Profiler, Primitive.rb_lazy_builtin_index(:"zruby/profiler"))
+  Primitive.rb_autoload(self, :JSON, Primitive.rb_lazy_builtin_index(:"zruby/json"))
+  Primitive.rb_autoload(self, :Zlib, Primitive.rb_lazy_builtin_index(:"zruby/zlib"))
+  Primitive.rb_autoload(self, :OpenSSL, Primitive.rb_lazy_builtin_index(:"zruby/openssl"))
+  Primitive.rb_autoload(self, :Prism, Primitive.rb_lazy_builtin_index(:"zruby/prism"))
+  Primitive.rb_autoload(self, :IOConsole, Primitive.rb_lazy_builtin_index(:"zruby/io_console"))
+  Primitive.rb_autoload(self, :Etc, Primitive.rb_lazy_builtin_index(:"zruby/etc"))
 end

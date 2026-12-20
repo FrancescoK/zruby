@@ -32,7 +32,7 @@ class Regexp
   #: (Regexp | String, ?untyped, ?timeout: Numeric?) -> bool
   def self.linear_time? re, options = nil, timeout: nil
     if re.is_a?(Regexp)
-      warn "flags ignored", uplevel: 1 unless options.nil?
+      warn "flags ignored", uplevel: 0 unless options.nil?
     else
       re = Primitive.rb_reg_new(re, options, nil, Regexp)
     end

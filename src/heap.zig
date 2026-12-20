@@ -91,23 +91,6 @@ pub const Heap = struct {
         self.gc.registerFinalizer(obj);
     }
 
-    /// Forbid relocation of `obj` until `unpin`. Answers true when this call is
-    /// what pinned it.
-    ///
-    /// This should only be used for stuff that expects pinning, which should
-    /// only be C extensions (which we don't have right now).
-    pub fn pin(self: *Heap, obj: Value) bool {
-        return self.gc.pin(obj);
-    }
-
-    pub fn unpin(self: *Heap, obj: Value) bool {
-        return self.gc.unpin(obj);
-    }
-
-    pub fn isPinned(self: *Heap, obj: Value) bool {
-        return self.gc.isPinned(obj);
-    }
-
     /// Ask for a collection: MMTk collects then and there, the Zig collector records
     /// the request for its next allocation. `Runtime.collectNow` is the one that
     /// collects on either backend, which is what `GC.start` wants.

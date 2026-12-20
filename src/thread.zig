@@ -292,15 +292,37 @@ pub const RThread = struct {
         return ary.get();
     }
 
-    pub fn callerLocationsPrimitive(rt: *Runtime, skip: Value) Error!Value {
+    pub fn callerLocationsPrimitive(rt: *Runtime, skip: Value, skip_internal: Value) Error!Value {
         var arena = std.heap.ArenaAllocator.init(rt.mem);
         defer arena.deinit();
         const infos = try interp.resolveBacktrace(arena.allocator(), rt.scheduler.current.ec(), &rt.shared.symbols);
         const first: usize = @intCast(skip.toInt());
-        if (first > infos.len) return Value.qnil;
 
         const scope = rt.newScope();
         defer scope.release();
+
+        if (skip_internal.isTruthy()) {
+            var remaining = first;
+            for (infos) |info| {
+                if (!isUserFrame(rt, info)) continue;
+                if (remaining > 0) {
+                    remaining -= 1;
+                    continue;
+                }
+                const ary = scope.hold(RArray, try RArray.init(rt, 4, rt.cArray));
+                const path = try rt.newString(rt.id2name(info.path.?));
+                ary.ptr().pushPresized(rt.heap, path);
+                ary.ptr().pushPresized(rt.heap, Value.fromInt(info.line orelse 0));
+                const label = try rt.newString(info.label);
+                ary.ptr().pushPresized(rt.heap, label);
+                const base_label = try rt.newString(info.base_label);
+                ary.ptr().pushPresized(rt.heap, base_label);
+                return ary.get();
+            }
+            return Value.qnil;
+        }
+
+        if (first > infos.len) return Value.qnil;
         const ary = scope.hold(RArray, try RArray.init(rt, 4 * (infos.len - first), rt.cArray));
         for (infos[first..], first..) |info, i| {
             var at = info;

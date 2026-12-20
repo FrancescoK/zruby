@@ -33,6 +33,10 @@ pub const Gc = struct {
         live: usize,
     };
 
+    pub fn ensureInit() void {
+        mmtk.ensureInit();
+    }
+
     /// Takes the backing allocator for interface parity with the Zig collector;
     /// MMTk owns its own heap, so it's ignored.
     pub fn init(mem: std.mem.Allocator) !*Gc {
@@ -209,22 +213,6 @@ pub const Gc = struct {
     pub fn registerFinalizer(_: *Gc, obj: Value) void {
         std.debug.assert(obj.isHeapObject());
         mmtk.registerFinalizer(obj.raw());
-    }
-
-    /// Forbid relocation of `obj`. See `Heap.pin`.
-    pub fn pin(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.pin(obj.raw());
-    }
-
-    pub fn unpin(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.unpin(obj.raw());
-    }
-
-    pub fn isPinned(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.isPinned(obj.raw());
     }
 };
 

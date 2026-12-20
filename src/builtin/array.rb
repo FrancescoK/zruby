@@ -818,7 +818,7 @@ class Array
   #: (?untyped) -> String
   def join sep = nil
     if sep.nil?
-      if !$,.nil?
+      if Ractor.main? && !$,.nil?
         warn "warning: $, is set to non-nil value"
         sep = Primitive.coerce_to($,, :str)
       else

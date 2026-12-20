@@ -699,6 +699,7 @@ pub const RMethod = struct {
         const sym_keyreq = Value.fromSymbolId(try rt.intern("keyreq"));
         const sym_key = Value.fromSymbolId(try rt.intern("key"));
         const sym_keyrest = Value.fromSymbolId(try rt.intern("keyrest"));
+        const sym_nokey = Value.fromSymbolId(try rt.intern("nokey"));
         const sym_block = Value.fromSymbolId(try rt.intern("block"));
 
         const arity = seq.get().cast(RISeq).arity;
@@ -738,6 +739,8 @@ pub const RMethod = struct {
         if (arity.kw_rest) {
             try pushParam(rt, out.get(), sym_keyrest, localName(rt, seq.get(), local_idx));
             local_idx += 1;
+        } else if (arity.no_keywords) {
+            try pushParam(rt, out.get(), sym_nokey, null);
         }
         if (arity.has_block) try pushParam(rt, out.get(), sym_block, localName(rt, seq.get(), local_idx));
     }
@@ -1182,26 +1185,32 @@ pub const RBlock = struct {
 };
 
 /// `bodyv` is the block, or the `Proc`/`Method` passed as `define_method`'s second
-/// argument. `crefv` is the scope whose visibility applies, or nil for public —
-/// which is what `define_singleton_method` defines whatever scope it was called in.
-pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, name: Value, bodyv: Value, crefv: Value) !Value {
+/// argument. `crefv` is the scope whose visibility applies, `nil` for public on
+/// `targetv`, or `true` to define publicly on `targetv`'s singleton class
+/// (`define_singleton_method`).
+pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: Value, crefv: Value) !Value {
 
-    // nameArgToId could allocate, so we need to hold references
+    // singletonClassOf and nameArgToId can allocate, so hold all arguments.
     const scope = rt.newScope();
     defer scope.release();
 
     const body = scope.holdRef(bodyv);
-    const target = scope.holdRef(targetv);
+    const name = scope.holdRef(namev);
+    const cref = scope.holdRef(crefv);
+    const target = scope.holdRef(if (cref.get() == Value.qtrue)
+        try rt.singletonClassOf(targetv)
+    else
+        targetv);
 
     if (target.get().isFrozen()) return rt.raiseFrozen(target.get());
 
-    const id = try rt.nameArgToId(name);
+    const id = try rt.nameArgToId(name.get());
     // The caller's `private`/`module_function` only reach a method defined on the
     // class that scope is open on.
     // The top-level scope is open on Object, but its self is main.
-    const in_scope = crefv.isCref() and crefv != rt.top_cref and crefv.cast(RCRef).crefClass() == target.get();
-    const visibility = if (in_scope) crefv.cast(RCRef).visibility else .public;
-    const is_module_func = in_scope and crefv.cast(RCRef).is_module_func;
+    const in_scope = cref.get().isCref() and cref.get() != rt.top_cref and cref.get().cast(RCRef).crefClass() == target.get();
+    const visibility = if (in_scope) cref.get().cast(RCRef).visibility else .public;
+    const is_module_func = in_scope and cref.get().cast(RCRef).is_module_func;
 
     if (body.get().isLayout(.block)) {
         const owner: u32 = if (@import("ractor.zig").isShareable(rt, body.get())) RMethodDef.any_ractor else rt.ractor_id;

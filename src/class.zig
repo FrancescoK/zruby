@@ -658,6 +658,14 @@ pub const RClass = extern struct {
         const cls = scope.hold(RClass, Value.fromHeapPtr(self));
         const val = scope.holdRef(value);
 
+        if (!rt.booting and cls.ptr().builtin) {
+            if (cls.ptr().constGet(name)) |existing| {
+                if ((existing.isClass() or existing.isModule()) and existing.cast(RClass).builtin and existing != val.get()) {
+                    try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, cls.get(), name, existing);
+                }
+            }
+        }
+
         if (!cls.ptr().constTable().isHeapObject()) {
             const table = try IdTable.initDefault(rt);
             // `cls.ptr()` re-derives after the allocation; repoint through the barrier.
@@ -833,11 +841,14 @@ pub const RClass = extern struct {
         const p = scope.holdRef(path);
         const id = try autoloadName(rt, name);
         try rt.checkClassOwner(m.get());
-        if (!p.get().isString()) {
-            return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(p.get())});
+        if (!(rt.booting and p.get().isFixnum())) {
+            if (!p.get().isString()) {
+                return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(p.get())});
+            }
+            if (p.get().cast(RString).slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty file name");
         }
-        if (p.get().cast(RString).slice().len == 0) return rt.raiseWith(rt.eArgumentError, "empty file name");
         if (m.get().cast(RClass).constGet(id) != null) return Value.qnil;
+        if (m.get().isFrozen()) return rt.raiseFrozen(m.get());
 
         const key = try rt.intern("__autoload__");
         var table = scope.holdRef(m.get().readIvarInternal(rt, key));
@@ -871,7 +882,8 @@ pub const RClass = extern struct {
         const owner_h = scope.holdRef(owner);
         const table = owner_h.get().readIvarInternal(rt, try rt.intern("__autoload__"));
         if (!table.isHeapObject()) return Value.qnil;
-        return RHash.aref(rt, table, Value.fromSymbolId(id));
+        const val = try RHash.aref(rt, table, Value.fromSymbolId(id));
+        return if (val.isString()) val else Value.qnil;
     }
 
     fn autoloadName(rt: *Runtime, name: Value) Error!SymbolId {
@@ -1168,6 +1180,11 @@ pub const RClass = extern struct {
             return rt.raisef(rt.eNameError, "constant {s}::{s} not defined", .{ mod.get().cast(RClass).class2name(&buf), rt.id2name(id) });
         };
         const old = scope.holdRef(if (entry.value == Value.absent) Value.qnil else entry.value);
+        if (!rt.booting and mod.get().cast(RClass).builtin and
+            (old.get().isClass() or old.get().isModule()) and old.get().cast(RClass).builtin)
+        {
+            try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, mod.get(), id, old.get());
+        }
         mod.get().cast(RClass).constRemove(rt.heap, id);
         if (entry.deprecated) try rt.warnDeprecatedConst(mod.get(), id, null);
         return old.get();
@@ -1944,7 +1961,7 @@ pub const RClass = extern struct {
         try rt.defineFrozenMethod(rt.cModule, "attr_accessor", modAttrAccessor);
         try rt.defineFrozenMethod(rt.cModule, "alias_method", modAliasMethod);
         try rt.defineFrozenMethod(rt.cModule, "undef_method", modUndefMethod);
-        try rt.definePrivateFrozenMethod(rt.cModule, "remove_method", modRemoveMethod);
+        try rt.defineFrozenMethod(rt.cModule, "remove_method", modRemoveMethod);
         try rt.defineFrozenMethod(rt.cModule, "const_missing", modConstMissing);
         try rt.defineFrozenMethod(rt.cModule, "private", modPrivate);
         try rt.defineFrozenMethod(rt.cModule, "public", modPublic);

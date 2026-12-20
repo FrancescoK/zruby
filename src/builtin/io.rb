@@ -1434,7 +1434,7 @@ module Kernel
 end
 
 module Warning
-  @categories = { deprecated: false, experimental: true, performance: false, strict_unused_block: false }
+  @categories = { deprecated: false, experimental: true, performance: false, strict_unused_block: false }.freeze
 
   #: (String, ?category: Symbol?) -> nil
   def warn message, category: nil
@@ -1460,7 +1460,8 @@ module Warning
   # @frozen
   #: (Symbol, untyped) -> untyped
   def self.[]= category, enabled
-    @categories[check_category(category)] = enabled ? true : false
+    cat = check_category(category)
+    @categories = @categories.merge(cat => (enabled ? true : false)).freeze
     enabled
   end
 
@@ -1502,8 +1503,8 @@ module Kernel
     else
       level = Primitive.coerce_to(uplevel, :long)
       raise ArgumentError, "negative level (#{level})" if level < 0
-      loc = caller_locations(level + 1, 1)&.first
-      loc&.path ? "#{loc.path}:#{loc.lineno}: warning: " : "warning: "
+      loc = Primitive.rb_caller_locations(level, true)
+      loc ? "#{loc[0]}:#{loc[1]}: warning: " : "warning: "
     end
     msgs.flatten.each do |msg|
       s = if Primitive.rb_builtin_is_string(msg) then msg else msg.to_s end

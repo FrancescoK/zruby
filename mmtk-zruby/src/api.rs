@@ -209,39 +209,6 @@ pub extern "C" fn mmtk_zruby_register_finalizer(object: usize) {
     crate::FINALIZABLE.lock().unwrap().push(object);
 }
 
-/// Pin `object`: the collector may reclaim it, but must not relocate it while the
-/// bit is set. Returns true when this call is what pinned it.
-///
-/// Backed by the side-metadata pinning bit (`LOCAL_PINNING_BIT_SPEC`) and honoured
-/// by `ImmixSpace`, which is where StickyImmix puts everything. This is a *bit*,
-/// not a count — a second `pin` on an already-pinned object returns false and a
-/// single `unpin` releases it. Nesting is the caller's bookkeeping, deliberately:
-/// MMTk's own semantics are a bit, and a count here would be a second, divergent
-/// model of the same state.
-#[no_mangle]
-pub extern "C" fn mmtk_zruby_pin_object(object: usize) -> bool {
-    memory_manager::pin_object(object_ref(object))
-}
-
-/// Release a pin. Returns true when this call is what unpinned it.
-#[no_mangle]
-pub extern "C" fn mmtk_zruby_unpin_object(object: usize) -> bool {
-    memory_manager::unpin_object(object_ref(object))
-}
-
-/// Whether `object` is currently pinned.
-#[no_mangle]
-pub extern "C" fn mmtk_zruby_is_pinned(object: usize) -> bool {
-    memory_manager::is_pinned(object_ref(object))
-}
-
-/// Reconstitute the `ObjectReference` for a verbatim ZRuby heap address. Unchecked
-/// because the Zig side filters: every address reaching this file came from a
-/// `Value` that passed `isHeapObject`.
-fn object_ref(object: usize) -> ObjectReference {
-    unsafe { ObjectReference::from_raw_address_unchecked(Address::from_usize(object)) }
-}
-
 /// Bytes currently in use by live objects (page-granular). Lets tests observe
 /// that a collection reclaimed unreachable objects.
 #[no_mangle]

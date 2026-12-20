@@ -73,7 +73,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
     const teeny = it.next().?;
     const arch = b.fmt("{s}-{s}", .{ platform.cpu, platform.os });
     const unicode_emoji = unicode_version[0..std.mem.lastIndexOfScalar(u8, unicode_version, '.').?];
-    const zig = b.graph.zig_exe;
+    const zig = "zig";
     const dlext = switch (target.result.os.tag) {
         .macos => "bundle",
         .windows => "dll",
@@ -305,9 +305,6 @@ const prism_generated_lib = [_][]const u8{
     "lib/prism/visitor.rb",
 };
 
-/// Our lib/prism/ffi.rb replaces the gem's, which needs the ffi gem.
-/// Exclude generated files too so stale renders left in `prism/lib` cannot race
-/// with the template-rendered copies installed below.
 const prism_excluded_lib = blk: {
     var out: [prism_generated_lib.len + 1][]const u8 = undefined;
     out[0] = "prism/ffi.rb";
@@ -318,23 +315,29 @@ const prism_excluded_lib = blk: {
     break :blk out;
 };
 
-fn installPrismLib(b: *std.Build) void {
-    b.installDirectory(.{
-        .source_dir = b.path("prism/lib"),
-        .install_dir = .{ .custom = ruby_lib_dir },
-        .install_subdir = "",
+fn renderPrismLibFile(b: *std.Build, name: []const u8) std.Build.LazyPath {
+    const run = b.addSystemCommand(&.{"ruby"});
+    run.addFileArg(b.path("prism/templates/template.rb"));
+    run.addArg(name);
+    const rendered = run.addOutputFileArg(std.fs.path.basename(name));
+    run.addFileInput(b.path("prism/config.yml"));
+    run.addFileInput(b.path(b.fmt("prism/templates/{s}.erb", .{name})));
+    return rendered;
+}
+
+/// Assembles the `prism` bundled gem's `lib/` tree (static files + ZRuby's
+/// `lib/prism/ffi.rb` + template-rendered files).
+fn prismGemLibTree(b: *std.Build) std.Build.LazyPath {
+    const wf = b.addWriteFiles();
+    _ = wf.addCopyDirectory(b.path("prism/lib"), "", .{
         .exclude_extensions = &prism_excluded_lib,
     });
+    _ = wf.addCopyFile(b.path("lib/prism/ffi.rb"), "prism/ffi.rb");
     for (prism_generated_lib) |name| {
-        const run = b.addSystemCommand(&.{"ruby"});
-        run.addFileArg(b.path("prism/templates/template.rb"));
-        run.addArg(name);
-        const rendered = run.addOutputFileArg(std.fs.path.basename(name));
-        run.addFileInput(b.path("prism/config.yml"));
-        run.addFileInput(b.path(b.fmt("prism/templates/{s}.erb", .{name})));
-        const install = b.addInstallFileWithDir(rendered, .{ .custom = ruby_lib_dir ++ "/prism" }, std.fs.path.basename(name));
-        b.getInstallStep().dependOn(&install.step);
+        std.debug.assert(std.mem.startsWith(u8, name, "lib/"));
+        _ = wf.addCopyFile(renderPrismLibFile(b, name), name["lib/".len..]);
     }
+    return wf.getDirectory();
 }
 
 fn addPrismGenerated(b: *std.Build, mod: *std.Build.Module, tree: std.Build.LazyPath) void {
@@ -566,6 +569,36 @@ fn transcodeDataSource(b: *std.Build) std.Build.LazyPath {
     return out_dir.path(b, "transcode_data.zig");
 }
 
+const BundledGem = struct {
+    dep: []const u8,
+    name: []const u8,
+    version: []const u8,
+    deps: []const u8 = "",
+};
+
+const bundled_gems = [_]BundledGem{
+    .{ .dep = "gem_abbrev", .name = "abbrev", .version = "0.1.2" },
+    .{ .dep = "gem_base64", .name = "base64", .version = "0.3.0" },
+    .{ .dep = "gem_csv", .name = "csv", .version = "3.3.7" },
+    .{ .dep = "gem_getoptlong", .name = "getoptlong", .version = "0.2.1" },
+    .{ .dep = "gem_logger", .name = "logger", .version = "1.7.0" },
+    .{ .dep = "gem_matrix", .name = "matrix", .version = "0.4.3" },
+    .{ .dep = "gem_observer", .name = "observer", .version = "0.1.2" },
+    .{ .dep = "gem_ostruct", .name = "ostruct", .version = "0.6.3" },
+    .{ .dep = "gem_prime", .name = "prime", .version = "0.1.4", .deps = "singleton,forwardable" },
+};
+
+const DefaultGem = struct {
+    name: []const u8,
+    version: []const u8,
+    files: []const u8,
+};
+
+const default_gems = [_]DefaultGem{
+    .{ .name = "forwardable", .version = "1.4.0", .files = "forwardable.rb,forwardable/impl.rb" },
+    .{ .name = "singleton", .version = "0.3.0", .files = "singleton.rb" },
+};
+
 fn builtinsDataSource(
     b: *std.Build,
     host: std.Build.ResolvedTarget,
@@ -577,6 +610,8 @@ fn builtinsDataSource(
     build_options_mod: *std.Build.Module,
     rbs_signatures_mod: *std.Build.Module,
     transcode_data_mod: *std.Build.Module,
+    rbconfig: std.Build.LazyPath,
+    sizeof: std.Build.LazyPath,
     mmtk: bool,
 ) std.Build.LazyPath {
     const builtins_mod = b.createModule(.{
@@ -620,6 +655,64 @@ fn builtinsDataSource(
     });
     const run = b.addRunArtifact(gen);
     const out_dir = run.addOutputDirectoryArg("builtins_data");
+    run.addArgs(&.{ "--ruby-version", ruby_version });
+    run.addArgs(&.{ "--embed", ruby_version ++ "/rbconfig.rb" });
+    run.addFileArg(rbconfig);
+    run.addArgs(&.{ "--embed", ruby_version ++ "/rbconfig/sizeof.rb" });
+    run.addFileArg(sizeof);
+    run.addArgs(&.{ "--embed-prim", ruby_version ++ "/rubygems.rb" });
+    run.addFileArg(b.path("test/cruby/lib/rubygems.rb"));
+    run.addArgs(&.{
+        "eval File.read(path), nil, \"<internal:#{path}>\"",
+        "Primitive.rb_load_file(path, false, true)",
+    });
+    // `lib/prism/ffi.rb` belongs to the `prism` bundled gem below, not stdlib.
+    run.addArgs(&.{ "--exclude", ruby_version ++ "/prism/ffi.rb" });
+    // Skip stdlib files we don't ship or that cannot load in ZRuby yet.
+    for ([_][]const u8{
+        ruby_version ++ "/bundler.rb",
+        ruby_version ++ "/bundled_gems.rb",
+        ruby_version ++ "/monitor.rb",
+        ruby_version ++ "/weakref.rb",
+        ruby_version ++ "/yaml.rb",
+    }) |p| run.addArgs(&.{ "--exclude", p });
+    for ([_][]const u8{
+        ruby_version ++ "/bundler/",
+        ruby_version ++ "/ruby/",
+        ruby_version ++ "/yaml/",
+    }) |pfx| run.addArgs(&.{ "--exclude-prefix", pfx });
+    // Extract embedded C-API headers lazily when mkmf loads so ZRuby works as a single binary.
+    run.addArgs(&.{
+        "--patch",
+        ruby_version ++ "/mkmf.rb",
+        "require 'rbconfig'\n",
+        "require 'rbconfig'\nrequire 'zruby/headers'\nZRuby::Headers.configure_rbconfig\n",
+    });
+    // ZRuby's own lib/ takes precedence over test/cruby/lib.
+    run.addArgs(&.{ "--embed-dir", ruby_version });
+    run.addDirectoryArg(b.path("lib"));
+    run.addArgs(&.{ "--embed-dir", ruby_version });
+    run.addDirectoryArg(b.path("test/cruby/lib"));
+    run.addArg("--embed-headers");
+    run.addDirectoryArg(b.path("src/capi/include"));
+    // logger 1.7.0 opens __FILE__ at load time to probe File.new(fd, path:).
+    // Embedded gems have no file on disk, so probe IO::NULL instead.
+    run.addArgs(&.{
+        "--patch",
+        "gems/" ++ ruby_version ++ "/gems/logger-1.7.0/lib/logger/log_device.rb",
+        "File.open(__FILE__)",
+        "File.open(IO::NULL)",
+    });
+    run.addArgs(&.{ "--embed-gem", "prism", "2.1.0", "" });
+    run.addDirectoryArg(prismGemLibTree(b));
+    for (bundled_gems) |gem| {
+        const dep = b.dependency(gem.dep, .{});
+        run.addArgs(&.{ "--embed-gem", gem.name, gem.version, gem.deps });
+        run.addDirectoryArg(dep.path("lib"));
+    }
+    for (default_gems) |gem| {
+        run.addArgs(&.{ "--default-gem", gem.name, gem.version, gem.files });
+    }
     for (builtinRubySources(b)) |rel| run.addFileArg(b.path(rel));
     return out_dir.path(b, "builtins_data.zig");
 }
@@ -810,6 +903,9 @@ pub fn build(b: *std.Build) void {
 
     const transcode_data_mod = b.createModule(.{ .root_source_file = transcodeDataSource(b) });
 
+    const rbconfig = b.addWriteFiles().add("rbconfig.rb", rbconfigSource(b, target, platform));
+    const sizeof = sizeofSource(b, target);
+
     const host = b.graph.host;
     const builtins_data_src = builtinsDataSource(
         b,
@@ -822,6 +918,8 @@ pub fn build(b: *std.Build) void {
         build_options_mod,
         rbs_signatures_mod,
         transcode_data_mod,
+        rbconfig,
+        sizeof,
         gc_backend == .mmtk,
     );
     const builtins_data_mod = b.createModule(.{ .root_source_file = builtins_data_src });
@@ -877,30 +975,6 @@ pub fn build(b: *std.Build) void {
     // standard location when the user invokes the "install" step (the default
     // step when running `zig build`).
     b.installArtifact(exe);
-
-    const rbconfig = b.addWriteFiles().add("rbconfig.rb", rbconfigSource(b, target, platform));
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(rbconfig, .{ .custom = ruby_lib_dir }, "rbconfig.rb").step);
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(sizeofSource(b, target), .{ .custom = ruby_lib_dir ++ "/rbconfig" }, "sizeof.rb").step);
-    b.installDirectory(.{
-        .source_dir = b.path("test/cruby/lib"),
-        .install_dir = .{ .custom = ruby_lib_dir },
-        .install_subdir = "",
-        // Our lib/cgi/escape.rb replaces CRuby's pure-Ruby fallback, which
-        // expects the cgi/escape.so C extension for StringValue coercion,
-        // mutable-copy returns, and binary-safe unescaping.
-        .exclude_extensions = &.{"cgi/escape.rb"},
-    });
-    b.installDirectory(.{
-        .source_dir = b.path("lib"),
-        .install_dir = .{ .custom = ruby_lib_dir },
-        .install_subdir = "",
-    });
-    installPrismLib(b);
-    b.installDirectory(.{
-        .source_dir = b.path("src/capi/include"),
-        .install_dir = .{ .custom = "include/zruby-" ++ ruby_version },
-        .install_subdir = "",
-    });
 
     // This *creates* a Run step in the build graph, to be executed when another
     // step is evaluated that depends on it. The next line below will establish

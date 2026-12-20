@@ -376,7 +376,7 @@ class << ENV
     unless args.size == 1 || args.size == 2
       raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)"
     end
-    warn "block supersedes default value argument", uplevel: 1 if block_given? && args.size == 2
+    warn "block supersedes default value argument", uplevel: 0 if block_given? && args.size == 2
     key = Primitive.coerce_to(args[0], :str)
     raw = Primitive.rb_env_get(key)
     return env_str(raw) unless raw.nil?

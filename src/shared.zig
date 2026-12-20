@@ -11,6 +11,7 @@ const Barrier = @import("barrier.zig").Barrier;
 const Runtime = @import("runtime.zig").Runtime;
 const VM = @import("backends/vm/interpreter.zig").VM;
 const RactorState = @import("ractor.zig").State;
+const embedded = @import("embedded.zig");
 
 pub const Shared = struct {
     gc: *Gc,
@@ -75,6 +76,14 @@ pub const Shared = struct {
     next_ractor_id: std.atomic.Value(u32) = .init(1),
 
     c_handles: HandlePool,
+    lazy_builtins: embedded.Archive = .{},
+    embedded: embedded.Archive = .{},
+    /// Original builtin methods and constants saved when user code shadows them,
+    /// as `[owner, sym, original]` triples in immutable `ArrayBuffer`s. Lets lazy
+    /// builtins link to the same builtins as eager ones.
+    shadowed_builtin_methods: Value = Value.qnil,
+    shadowed_builtin_consts: Value = Value.qnil,
+    lib_prefix: ?[]u8 = null,
 
     /// Takes ownership of `gc`.
     pub fn init(mem: std.mem.Allocator, gc: *Gc) !*Shared {
@@ -292,6 +301,7 @@ pub const Shared = struct {
         for (self.ractor_states.items) |state| state.destroy(mem);
         self.ractor_states.deinit(mem);
         if (self.environ_initialized) self.environ_map.deinit();
+        if (self.lib_prefix) |d| mem.free(d);
         self.transcoders.deinit(mem);
         self.sym_fast.deinit(mem);
         self.symbols.deinit(mem);

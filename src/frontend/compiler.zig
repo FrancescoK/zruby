@@ -46,6 +46,7 @@ pub const Compiler = struct {
     allocator: std.mem.Allocator,
     scope_ids: u32 = 0,
     builtin_table: ?[]const primitive.Builtin = null,
+    is_builtin: bool = false,
     sealed: bool = false,
     frozen_string_literal: ?bool = null,
     record_passes: bool = false,
@@ -1152,7 +1153,7 @@ pub const Compiler = struct {
         // `-(required+1)` range encoding.
         if (positionals >= std.math.maxInt(i8)) return cc.notImplemented(@ptrCast(node), "more positional parameters than the arity encoding holds");
 
-        if (cc.builtin_table == null) try checkBuiltinTypeNames(scope, m_builtin_names);
+        if (!cc.is_builtin) try checkBuiltinTypeNames(scope, m_builtin_names);
 
         if (recv_op) |recv| {
             const cref = try scope.pushLoadCref();
@@ -1170,7 +1171,7 @@ pub const Compiler = struct {
             _ = try scope.pushDefineMethod(method_name, method_cfg);
         }
 
-        if (cc.builtin_table == null and (m_params.len > 0 or m_ret != null or m_lock != .none)) {
+        if (!cc.is_builtin and (m_params.len > 0 or m_ret != null or m_lock != .none)) {
             const target_insn = recv_op orelse try scope.pushLoadNil();
             const sym = try scope.pushLoadSymbol(method_name);
             const is_sing = if (recv_op != null) try scope.pushLoadTrue() else try scope.pushLoadFalse();
@@ -1794,7 +1795,8 @@ pub const Compiler = struct {
                 // the top instead of going to a bignum, so the lattice can keep the
                 // counter a Fixnum and nothing dispatches. Builtins only; there is no
                 // such method for user code to call.
-                if (std.mem.eql(u8, method_name, "saturating_succ") and
+                if (cc.is_builtin and
+                    std.mem.eql(u8, method_name, "saturating_succ") and
                     node.*.arguments == null and node.*.block == null)
                 {
                     return try scope.pushSaturatingAdd(try cc.compileNode(scope, recv_node), 1);
@@ -2966,7 +2968,7 @@ pub const Compiler = struct {
 
         // A `TypeSet` rather than a `Layout`: `@rbs self: Integer` has no layout
         // to name, and `Integer` becomes more than one atom once bignum lands.
-        const self_types: ?TypeSet = if (cc.builtin_table) |_|
+        const self_types: ?TypeSet = if (cc.is_builtin)
             switch (c.PM_NODE_TYPE(ast_node)) {
                 c.PM_PROGRAM_NODE => if (eval_body) cc.method_self_type else .initOne(.object),
                 c.PM_DEF_NODE => blk: {
@@ -2985,7 +2987,7 @@ pub const Compiler = struct {
         else
             null;
         const self_class: ?[]const u8 = if (c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE) blk: {
-            if (cc.builtin_table != null) if (prism.annotatedSelfType(cc.parser, ast_node)) |self_type| break :blk self_type;
+            if (cc.is_builtin) if (prism.annotatedSelfType(cc.parser, ast_node)) |self_type| break :blk self_type;
             const def_node: *const c.pm_def_node_t = @ptrCast(@alignCast(ast_node));
             break :blk if (def_node.*.receiver == null) cc.enclosing_self_class else null;
         } else null;
@@ -3003,7 +3005,7 @@ pub const Compiler = struct {
                 cc.lexical_known = false;
             },
             // A top-level `def` is a method on `Object`.
-            c.PM_PROGRAM_NODE => if (!eval_body and cc.builtin_table == null) {
+            c.PM_PROGRAM_NODE => if (!eval_body and !cc.is_builtin) {
                 cc.enclosing_self_class = "Object";
             },
             else => {},
@@ -3055,7 +3057,7 @@ pub const Compiler = struct {
             else => false,
         };
         if (owns_frame and cc.command_line_loop) try local_list.append(cc.allocator, .{ .name = last_line_local });
-        if (owns_frame and cc.builtin_table == null) if (node.*.body) |body| if (cc.readsBackref(body))
+        if (owns_frame and !cc.is_builtin) if (node.*.body) |body| if (cc.readsBackref(body))
             try local_list.append(cc.allocator, .{ .name = Scope.backref_local });
         const locals: []const Local = local_list.items;
 
@@ -3072,10 +3074,10 @@ pub const Compiler = struct {
         scope.block_level = block_level;
         scope.is_eval = eval_body;
         scope.arity.lambda = scope.is_lambda;
-        scope.trusted = cc.builtin_table != null;
+        scope.trusted = cc.is_builtin;
         scope.sealed = cc.sealed;
         scope.record_passes = cc.record_passes;
-        if (cc.builtin_table == null) scope.self_class = switch (c.PM_NODE_TYPE(ast_node)) {
+        if (!cc.is_builtin) scope.self_class = switch (c.PM_NODE_TYPE(ast_node)) {
             c.PM_PROGRAM_NODE => if (eval_body) null else "Object",
             c.PM_DEF_NODE => self_class,
             else => null,
@@ -3131,8 +3133,12 @@ pub const Compiler = struct {
                 c.PM_NODE_TYPE(kr) == c.PM_FORWARDING_PARAMETER_NODE
             else
                 false;
+            const no_keywords = if (params.*.keyword_rest) |kr|
+                c.PM_NODE_TYPE(kr) == c.PM_NO_KEYWORDS_PARAMETER_NODE
+            else
+                false;
             const kwrest: ?*const c.pm_keyword_rest_parameter_node_t = if (params.*.keyword_rest) |kr| switch (c.PM_NODE_TYPE(kr)) {
-                c.PM_FORWARDING_PARAMETER_NODE => null,
+                c.PM_FORWARDING_PARAMETER_NODE, c.PM_NO_KEYWORDS_PARAMETER_NODE => null,
                 c.PM_KEYWORD_REST_PARAMETER_NODE => @ptrCast(kr),
                 else => return cc.notImplemented(kr, "a `**` parameter of this kind"),
             } else null;
@@ -3148,6 +3154,7 @@ pub const Compiler = struct {
                 .has_rest = params.*.rest != null or forwarding,
                 .forwards = forwarding,
                 .lambda = scope.is_lambda,
+                .no_keywords = no_keywords,
             };
 
             // `nodes` is null when the list is empty (`def foo(&b)`), and
@@ -3591,7 +3598,7 @@ pub const Compiler = struct {
 
         // After the body, so a shadowing class it defines is there to find.
         const is_class_body = c.PM_NODE_TYPE(ast_node) == c.PM_CLASS_NODE or c.PM_NODE_TYPE(ast_node) == c.PM_MODULE_NODE;
-        if (is_class_body and cc.builtin_table == null and !scope.currentBlock().isTerminated()) {
+        if (is_class_body and !cc.is_builtin and !scope.currentBlock().isTerminated()) {
             var names: std.ArrayList([]const u8) = .empty;
             defer names.deinit(cc.allocator);
             for (cc.enclosing_ivar_decls) |decl| for (decl.builtin_names) |n| {
@@ -3825,7 +3832,7 @@ pub const Compiler = struct {
     /// Annotations are checks only in sealed user code: builtins are trusted, and
     /// unsealed code runs without them.
     fn checksTypes(cc: *const Compiler) bool {
-        return cc.builtin_table == null and cc.sealed;
+        return !cc.is_builtin and cc.sealed;
     }
 
     fn classTypeParams(cc: *Compiler, arena: std.mem.Allocator, node: *const c.pm_node_t) !rbs.TypeParams {
@@ -4117,7 +4124,7 @@ pub const Compiler = struct {
     /// match returns instead.
     fn readBackref(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) !*Insn {
         if (scope.backrefAt()) |at| return try cc.readSlotAt(scope, at.slot, at.depth);
-        if (cc.builtin_table != null) return cc.syntaxError(node, "a builtin can't use $~; use the MatchData");
+        if (cc.is_builtin) return cc.syntaxError(node, "a builtin can't use $~; use the MatchData");
         // An `eval` over a frame that doesn't read `$~` itself, which has none.
         const index = comptime primitive.indexOf(&primitive.table, "rb_backref_get").?;
         return try scope.pushInvokeBuiltin(index, "rb_backref_get", &.{});
@@ -4125,7 +4132,7 @@ pub const Compiler = struct {
 
     fn writeBackref(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t, value: *Insn) !void {
         const at = scope.backrefAt() orelse {
-            if (cc.builtin_table != null) return cc.syntaxError(node, "a builtin can't use $~; use the MatchData");
+            if (cc.is_builtin) return cc.syntaxError(node, "a builtin can't use $~; use the MatchData");
             const index = comptime primitive.indexOf(&primitive.table, "rb_backref_set").?;
             _ = try scope.pushInvokeBuiltin(index, "rb_backref_set", &.{value});
             return;
@@ -4161,7 +4168,7 @@ pub const Compiler = struct {
             s = s.parent orelse break;
             depth += 1;
         }
-        if (cc.sealed or cc.builtin_table != null) return cc.syntaxError(node, no_last_line);
+        if (cc.sealed or cc.is_builtin) return cc.syntaxError(node, no_last_line);
         return null;
     }
 
@@ -7203,12 +7210,13 @@ pub const Compiler = struct {
         // Outside a block too, this is Ruby's "Invalid next" syntax error.
         if (!scope.is_block) return cc.notImplemented(@ptrCast(node), "`next` outside a block");
 
-        // `next` == nil, `next EXPR` == EXPR, and that is the block's value here.
+        // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b].
         const val = if (node.*.arguments) |args_ptr| val_blk: {
-            const arg_size = args_ptr.*.arguments.size;
-            // `next a, b` would be array-wrapped; not yet handled.
-            if (arg_size > 1) return cc.notImplemented(@ptrCast(node), "`next` with several values");
-            break :val_blk try cc.compileNode(scope, args_ptr.*.arguments.nodes[0..arg_size][0]);
+            const args = args_ptr.*.arguments.nodes[0..args_ptr.*.arguments.size];
+            if (args.len == 0) break :val_blk try scope.pushLoadNil();
+            if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
+                break :val_blk try cc.compileArrayElements(scope, args, null);
+            break :val_blk try cc.compileNode(scope, args[0]);
         } else try scope.pushLoadNil();
 
         try cc.restoreErrinfo(scope, 0);

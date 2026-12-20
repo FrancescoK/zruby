@@ -1748,7 +1748,8 @@ pub const Runtime = struct {
 
     /// The installed library directory, `<prefix>/lib/zruby/<RUBY_VERSION>`, found
     /// from the running binary at `<prefix>/bin`. It goes after any `-I`, where
-    /// CRuby puts its own `rubylibdir`.
+    /// CRuby puts its own `rubylibdir`, marked with `@gem_prelude_index` so
+    /// `Gem.load_path_insert_index` inserts activated gems ahead of stdlib.
     pub fn pushLibraryPath(self: *Runtime, io: std.Io) !void {
         var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
         const n = std.process.executablePath(io, &exe_buf) catch return;
@@ -1756,8 +1757,27 @@ pub const Runtime = struct {
         const prefix = std.fs.path.dirname(bin) orelse return;
 
         var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir = std.fmt.bufPrint(&buf, "{s}/lib/zruby/{s}", .{ prefix, version.ruby_version }) catch return;
-        try self.pushLoadPath(dir);
+        const raw_dir = std.fmt.bufPrint(&buf, "{s}/lib/zruby/{s}", .{ prefix, version.ruby_version }) catch return;
+        var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const dir: []const u8 = if (std.Io.Dir.cwd().realPathFile(io, raw_dir, &real_buf)) |len|
+            real_buf[0..len]
+        else |_|
+            raw_dir;
+
+        if (std.fs.path.dirname(dir)) |lib_prefix| {
+            const new_prefix = try self.mem.dupe(u8, lib_prefix);
+            if (self.shared.lib_prefix) |old| self.mem.free(old);
+            self.shared.lib_prefix = new_prefix;
+        }
+
+        const scope = self.newScope();
+        defer scope.release();
+        const load_path = scope.holdRef(self.globalGet(.@"$LOAD_PATH"));
+        if (!load_path.get().isArray()) return;
+        const str = scope.holdRef(try self.newString(dir));
+        const mark_id = try self.intern("@gem_prelude_index");
+        try str.get().writeIvarInternal(self, mark_id, str.get());
+        try load_path.get().cast(RArray).push(self, str.get());
     }
 
     fn pushLoadPath(self: *Runtime, dir: []const u8) !void {
@@ -1938,10 +1958,16 @@ pub const Runtime = struct {
 
         const table = owner.get().readIvarInternal(self, try self.intern("__autoload__"));
         if (table.isHeapObject()) {
-            const path = scope.holdRef(try RHash.aref(self, table, Value.fromSymbolId(id)));
-            if (path.get().isString()) {
+            const entry = scope.holdRef(try RHash.aref(self, table, Value.fromSymbolId(id)));
+            if (entry.get().isString()) {
+                const run_id = try self.intern("run_autoload");
                 const loader = self.lookupConstant("RubyVM::FeatureLoader").?;
-                const settled = try self.funcall(loader, try self.intern("run_autoload"), &.{path.get()});
+                const settled = try self.funcall(loader, run_id, &.{entry.get()});
+                if (!settled.isTruthy()) return false;
+            } else if (entry.get().isFixnum()) {
+                const run_id = try self.intern("run_lazy_builtin");
+                const loader = self.lookupConstant("RubyVM::FeatureLoader").?;
+                const settled = try self.funcall(loader, run_id, &.{entry.get()});
                 if (!settled.isTruthy()) return false;
             }
         }
@@ -2359,9 +2385,15 @@ pub const Runtime = struct {
             return self.raisef(self.eNameError, "method '{s}' not defined in {s}", .{ self.id2name(id), class.cast(RClass).class2name(&buf) });
         }
         try self.checkRedefinable(class, id);
-        _ = class.cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
-        if (id == .initialize) self.recomputeIvarEstimate(class);
-        return self.methodHook(class, .removed, id);
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        if (!self.booting and cls.get().cast(RClass).builtin and own.?.isHeapObject() and own.?.cast(RMethod).builtin) {
+            try self.saveShadowedBuiltin(&self.shared.shadowed_builtin_methods, cls.get(), id, own.?);
+        }
+        _ = cls.get().cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
+        if (id == .initialize) self.recomputeIvarEstimate(cls.get());
+        return self.methodHook(cls.get(), .removed, id);
     }
 
     pub fn aliasMethod(self: *Runtime, class: Value, alias_id: SymbolId, original_id: SymbolId) !void {
@@ -2598,6 +2630,16 @@ pub const Runtime = struct {
         std.debug.assert(m == .qundef or m.cast(RMethod).name == id);
 
         std.debug.assert(self.shared.symbols.isInterned(id));
+        if (!self.booting and cls.ptr().builtin) {
+            const replacing = meth.get() == .qundef or !meth.get().cast(RMethod).builtin;
+            if (replacing and cls.ptr().methodTable().isHeapObject()) {
+                if (cls.ptr().methodTable().cast(IdTable).get(id)) |existing| {
+                    if (existing.isHeapObject() and existing.cast(RMethod).builtin) {
+                        try self.saveShadowedBuiltin(&self.shared.shadowed_builtin_methods, cls.get(), id, existing);
+                    }
+                }
+            }
+        }
         if (!cls.ptr().methodTable().isHeapObject()) {
             const mt = try IdTable.initDefault(self);
             self.heap.publishRef(cls.get(), &cls.ptr().method_table, mt);
@@ -2808,6 +2850,86 @@ pub const Runtime = struct {
             // The class can't exist if the name wasn't interned
             const sym = self.isInterned(name) orelse std.debug.panic("no constant {s}", .{path});
             owner = owner.cast(RClass).constGet(sym) orelse std.debug.panic("no constant {s}", .{path});
+        }
+        return owner;
+    }
+
+    pub fn saveShadowedBuiltin(self: *Runtime, list_slot: *Value, owner: Value, id: SymbolId, orig: Value) !void {
+        const cur = @atomicLoad(Value, list_slot, .acquire);
+        if (findShadowedBuiltin(cur, owner, id) != null) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const held_owner = scope.holdRef(owner);
+        const held_orig = scope.holdRef(orig);
+
+        const old_len = if (cur.isHeapObject()) cur.cast(ArrayBuffer).len else 0;
+        const fresh = try ArrayBuffer.init(self, old_len + 3);
+        const dst = fresh.cast(ArrayBuffer);
+        const prev = @atomicLoad(Value, list_slot, .acquire);
+        if (prev.isHeapObject()) {
+            for (prev.cast(ArrayBuffer).slice()) |elem| dst.push(self.heap, elem);
+        }
+        dst.push(self.heap, held_owner.get());
+        dst.push(self.heap, id.toValue());
+        dst.push(self.heap, held_orig.get());
+        @atomicStore(Value, list_slot, fresh, .release);
+    }
+
+    fn findShadowedBuiltin(list: Value, owner: Value, id: SymbolId) ?Value {
+        if (!list.isHeapObject()) return null;
+        const elems = list.cast(ArrayBuffer).slice();
+        const key = id.toValue();
+        var i: usize = 0;
+        while (i + 2 < elems.len) : (i += 3) {
+            if (elems[i] == owner and elems[i + 1] == key) return elems[i + 2];
+        }
+        return null;
+    }
+
+    /// Like `findInstanceMethod`, but returns the original builtin method on
+    /// `class`'s ancestor chain even if user code redefined, removed, undefined,
+    /// or prepended/included over it before a lazy builtin was linked.
+    pub fn findBuiltinInstanceMethod(self: *Runtime, class: Value, id: SymbolId) ?Value {
+        const shadowed = @atomicLoad(Value, &self.shared.shadowed_builtin_methods, .acquire);
+        var klass = class;
+        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
+            if (RClass.isPrependedHead(klass)) continue;
+            const owner = klass.resolveIClass();
+            const is_origin = klass.isIClass() and klass.cast(RClass).attached == owner;
+            if (klass.isIClass() and !is_origin and !klass.cast(RClass).builtin) continue;
+            if (!owner.cast(RClass).builtin) continue;
+            if (findShadowedBuiltin(shadowed, owner, id)) |orig| return orig;
+            const mt = owner.cast(RClass).methodTable();
+            if (mt.isHeapObject()) {
+                if (mt.cast(IdTable).get(id)) |mv| {
+                    if (mv != .qundef and mv.cast(RMethod).builtin) return mv;
+                }
+            }
+        }
+        return null;
+    }
+
+    pub fn resolveBuiltinZSuper(self: *Runtime, chain: Value, entry: Value) ?Value {
+        var v = entry;
+        while (v.cast(RMethod).body().kind == .zsuper) {
+            const start = self.superStartInChain(chain, v) orelse return null;
+            v = self.findBuiltinInstanceMethod(start, v.cast(RMethod).body().original_id) orelse
+                return null;
+        }
+        return v;
+    }
+
+    /// Like `lookupConstant`, but returns the original builtin class/module even
+    /// if user code reassigned or removed the constant before a lazy builtin linked.
+    pub fn lookupBuiltinConstant(self: *Runtime, path: []const u8) ?Value {
+        const shadowed = @atomicLoad(Value, &self.shared.shadowed_builtin_consts, .acquire);
+        var owner = self.cObject;
+        var names = std.mem.splitSequence(u8, path, "::");
+        while (names.next()) |name| {
+            const sym = self.isInterned(name) orelse return null;
+            owner = findShadowedBuiltin(shadowed, owner, sym) orelse
+                owner.cast(RClass).constGet(sym) orelse return null;
+            if ((!owner.isClass() and !owner.isModule()) or !owner.cast(RClass).builtin) return null;
         }
         return owner;
     }
