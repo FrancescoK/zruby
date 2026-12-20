@@ -895,7 +895,9 @@ pub const Instruction = union(InstructionName) {
 
             .defined => |x| switch (x.kind) {
                 .constant => Effect.readOnly(.Constant),
-                .ivar, .func, .method, .cvar, .zsuper => Effect.readOnly(.Heap),
+                .ivar, .cvar, .zsuper => Effect.readOnly(.Heap),
+                // A missing method asks `respond_to_missing?`, which is Ruby.
+                .func, .method => .{ .read = .Any, .write = effect.AbstractHeap.Any.exclude(.Reenter) },
                 // Raises from a non-main Ractor, like a read.
                 .gvar => Effect.readWrite(.Heap, .Raise),
             },

@@ -875,7 +875,7 @@ pub const RClass = extern struct {
         const inh = inherit.isTruthy();
         const id = try rt.nameArgToId(name);
         const owner = if (inh)
-            (rt.scopedConstGet(m.get(), id) orelse return Value.qnil).owner
+            (rt.ancestorConstGet(m.get(), id) orelse return Value.qnil).owner
         else
             m.get().resolveIClass();
         if (!owner.cast(RClass).isAutoload(id)) return Value.qnil;

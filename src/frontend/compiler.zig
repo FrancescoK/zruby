@@ -7565,7 +7565,9 @@ pub const Compiler = struct {
         if (list.len > 0) {
             var reg: ?*Insn = null;
 
-            for (list) |item| {
+            for (list, 0..) |item, i| {
+                // A `defined?` whose answer is dropped is never evaluated.
+                if (i + 1 < list.len and c.PM_NODE_TYPE(item) == c.PM_DEFINED_NODE) continue;
                 reg = try cc.compileNode(scope, item);
                 if (scope.currentBlock().isTerminated()) break;
             }

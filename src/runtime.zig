@@ -1859,7 +1859,16 @@ pub const Runtime = struct {
         return false;
     }
 
+    /// `owner::Name`, which reaches ancestors but not a top-level constant through
+    /// `Object` unless `owner` is `Object`.
     pub fn scopedConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
+        const hit = self.ancestorConstGet(owner, id) orelse return null;
+        if (hit.owner == self.cObject and owner != self.cObject) return null;
+        return hit;
+    }
+
+    /// `id` in `owner` or any of its ancestors, `Object` included.
+    pub fn ancestorConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
         _ = self;
         if (constHitIn(owner.resolveIClass(), id)) |hit| return hit;
 

@@ -1976,8 +1976,7 @@ pub const VM = struct {
     }
 
     /// A proc's one argument, when it would spread but isn't an Array, goes through
-    /// `to_ary` first. That runs Ruby, so the registers the call sites read back are
-    /// saved around it. Returns `blk`, which may have moved.
+    /// `to_ary` first. Returns `blk`, which may have moved.
     fn blockToAry(self: *VM, blk: Value) RtError!Value {
         const regs = &self.ec.regs;
         const ar = method_mod.codeIseq(blk).cast(RISeq).arity;
@@ -1986,8 +1985,6 @@ pub const VM = struct {
         const scope = self.rt.newScope();
         defer scope.release();
         const held_blk = scope.holdRef(blk);
-        const recv = scope.holdRef(regs[lir.arg(0)]);
-        const transfer = scope.holdRef(regs[lir.blk_transfer]);
         const only = scope.holdRef(regs[lir.arg(1)]);
         const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
         const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
@@ -1998,8 +1995,6 @@ pub const VM = struct {
             }
             only.set(res);
         }
-        regs[lir.arg(0)] = recv.get();
-        regs[lir.blk_transfer] = transfer.get();
         regs[lir.arg(1)] = only.get();
         return held_blk.get();
     }
@@ -4831,7 +4826,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
             break :blk rt.globalDefined(id);
         },
         .cvar => on.cvarDefined(rt, id),
-        .func => if (rt.findMethod(on, id)) |m| rt.resolveZSuper(rt.classOf(on), m) != null else false,
+        .func => if (rt.findMethod(on, id)) |m| rt.resolveZSuper(rt.classOf(on), m) != null else try respondToMissing(rt, on, id, true),
         .method => if (rt.findMethod(on, id)) |m|
             if (rt.resolveZSuper(rt.classOf(on), m) == null) false else switch (m.cast(RMethod).visibility) {
                 .public => true,
@@ -4839,7 +4834,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
                 .protected => rt.isKindOf(caller, m.cast(RMethod).owner),
             }
         else
-            false,
+            try respondToMissing(rt, on, id, false),
         // Found the way a `super` call from this frame finds its target.
         .zsuper => blk: {
             const running = if (running_code.isLayout(.block)) running_code.cast(RBlock).home else running_code;
@@ -4860,6 +4855,18 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
         .func, .method => "method",
         .zsuper => "super",
     });
+}
+
+/// A user's `respond_to_missing?`; the builtin one always says no.
+fn respondToMissing(rt: *Runtime, on: Value, id: SymbolId, include_private: bool) !bool {
+    const scope = rt.newScope();
+    defer scope.release();
+    const obj = scope.holdRef(on);
+    const rtm = try rt.intern("respond_to_missing?");
+    const m = rt.findMethod(obj.get(), rtm) orelse return false;
+    if (m.cast(RMethod).builtin and m.cast(RMethod).owner == rt.mKernel) return false;
+    const res = try rt.dispatch(rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.fromBool(include_private) });
+    return res.isTruthy();
 }
 
 /// `/#{...}/` at run time. The source is copied and frozen because the `Regexp`

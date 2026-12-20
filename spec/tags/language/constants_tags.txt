@@ -4,7 +4,6 @@ fails:Literal (A::X) constant resolution with statically assigned constants sear
 fails:Literal (A::X) constant resolution with dynamically assigned constants returns the updated value when a constant is reassigned
 fails:Constant resolution within methods with dynamically assigned constants searches Object as a lexical scope only if Object is explicitly opened
 fails:Constant resolution within methods with dynamically assigned constants returns the updated value when a constant is reassigned
-fails:top-level constant lookup on a class does not search Object after searching other scopes
 fails:Module#private_constant marked constants remain private even when updated
 fails:Module#private_constant marked constants NameError by #private_constant has :receiver and :name attributes
 fails:Module#private_constant marked constants NameError by #private_constant has the defined class as the :name attribute
