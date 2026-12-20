@@ -39,6 +39,8 @@ pub const Warning = struct {
     path: []const u8,
     line: i32,
     message: []const u8,
+    /// Shown only when `$VERBOSE` is true.
+    verbose: bool = false,
 };
 
 pub const Compiler = struct {
@@ -162,9 +164,7 @@ pub const Compiler = struct {
             else => |e| return e,
         };
 
-        for (warnings.items) |w| {
-            try rt.warn(w.path, w.line, w.message);
-        }
+        for (warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
 
         return try loadISeq(allocator, rt, encoded);
     }
@@ -197,10 +197,11 @@ pub const Compiler = struct {
         command_line: CommandLine = .{},
     };
 
-    /// The `ruby -n` / `-p` switches, which only the main program is compiled under.
+    /// The `ruby -n` / `-p` / `-e` switches, which only the main program is compiled under.
     pub const CommandLine = struct {
         loop: bool = false,
         print: bool = false,
+        eval: bool = false,
     };
 
     pub fn compileCFG(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !*Function {
@@ -221,7 +222,7 @@ pub const Compiler = struct {
         defer alloc.free(pathz);
         pm_opts.filepath(pathz);
         pm_opts.frozenStringLiteral(opts.frozen_string_literal orelse true);
-        pm_opts.commandLine(opts.command_line.loop or opts.command_line.print, opts.command_line.print);
+        pm_opts.commandLine(opts.command_line.loop or opts.command_line.print, opts.command_line.print, opts.command_line.eval);
 
         const utf8 = prism.sourceAsUtf8(alloc, code) catch |err| switch (err) {
             error.InvalidSourceEncoding => {
@@ -336,9 +337,7 @@ pub const Compiler = struct {
         };
         defer cfg.deinit();
 
-        for (cc.warnings.items) |w| {
-            try rt.warn(w.path, w.line, w.message);
-        }
+        for (cc.warnings.items) |w| try rt.warnLevel(w.path, w.line, w.message, w.verbose);
 
         const encoded = try vm_interp.compileISeq(alloc, cfg, lir.num_regs);
         return try loadISeq(alloc, rt, encoded);
@@ -374,6 +373,11 @@ pub const Compiler = struct {
             .file = undefined,
         };
         cc.file = try origins.sources.addFileWithLine(allocator, path, prism.source(p), first_line);
+        var diag = c.pm_parser_warnings_first(p);
+        while (diag) |d| : (diag = c.pm_diagnostic_next(d)) {
+            const loc = c.pm_diagnostic_location(d);
+            try cc.addWarningLevel(prism.lineAt(p, loc.start), std.mem.span(c.pm_diagnostic_message(d)), c.pm_diagnostic_warning_level(d) == c.PM_WARNING_LEVEL_VERBOSE);
+        }
         return cc;
     }
 
@@ -1710,6 +1714,8 @@ pub const Compiler = struct {
             defer cc.allocator.free(msg);
             return try raiseSyntaxError(scope, msg);
         }
+        // Its warnings belong to when the eval runs, under the `$VERBOSE` of then.
+        if (c.pm_parser_warnings_size(parser.parser) > 0) return null;
 
         // The string's nodes name things through its own parser and sit in its own
         // source, so compile it with those in place of the file's.
@@ -4243,12 +4249,17 @@ pub const Compiler = struct {
 
     /// The warning outlives the compile, and the source table holding the path does not.
     fn addWarning(cc: *Compiler, line: i32, message: []const u8) !void {
+        return cc.addWarningLevel(line, message, false);
+    }
+
+    fn addWarningLevel(cc: *Compiler, line: i32, message: []const u8, verbose: bool) !void {
         // A def inside an overloaded method compiles once per copy of the body.
         for (cc.warnings.items) |w| if (w.line == line and std.mem.eql(u8, w.message, message)) return;
         try cc.warnings.append(cc.allocator, .{
             .path = try cc.allocator.dupe(u8, cc.origins.sources.file(cc.file).path),
             .line = line,
             .message = try cc.allocator.dupe(u8, message),
+            .verbose = verbose,
         });
     }
 

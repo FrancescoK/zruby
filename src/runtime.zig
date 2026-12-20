@@ -4071,8 +4071,13 @@ pub const Runtime = struct {
     }
 
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {
+        return self.warnLevel(path, line, message, false);
+    }
+
+    /// `verbose_only` warnings need `$VERBOSE` true; the rest just not nil.
+    pub fn warnLevel(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8, verbose_only: bool) Error!void {
         const verbose = self.globalGet(.@"$VERBOSE");
-        if (verbose == Value.qnil) return;
+        if (verbose == Value.qnil or (verbose_only and verbose != Value.qtrue)) return;
 
         const formatted = if (path) |p|
             if (line) |l|

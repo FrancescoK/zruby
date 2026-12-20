@@ -97,8 +97,10 @@ pub const Options = struct {
     }
 
     /// `ruby -n` wraps the program in `while gets`; `-p` also prints `$_` each time round.
-    pub fn commandLine(self: Options, loop: bool, print: bool) void {
+    /// `eval` is a program from `-e`, which Prism spares some warnings.
+    pub fn commandLine(self: Options, loop: bool, print: bool, eval: bool) void {
         var flags: u8 = 0;
+        if (eval) flags |= c.PM_OPTIONS_COMMAND_LINE_E;
         if (loop) flags |= c.PM_OPTIONS_COMMAND_LINE_N;
         if (print) flags |= c.PM_OPTIONS_COMMAND_LINE_P;
         c.pm_options_command_line_set(self.raw, flags);

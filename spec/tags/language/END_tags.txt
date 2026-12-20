@@ -1,2 +1,1 @@
 fails:The END keyword runs only once for multiple calls
-fails:The END keyword warns when END is used in a method
