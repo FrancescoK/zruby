@@ -222,6 +222,7 @@ pub fn loadEncoded(alloc: std.mem.Allocator, vm: *VM, encoded: []const EncodedIS
 }
 
 pub const iseq_binary = @import("iseq_binary.zig");
+pub const lz4 = @import("lz4.zig");
 
 pub fn load(vm: *VM, precompiled_bytes: []const u8) !void {
     // Nothing allocated here outlives the load, so it all goes at once. The page

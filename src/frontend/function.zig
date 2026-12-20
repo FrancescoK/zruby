@@ -193,6 +193,7 @@ pub const Arity = extern struct {
     forwards: bool = false,
     lambda: bool = false,
     kw_rest: bool = false,
+    no_keywords: bool = false,
     has_block: bool = false,
     packs: bool = false,
 

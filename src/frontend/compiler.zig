@@ -3132,8 +3132,12 @@ pub const Compiler = struct {
                 c.PM_NODE_TYPE(kr) == c.PM_FORWARDING_PARAMETER_NODE
             else
                 false;
+            const no_keywords = if (params.*.keyword_rest) |kr|
+                c.PM_NODE_TYPE(kr) == c.PM_NO_KEYWORDS_PARAMETER_NODE
+            else
+                false;
             const kwrest: ?*const c.pm_keyword_rest_parameter_node_t = if (params.*.keyword_rest) |kr| switch (c.PM_NODE_TYPE(kr)) {
-                c.PM_FORWARDING_PARAMETER_NODE => null,
+                c.PM_FORWARDING_PARAMETER_NODE, c.PM_NO_KEYWORDS_PARAMETER_NODE => null,
                 c.PM_KEYWORD_REST_PARAMETER_NODE => @ptrCast(kr),
                 else => return cc.notImplemented(kr, "a `**` parameter of this kind"),
             } else null;
@@ -3149,6 +3153,7 @@ pub const Compiler = struct {
                 .has_rest = params.*.rest != null or forwarding,
                 .forwards = forwarding,
                 .lambda = scope.is_lambda,
+                .no_keywords = no_keywords,
             };
 
             // `nodes` is null when the list is empty (`def foo(&b)`), and
@@ -7204,12 +7209,12 @@ pub const Compiler = struct {
         // Outside a block too, this is Ruby's "Invalid next" syntax error.
         if (!scope.is_block) return cc.notImplemented(@ptrCast(node), "`next` outside a block");
 
-        // `next` == nil, `next EXPR` == EXPR, and that is the block's value here.
+        // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b].
         const val = if (node.*.arguments) |args_ptr| val_blk: {
-            const arg_size = args_ptr.*.arguments.size;
-            // `next a, b` would be array-wrapped; not yet handled.
-            if (arg_size > 1) return cc.notImplemented(@ptrCast(node), "`next` with several values");
-            break :val_blk try cc.compileNode(scope, args_ptr.*.arguments.nodes[0..arg_size][0]);
+            const args = args_ptr.*.arguments.nodes[0..args_ptr.*.arguments.size];
+            if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
+                break :val_blk try cc.compileArrayElements(scope, args, null);
+            break :val_blk try cc.compileNode(scope, args[0]);
         } else try scope.pushLoadNil();
 
         try cc.restoreErrinfo(scope, 0);

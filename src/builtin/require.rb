@@ -5,6 +5,7 @@ module RubyVM
   module FeatureLoader
     LOADING = {}
     LOADED_BUILTINS = {}
+    @lazy_gems = false
 
     # Features built into the binary, so requiring them is a no-op.
     PROVIDED = Set.new(%w[
@@ -142,6 +143,26 @@ module RubyVM
       load_lazy_builtin(idx)
       !held_by?(idx, Thread.current)
     end
+
+    #: () -> nil
+    def self.enable_gems
+      @lazy_gems = true
+      Object.autoload(:Gem, "rubygems")
+      Object.autoload(:RbConfig, "rbconfig")
+      ::Kernel.define_method(:gem) do |gem_name, *requirements|
+        ::RubyVM::FeatureLoader.load_rubygems
+        ::Kernel.instance_method(:gem).bind_call(self, gem_name, *requirements)
+      end
+      ::Kernel.send(:private, :gem)
+      nil
+    end
+
+    #: () -> bool
+    def self.load_rubygems
+      return false unless @lazy_gems
+      @lazy_gems = false
+      ::Kernel.require("rubygems")
+    end
   end
 end
 
@@ -156,6 +177,9 @@ module Kernel
       idx = RubyVM::FeatureLoader::LAZY_BUILTINS[feature]
       return RubyVM::FeatureLoader.load_lazy_builtin(idx) unless idx.nil?
       return false if RubyVM::FeatureLoader::PROVIDED.include?(feature)
+      if RubyVM::FeatureLoader.load_rubygems
+        return ::Kernel.instance_method(:require).bind_call(self, feature)
+      end
       raise Primitive.rb_new_load_error("cannot load such file -- #{feature}", feature)
     end
 

@@ -1,12 +1,14 @@
 const std = @import("std");
+const lz4 = @import("lz4.zig");
 
 pub const Entry = struct {
     path: []const u8,
     offset: usize,
     len: usize,
+    raw_len: usize,
 };
 
-/// Immutable table of precompiled ZRB1 blobs embedded in the binary.
+/// Immutable table of precompiled, per-entry LZ4-compressed ZRB1 blobs.
 /// `entries` must be sorted ascending by `path`.
 pub const Archive = struct {
     blob: []const u8 = &.{},
@@ -21,8 +23,11 @@ pub const Archive = struct {
         return self.entries[idx];
     }
 
-    pub fn slice(self: Archive, entry: Entry) []const u8 {
-        return self.blob[entry.offset..][0..entry.len];
+    pub fn decompress(self: Archive, alloc: std.mem.Allocator, entry: Entry) ![]align(8) const u8 {
+        const out = try alloc.alignedAlloc(u8, .@"8", entry.raw_len);
+        const n = try lz4.decompress(self.blob[entry.offset..][0..entry.len], out);
+        if (n != entry.raw_len) return error.CorruptArchive;
+        return out;
     }
 
     fn comparePath(key: []const u8, item: Entry) std.math.Order {
@@ -38,6 +43,7 @@ pub fn fromGenerated(blob: []const u8, comptime raw_entries: anytype) Archive {
                 .path = e.path,
                 .offset = e.offset,
                 .len = e.len,
+                .raw_len = e.raw_len,
             };
         }
         break :blk out;

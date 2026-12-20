@@ -24,6 +24,7 @@ class TestKernelWarnUplevel < ZRuby::TestCase
   end
 
   def test_warn_uplevel_skips_rubygems_require
+    require "rubygems"
     Dir.mktmpdir do |dir|
       file = File.join(dir, "warner.rb")
       File.write file, "warn 'from-required', uplevel: 1\n"

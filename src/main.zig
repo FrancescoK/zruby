@@ -61,12 +61,6 @@ const main_params = clap.parseParamsComptime(
 const MainArgs = clap.ResultEx(clap.Help, &main_params, main_parsers);
 
 pub fn main(init: std.process.Init) !void {
-    // Under MMTk, stand the collector up once at process start so the first
-    // allocation is already served from its heap. (Allocation also self-inits
-    // lazily, but doing it here keeps startup cost off the hot path.) Pruned at
-    // comptime under the default Zig backend.
-    if (build_options.gc_backend == .mmtk) @import("gc/mmtk_ffi.zig").ensureInit();
-
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 
@@ -774,7 +768,12 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     defer scope.release();
     var failure = scope.holdRef(Value.qnil);
     if (gems_enabled) {
-        failure = scope.holdRef(try vm.requireRescue("rubygems", E.capture, data));
+        const bundler_setup = vm.runtime().shared.environ_map.get("BUNDLER_SETUP");
+        if (bundler_setup != null and bundler_setup.?.len > 0) {
+            failure = scope.holdRef(try vm.requireRescue("rubygems", E.capture, data));
+        } else {
+            try vm.enableLazyGems();
+        }
     }
     if (e.rt == null) {
         for (res.args.r) |lib| {

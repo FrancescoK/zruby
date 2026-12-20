@@ -58,7 +58,11 @@ pub fn builtinLoadLazyBuiltin(rt: *Runtime, index_arg: Value) Error!Value {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 
-    const iseqs = iseq_binary.load(arena.allocator(), rt, &scope, rt.shared.lazy_builtins.slice(entry)) catch |err| switch (err) {
+    const raw_bytes = rt.shared.lazy_builtins.decompress(arena.allocator(), entry) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return rt.raisef(rt.eLoadError, "cannot decompress builtin {s} ({t})", .{ entry.path, err }),
+    };
+    const iseqs = iseq_binary.load(arena.allocator(), rt, &scope, raw_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return rt.raisef(rt.eLoadError, "cannot load builtin {s} ({t})", .{ entry.path, err }),
     };
@@ -165,7 +169,11 @@ fn loadEmbedded(rt: *Runtime, entry: embedded.Entry, path: []const u8, wrap: ?ha
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
 
-    const iseqs = iseq_binary.load(arena.allocator(), rt, scope, rt.shared.embedded.slice(entry)) catch |err| switch (err) {
+    const raw_bytes = rt.shared.embedded.decompress(arena.allocator(), entry) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return rt.raisef(rt.eLoadError, "cannot decompress embedded {s} ({t})", .{ path, err }),
+    };
+    const iseqs = iseq_binary.load(arena.allocator(), rt, scope, raw_bytes) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return rt.raisef(rt.eLoadError, "cannot load embedded {s} ({t})", .{ path, err }),
     };
@@ -1342,16 +1350,18 @@ test "embedded non-builtin archive supports $LOAD_PATH, require_relative, __dir_
         .{ .path = "/emb/sub/b.rb", .src = "require_relative '../c'; $emb_dirs << __dir__" },
     };
 
+    const lz4 = @import("lz4.zig");
+    const comp = try alloc.create(lz4.Compressor);
     var blob: std.ArrayList(u8) = .empty;
     var entries: [files.len]embedded.Entry = undefined;
     for (files, 0..) |f, i| {
-        while (blob.items.len % 8 != 0) try blob.append(alloc, 0);
         const off = blob.items.len;
         const func = try function_mod.compileScope(alloc, f.path, f.src);
         const enc = try vm_interp.compileISeq(alloc, func, lir.num_regs);
-        const bytes = try iseq_binary.dump(alloc, &.{enc});
-        try blob.appendSlice(alloc, bytes);
-        entries[i] = .{ .path = f.path, .offset = off, .len = bytes.len };
+        const raw = try iseq_binary.dump(alloc, &.{enc});
+        const compressed = try comp.compress(alloc, raw);
+        try blob.appendSlice(alloc, compressed);
+        entries[i] = .{ .path = f.path, .offset = off, .len = compressed.len, .raw_len = raw.len };
     }
 
     const prev = vm.shared.embedded;

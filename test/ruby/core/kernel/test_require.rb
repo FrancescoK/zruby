@@ -46,8 +46,19 @@ class TestKernelRequire < ZRuby::TestCase
   end
 
   def test_disable_gems_skips_rubygems_at_boot
-    out = IO.popen([RbConfig.ruby, "run", "--disable-gems", "-e", "p [defined?(Gem), Kernel.public_methods(false).include?(:require)]"], &:read)
-    assert_equal "[nil, true]\n", out
+    out = IO.popen([RbConfig.ruby, "run", "--disable-gems", "-e", "p [defined?(Gem), defined?(RbConfig), Kernel.private_method_defined?(:gem), Kernel.public_methods(false).include?(:require)]"], &:read)
+    assert_equal "[nil, nil, false, true]\n", out
+  end
+
+  def test_lazy_rubygems_defers_loading_until_used
+    out = IO.popen([RbConfig.ruby, "run", "-e", "p [defined?(Gem), defined?(RbConfig), Kernel.private_method_defined?(:gem), $LOADED_FEATURES.any? { |f| f.end_with?('/rubygems.rb') }]"], &:read)
+    assert_equal "[\"constant\", \"constant\", true, false]\n", out
+
+    via_gem = IO.popen([RbConfig.ruby, "run", "-e", "gem 'ostruct'; require 'ostruct'; p [OpenStruct.new(x: 7).x, $LOADED_FEATURES.any? { |f| f.end_with?('/rubygems.rb') }]"], &:read)
+    assert_equal "[7, true]\n", via_gem
+
+    via_const = IO.popen([RbConfig.ruby, "run", "-e", "p [Gem::VERSION.is_a?(String), $LOADED_FEATURES.any? { |f| f.end_with?('/rubygems.rb') }]"], &:read)
+    assert_equal "[true, true]\n", via_const
   end
 
   def test_unicode_normalize_after_requiring_rubygems

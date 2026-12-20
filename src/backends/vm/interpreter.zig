@@ -1658,8 +1658,34 @@ pub const VM = struct {
             const kw_tail = (def.kind == .iseq or def.kind == .bmethod) and hasKeywordTail(ar);
             const block_kw_splat = def.kind == .block_call and kw_splat and blk_kw: {
                 const bar = method_mod.codeIseq(vm.ec.regs[lir.arg(0)]).cast(RISeq).arity;
-                break :blk_kw hasKeywordTail(bar) or bar.keywords() > 0;
+                break :blk_kw hasKeywordTail(bar) or bar.keywords() > 0 or bar.no_keywords;
             };
+
+            if (ar.no_keywords and kw_site != null) {
+                if (kw_splat) {
+                    const hash = self.get(self.given - 1);
+                    if (!hash.isHash()) {
+                        vm.ec.sp = self.sp;
+                        return vm.rt.raiseWith(vm.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
+                    }
+                    if (hash.cast(RHash).size() > 0) {
+                        vm.ec.sp = self.sp;
+                        return vm.rt.raiseWith(vm.rt.eArgumentError, "no keywords accepted");
+                    }
+                    self.given -= 1;
+                    if (self.sp > self.base_sp) {
+                        const over = overflowFor(self.given);
+                        self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
+                        self.sp = self.base_sp + over + 1;
+                        self.vm.ec.sp = self.sp;
+                    }
+                    kw_site = null;
+                    kw_splat = false;
+                } else if (CallInfo.kwNamesOf(kw_site.?).len > 0) {
+                    vm.ec.sp = self.sp;
+                    return vm.rt.raiseWith(vm.rt.eArgumentError, "no keywords accepted");
+                }
+            }
 
             if (kw_site != null and callee_kw.len == 0 and !kw_tail and !block_kw_splat and
                 (kw_splat or CallInfo.kwNamesOf(kw_site.?).len > 0))
@@ -1736,6 +1762,18 @@ pub const VM = struct {
         const iseq = method_mod.codeIseq(blk).cast(RISeq);
         const ar = iseq.arity;
         var cc: CallConv = .{ .vm = self, .base_sp = base_sp, .sp = sp, .given = @intCast(given_in) };
+        if (ar.no_keywords and kwsplat and cc.given > 0) {
+            const hash = cc.get(cc.given - 1);
+            if (!hash.isHash()) return self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
+            if (hash.cast(RHash).size() > 0) return self.rt.raiseWith(self.rt.eArgumentError, "no keywords accepted");
+            cc.given -= 1;
+            if (cc.sp > cc.base_sp) {
+                const over = CallConv.overflowFor(cc.given);
+                self.ec.stack[cc.base_sp + over] = Value.fromInt(@intCast(over));
+                cc.sp = cc.base_sp + over + 1;
+                self.ec.sp = cc.sp;
+            }
+        }
         if (hasKeywordTail(ar)) {
             if (lambda) {
                 const kw_count: usize = if (kwsplat) 1 else 0;
@@ -11489,11 +11527,13 @@ test "a method declaring more than 64 keywords is refused" {
     try testing.expectEqual(Value.fromInt(7), try evalSource(mem, "def t(" ++ params[0 .. params.len - ", k64: 64".len] ++ ") = k63\nt(k63: 7)"));
 }
 
-test "a block `next` this compiler cannot place yet is refused" {
+test "a block `next` with several values returns an Array" {
     const mem = testing.allocator;
 
-    // `next a, b` has to build the Array the block answers.
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "def one; yield 1; end; one { |x| next 1, 2 }"));
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+    const out = try vm.evalString(mem, "def one; yield 1; end; one { |x| next x, 2 }.inspect");
+    try testing.expectEqualStrings("[1, 2]", out.cast(RString).slice());
 }
 
 test "code Prism or the compiler rejects raises SyntaxError before any of it runs" {

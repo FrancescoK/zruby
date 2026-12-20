@@ -699,6 +699,7 @@ pub const RMethod = struct {
         const sym_keyreq = Value.fromSymbolId(try rt.intern("keyreq"));
         const sym_key = Value.fromSymbolId(try rt.intern("key"));
         const sym_keyrest = Value.fromSymbolId(try rt.intern("keyrest"));
+        const sym_nokey = Value.fromSymbolId(try rt.intern("nokey"));
         const sym_block = Value.fromSymbolId(try rt.intern("block"));
 
         const arity = seq.get().cast(RISeq).arity;
@@ -738,6 +739,8 @@ pub const RMethod = struct {
         if (arity.kw_rest) {
             try pushParam(rt, out.get(), sym_keyrest, localName(rt, seq.get(), local_idx));
             local_idx += 1;
+        } else if (arity.no_keywords) {
+            try pushParam(rt, out.get(), sym_nokey, null);
         }
         if (arity.has_block) try pushParam(rt, out.get(), sym_block, localName(rt, seq.get(), local_idx));
     }

@@ -387,6 +387,13 @@ pub const Process = struct {
         };
     }
 
+    pub fn enableLazyGems(self: *Process) !void {
+        const rt = self.runtime();
+        const fl_id = try rt.intern("FeatureLoader");
+        const fl = rt.mRubyVM.cast(@import("class.zig").RClass).constGet(fl_id).?;
+        _ = try rt.callRuby(fl, "enable_gems", &.{});
+    }
+
     pub fn expectISeqRaises(self: *Process, class: Value, code: Value) !*RException {
         try testing.expect(class.isHeapObject());
         // Held across `eval`: a by-value copy would go stale if the program relocates the
