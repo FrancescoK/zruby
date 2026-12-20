@@ -208,6 +208,7 @@ pub fn main(init: std.process.Init) !void {
 
     var ruby_version: []const u8 = "4.1.0";
     var patches: std.ArrayList(FilePatch) = .empty;
+    var exclude_prefixes: std.ArrayList([]const u8) = .empty;
     var seen_paths: std.StringHashMapUnmanaged(void) = .empty;
     const compressor = try scratch.create(lz4.Compressor);
     const release_hash = iseq_binary.computeTargetHashForTable(&primitive.base_table);
@@ -223,6 +224,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--exclude")) {
             const logical_path = args.next() orelse return error.InvalidArgs;
             try seen_paths.put(scratch, logical_path, {});
+        } else if (std.mem.eql(u8, arg, "--exclude-prefix")) {
+            const pfx = args.next() orelse return error.InvalidArgs;
+            try exclude_prefixes.append(scratch, pfx);
         } else if (std.mem.eql(u8, arg, "--patch")) {
             const logical_path = args.next() orelse return error.InvalidArgs;
             const needle = args.next() orelse return error.InvalidArgs;
@@ -284,6 +288,14 @@ pub fn main(init: std.process.Init) !void {
 
             for (rel_files.items) |rel| {
                 const logical_path = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ prefix, rel });
+                var excluded = false;
+                for (exclude_prefixes.items) |pfx| {
+                    if (std.mem.startsWith(u8, logical_path, pfx)) {
+                        excluded = true;
+                        break;
+                    }
+                }
+                if (excluded) continue;
                 const gop = try seen_paths.getOrPut(scratch, logical_path);
                 if (gop.found_existing) continue;
                 const raw = try dir.readFileAlloc(io, rel, scratch, .unlimited);

@@ -73,7 +73,7 @@ fn rbconfigSource(b: *std.Build, target: std.Build.ResolvedTarget, platform: Rub
     const teeny = it.next().?;
     const arch = b.fmt("{s}-{s}", .{ platform.cpu, platform.os });
     const unicode_emoji = unicode_version[0..std.mem.lastIndexOfScalar(u8, unicode_version, '.').?];
-    const zig = b.graph.zig_exe;
+    const zig = "zig";
     const dlext = switch (target.result.os.tag) {
         .macos => "bundle",
         .windows => "dll",
@@ -668,6 +668,19 @@ fn builtinsDataSource(
     });
     // `lib/prism/ffi.rb` belongs to the `prism` bundled gem below, not stdlib.
     run.addArgs(&.{ "--exclude", ruby_version ++ "/prism/ffi.rb" });
+    // Skip stdlib files we don't ship or that cannot load in ZRuby yet.
+    for ([_][]const u8{
+        ruby_version ++ "/bundler.rb",
+        ruby_version ++ "/bundled_gems.rb",
+        ruby_version ++ "/monitor.rb",
+        ruby_version ++ "/weakref.rb",
+        ruby_version ++ "/yaml.rb",
+    }) |p| run.addArgs(&.{ "--exclude", p });
+    for ([_][]const u8{
+        ruby_version ++ "/bundler/",
+        ruby_version ++ "/ruby/",
+        ruby_version ++ "/yaml/",
+    }) |pfx| run.addArgs(&.{ "--exclude-prefix", pfx });
     // ZRuby's own lib/ takes precedence over test/cruby/lib.
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("lib"));
