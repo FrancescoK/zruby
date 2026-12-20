@@ -1,2 +1,1 @@
-fails:Multiple assignment with a single splatted RHS value wraps the Object in an Array if #to_a returns nil
 fails:Instance variables global variable when global variable is uninitialized warns about accessing uninitialized global variable in verbose mode

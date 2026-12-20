@@ -1511,7 +1511,9 @@ pub const VM = struct {
                 while (extra.next() catch unreachable) |pair| {
                     if (declaredKeywordValue(callee_kw, pair.key) != null) continue;
                     if (!pair.key.isSymbol()) {
-                        return vm.rt.raiseWith(vm.rt.eNotImplementedError, "a non-Symbol key in `**` is not supported yet");
+                        var decl: [64]SymbolId = undefined;
+                        for (callee_kw, 0..) |n, j| decl[j] = n.toSymbolId();
+                        return vm.rt.raiseUnknownKeywordsIn(hash, decl[0..callee_kw.len]);
                     }
                     try unknown.append(vm.rt.mem, pair.key.toSymbolId());
                 }
@@ -1570,9 +1572,7 @@ pub const VM = struct {
                     var extra = h.ptr().iterator();
                     while (extra.next() catch unreachable) |pair| {
                         if (declaredKeywordId(decl, pair.key) != null) continue;
-                        if (!pair.key.isSymbol()) {
-                            return vm.rt.raiseWith(vm.rt.eNotImplementedError, "a non-Symbol key in `**` is not supported yet");
-                        }
+                        if (!pair.key.isSymbol()) return vm.rt.raiseUnknownKeywordsIn(h.get(), decl);
                         try unknown.append(vm.rt.mem, pair.key.toSymbolId());
                     }
                     return vm.rt.raiseUnknownKeywords(unknown.items);
@@ -12568,11 +12568,12 @@ test "the `**` shapes the calling convention cannot place yet are rejected" {
     }) |src| {
         _ = try vm.expectRaises(mem, vm.eTypeError(), src);
     }
+    // A key no keyword declares is unknown, whatever its type.
     for ([_][]const u8{
         "def foo(a: 1); a; end; foo(**{'x' => 1})",
         "def foo(a:, b:); end; foo(a: 1, **{'x' => 2})",
     }) |src| {
-        _ = try vm.expectRaises(mem, vm.eNotImplementedError(), src);
+        _ = try vm.expectRaises(mem, vm.eArgumentError(), src);
     }
 }
 

@@ -1,22 +1,3 @@
-fails:A method send with a single splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:A method send with a leading splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:A method send with a middle splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:A method send with a trailing splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An element assignment method send with a single splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An element assignment method send with a leading splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An element assignment method send with a middle splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An element assignment method send with a trailing splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An attribute assignment method send with a single splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An attribute assignment method send with a leading splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An attribute assignment method send with a middle splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:An attribute assignment method send with a trailing splatted Object argument wraps the argument in an Array if #to_a returns nil
-fails:A method assigns local variables from method parameters for definition 'def m(a:) a end'
-fails:A method assigns local variables from method parameters for definition 'def m(a, b:) [a, b] end'
-fails:A method assigns local variables from method parameters for definition 'def m(a, b: 1) [a, b] end'
-fails:A method assigns local variables from method parameters for definition 'def m(a=1, b:) [a, b] end'
-fails:A method assigns local variables from method parameters for definition 'def m(a=1, b: 2) [a, b] end'
-fails:A method assigns local variables from method parameters for definition 'def m(a:, b:) [a, b] end'
-fails:A method assigns local variables from method parameters for definition 'def m(a:, b: 1) [a, b] end'
 fails:warning about not used block argument warns when passing a block argument to a method that never uses it
 fails:warning about not used block argument warns when passing a block argument to a method that calls #block_given?
 fails:warning about not used block argument warns only once per call site

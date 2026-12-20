@@ -17,8 +17,8 @@ class RubyVM::FrozenCore
   end
 
   # Coerce a splat argument (`foo(*obj)`) to an Array, following the `to_a`
-  # rules: an object with `to_a` must return an Array, otherwise the value is
-  # wrapped in a one-element Array. `*nil` is empty without asking `nil.to_a`.
+  # rules: an object with `to_a` must return an Array or nil, otherwise the value
+  # is wrapped in a one-element Array. `*nil` is empty without asking `nil.to_a`.
   # @frozen
   #: (untyped) -> Array
   def coerce_to_a obj
@@ -28,6 +28,8 @@ class RubyVM::FrozenCore
       res = Primitive.send(obj, :to_a)
       if Primitive.rb_builtin_is_array(res)
         res
+      elsif nil.equal?(res)
+        [obj]
       else
         raise TypeError, "can't convert #{obj.class} to Array (#{obj.class}#to_a gives #{res.class})"
       end

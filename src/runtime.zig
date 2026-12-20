@@ -4259,6 +4259,29 @@ pub const Runtime = struct {
         });
     }
 
+    /// `raiseUnknownKeywords` for a `**` Hash, whose undeclared keys may be any
+    /// object and are shown by `inspect`.
+    pub fn raiseUnknownKeywordsIn(self: *Runtime, kw_hash: Value, declared: []const SymbolId) Error {
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.holdRef(kw_hash);
+        const keys_id = try self.intern("keys");
+        const inspect_id = try self.intern("inspect");
+        const keys = scope.holdRef(try self.funcall(held.get(), keys_id, &.{}));
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(self.mem);
+        var count: usize = 0;
+        for (0..keys.get().cast(RArray).len()) |i| {
+            const key = keys.get().cast(RArray).get(@intCast(i)) catch unreachable;
+            if (key.isSymbol() and std.mem.indexOfScalar(SymbolId, declared, key.toSymbolId()) != null) continue;
+            const shown = try self.funcall(key, inspect_id, &.{});
+            if (count > 0) try out.appendSlice(self.mem, ", ");
+            try out.appendSlice(self.mem, if (shown.isString()) shown.cast(RString).slice() else "?");
+            count += 1;
+        }
+        return self.raisef(self.eArgumentError, "unknown keyword{s}: {s}", .{ if (count == 1) "" else "s", out.items });
+    }
+
     /// Use this for anything user facing that wants to look at the class
     pub fn realClassOf(self: *const Runtime, v: Value) Value {
         var cls = self.classOf(v);

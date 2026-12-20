@@ -670,6 +670,14 @@ pub fn Hash(comptime K: type, comptime V: type, comptime KeyOps: type) type {
             return self.table.cast(StHash).num_entries;
         }
 
+        pub fn allSymbolKeys(self: *Self) bool {
+            var it = self.iterator();
+            while (it.next() catch unreachable) |pair| {
+                if (!pair.key.isSymbol()) return false;
+            }
+            return true;
+        }
+
         /// How many times the underlying table has been rebuilt (grown).
         pub fn rebuilds(self: *Self) usize {
             return self.table.cast(StHash).rebuilds_num;
@@ -1412,6 +1420,13 @@ pub fn primKwsplatMerge(rt: *Runtime, dst_arg: Value, src_arg: Value) Error!Valu
     const dst = scope.hold(RHash, dst_arg);
     const src = scope.hold(RHash, src_arg);
 
+    // Any other key may allocate or run Ruby on insert, which the walk below cannot
+    // survive, so those go through `merge`.
+    if (!dst.ptr().allSymbolKeys() or !src.ptr().allSymbolKeys()) {
+        const merge_id = try rt.intern("merge");
+        return rt.funcall(dst.get(), merge_id, &.{src.get()});
+    }
+
     // Sized for both sides before either is walked, so no insert below can grow the
     // table and move the entries a walk is reading.
     const out = scope.hold(RHash, try RHash.init(rt, dst.ptr().size() + src.ptr().size(), rt.cHash));
@@ -1420,9 +1435,6 @@ pub fn primKwsplatMerge(rt: *Runtime, dst_arg: Value, src_arg: Value) Error!Valu
         var it = from.iterator();
         // Neither side is modified here, so the walk cannot see a modification.
         while (it.next() catch unreachable) |pair| {
-            if (!pair.key.isSymbol()) {
-                return rt.raiseWith(rt.eNotImplementedError, "a non-Symbol key in `**` is not supported yet");
-            }
             try out.ptr().put(rt, pair.key, pair.value);
         }
     }
