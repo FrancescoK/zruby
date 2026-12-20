@@ -190,49 +190,6 @@ test "an identity hash observed before a GenCopy promotion survives it" {
     try std.testing.expectEqual(before_size + 8, object.sizeOf(v.get()));
 }
 
-test "MMTk honours a pin: the object keeps its address while its neighbours move" {
-    const proc = try Process.init(testing.allocator);
-    defer proc.deinit(testing.allocator);
-    const rt = proc.runtime();
-    const heap = rt.heap;
-
-    const scope = proc.newScope();
-    defer scope.release();
-    const pinned = scope.holdRef(try RString.init(rt, "pinned for native code", Value.absent));
-    const ordinary = scope.holdRef(try RString.init(rt, "ordinary", Value.absent));
-    try std.testing.expect(heap.pin(pinned.get()));
-    try std.testing.expect(heap.isPinned(pinned.get()));
-
-    const pinned_addr = pinned.get().raw();
-
-    // Enough garbage to drive real collections, including at least one full-heap
-    // one, so the pinned object is offered to the defrag path rather than merely
-    // left alone by an opportunistic nursery copy.
-    const filler = "churn";
-    const count = (mmtk.heap_size / RString.cellSize(filler.len)) * 2;
-    var i: usize = 0;
-    while (i < count) : (i += 1) {
-        _ = try RString.init(rt, filler, Value.absent);
-    }
-    proc.runtime().collectNow();
-    proc.runtime().collectNow();
-
-    // The address survived, and so did the object. Unlike the Zig collector's
-    // relocate-everything mode, Immix may legitimately leave the *unpinned* string
-    // where it is too — so the control here is the read-back, not a "did move"
-    // assertion the plan does not owe us.
-    try std.testing.expectEqual(pinned_addr, pinned.get().raw());
-    try std.testing.expect(heap.isPinned(pinned.get()));
-    try std.testing.expectEqualStrings("pinned for native code", pinned.get().cast(RString).slice());
-    try std.testing.expectEqualStrings("ordinary", ordinary.get().cast(RString).slice());
-
-    // Releasing reports that this call is what released it, and leaves the object
-    // ordinary again.
-    try std.testing.expect(heap.unpin(pinned.get()));
-    try std.testing.expect(!heap.unpin(pinned.get()));
-    try std.testing.expect(!heap.isPinned(pinned.get()));
-}
-
 /// Payload for the finalization test below. A process-global counter because the
 /// `free` callback is a bare C function pointer with nowhere to put a context —
 /// the same reason `rootWalk` is a global.

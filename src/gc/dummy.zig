@@ -72,9 +72,6 @@ const Space = struct {
     starts: Bits,
     /// During a collection: the cells whose first word now holds their new address.
     forwarded: Bits,
-    /// Kept after a collection for the pinned cells in it. Nothing is allocated here,
-    /// `starts` marks only those cells, and their extents are in `Gc.pinned_cells`.
-    retained: bool = false,
 
     fn create(mem: std.mem.Allocator, words: usize) !*Space {
         const space = try mem.create(Space);
@@ -114,7 +111,7 @@ const Space = struct {
         return i < self.hp and self.starts.isSet(i);
     }
 
-    /// Words from the cell at `i` to the next one. Not for a retained space.
+    /// Words from the cell at `i` to the next one.
     fn extent(self: *const Space, i: usize) usize {
         return self.starts.next(i + 1, self.hp) - i;
     }
@@ -157,9 +154,6 @@ fn monotonicNs() u64 {
 /// interior slice held across an allocation reads a poisoned old copy instead of a
 /// plausible stale one. That hostility is the point. This collector's job is to
 /// falsify the VM's rooting discipline, not to model what MMTk will actually run.
-///
-/// Pinned cells stay put. The space holding one is kept, unallocatable, until no
-/// pinned cell in it survives.
 pub const Gc = struct {
     pub const heap_growth: usize = 2;
 
@@ -173,7 +167,7 @@ pub const Gc = struct {
     /// A condemned space, poisoned, waiting to be the next to-space.
     spare: ?*Space = null,
     /// Spaces condemned along with `to` at the next collection: ones that filled up
-    /// before a collection could make room, and retained ones.
+    /// before a collection could make room.
     old: std.ArrayList(*Space) = .empty,
     /// The least a new to-space gets: the live words times `heap_growth`, so
     /// amortized GC cost stays proportional to live size.
@@ -230,24 +224,12 @@ pub const Gc = struct {
     /// overwrite: a raw `slot.* =` changes the value without updating this table.
     sanctioned: std.AutoHashMapUnmanaged(usize, u64) = .empty,
 
-    /// Side metadata: the address of every pinned object — "do not relocate this".
-    /// The counterpart to MMTk's `LOCAL_PINNING_BIT_SPEC`, which is likewise on the
-    /// side. Not cleared between collections: a pin outlives the cycle that observed
-    /// it, and is dropped only by `unpin` or by the cell dying.
-    pins: std.AutoHashMapUnmanaged(usize, void) = .empty,
-    /// The pinned cells that survived the last collection, and each one's words.
-    pinned_cells: std.AutoHashMapUnmanaged(usize, usize) = .empty,
-    /// The same, for the collection under way.
-    pinned_next: std.AutoHashMapUnmanaged(usize, usize) = .empty,
-    /// Pinned cells reached but not yet scanned. They are not in to-space, so the
-    /// Cheney scan never gets to them.
-    worklist: std.ArrayList(Value) = .empty,
     /// The weak slots of every cell scanned this cycle (`object.forEachWeakReference`),
     /// cleared or repointed once the trace is done.
     weak_slots: std.ArrayList(*Value) = .empty,
     /// Every cell given to `registerFinalizer` and not yet finalized.
     finalizable: std.ArrayList(Value) = .empty,
-    /// Guards `finalizable`, `pins`, and `sanctioned` against Ractors updating them
+    /// Guards `finalizable` and `sanctioned` against Ractors updating them
     /// at once. Nothing under it allocates on the Ruby heap or reaches a safepoint,
     /// so a collection never waits on it.
     side_lock: std.atomic.Mutex = .unlocked,
@@ -338,30 +320,6 @@ pub const Gc = struct {
 
     fn lockSide(self: *Gc) void {
         while (!self.side_lock.tryLock()) std.Thread.yield() catch {};
-    }
-
-    /// Forbid relocation of `obj` until `unpin`. Returns true when this call is what
-    /// pinned it — see `Heap.pin` for the contract the two backends share.
-    pub fn pin(self: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        self.lockSide();
-        defer self.side_lock.unlock();
-        const gop = self.pins.getOrPut(self.backing, obj.raw()) catch @panic("GC OOM");
-        return !gop.found_existing;
-    }
-
-    pub fn unpin(self: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        self.lockSide();
-        defer self.side_lock.unlock();
-        return self.pins.remove(obj.raw());
-    }
-
-    pub fn isPinned(self: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        self.lockSide();
-        defer self.side_lock.unlock();
-        return self.pins.contains(obj.raw());
     }
 
     fn Walker(comptime T: type) type {
@@ -520,7 +478,7 @@ pub const Gc = struct {
         return self.live_cells;
     }
 
-    /// Whether a cell starts at `v`'s address. Every collection moves every unpinned
+    /// Whether a cell starts at `v`'s address. Every collection moves every
     /// survivor, so a `Value` held across one in a Zig local reads as not live.
     /// Zig-collector only — MMTk owns liveness and exposes none.
     pub fn isLive(self: *const Gc, v: Value) bool {
@@ -548,10 +506,6 @@ pub const Gc = struct {
         if (self.spare) |space| space.destroy(self.backing);
         for (self.old.items) |space| space.destroy(self.backing);
         self.old.deinit(self.backing);
-        self.pins.deinit(self.backing);
-        self.pinned_cells.deinit(self.backing);
-        self.pinned_next.deinit(self.backing);
-        self.worklist.deinit(self.backing);
         self.weak_slots.deinit(self.backing);
         self.sanctioned.deinit(self.backing);
         mem.destroy(self);
@@ -561,11 +515,6 @@ pub const Gc = struct {
     fn condemnedSpaceOf(self: *const Gc, addr: usize) ?*Space {
         for (self.old.items) |space| if (space.holdsCell(addr)) return space;
         return null;
-    }
-
-    fn extentOf(self: *const Gc, space: *const Space, i: usize) usize {
-        if (space.retained) return self.pinned_cells.get(space.cell(i).raw()).?;
-        return space.extent(i);
     }
 
     /// Wingo's `visit_field`: point `slot` at its cell's copy, copying it first if
@@ -602,14 +551,13 @@ pub const Gc = struct {
             slot.* = Value.fromRaw(space.words[i]);
             return;
         }
-        if (self.pins.contains(addr)) return self.keepPinned(space, i);
         slot.* = self.copy(space, i);
     }
 
     fn copy(self: *Gc, space: *Space, i: usize) Value {
         const old = space.cell(i);
         if (self.gc_verify_barriers) self.verifyEdges(old);
-        const n = self.extentOf(space, i);
+        const n = space.extent(i);
         std.debug.assert(object.sizeOf(old) <= n * @sizeOf(u64));
         // One word longer if this object owes an identity hash: the value the
         // mutator saw came from the old address, so the move is the last chance to
@@ -626,18 +574,7 @@ pub const Gc = struct {
         return new;
     }
 
-    /// A pinned cell stays where it is and is scanned from the worklist instead.
-    fn keepPinned(self: *Gc, space: *Space, i: usize) void {
-        const obj = space.cell(i);
-        const gop = self.pinned_next.getOrPut(self.backing, obj.raw()) catch @panic("GC OOM");
-        if (gop.found_existing) return;
-        gop.value_ptr.* = self.extentOf(space, i);
-        if (self.gc_verify_barriers) self.verifyEdges(obj);
-        self.live_cells += 1;
-        self.worklist.append(self.backing, obj) catch @panic("GC OOM");
-    }
-
-    /// Wingo's `process`: forward every reference a copied or pinned cell holds.
+    /// Wingo's `process`: forward every reference a copied cell holds.
     fn scan(self: *Gc, obj: Value) void {
         self.scanning = obj;
         defer self.scanning = Value.absent;
@@ -655,7 +592,6 @@ pub const Gc = struct {
         const space = self.condemnedSpaceOf(v.raw()) orelse return null;
         const i = space.indexOf(v.raw());
         if (space.forwarded.isSet(i)) return Value.fromRaw(space.words[i]);
-        if (self.pinned_next.contains(v.raw())) return v;
         return null;
     }
 
@@ -735,23 +671,17 @@ pub const Gc = struct {
         const before = self.live_cells;
         self.flip();
 
-        self.worklist.clearRetainingCapacity();
         self.weak_slots.clearRetainingCapacity();
-        self.pinned_next.clearRetainingCapacity();
 
         roots.forEachRoot(self, forward);
 
         // The Cheney scan: copies land at `to.hp`, so everything between `next` and
         // it is copied but not yet scanned.
         var next: usize = 0;
-        while (true) {
-            if (next < self.to.hp) {
-                const n = self.to.extent(next);
-                self.scan(self.to.cell(next));
-                next += n;
-            } else if (self.worklist.pop()) |obj| {
-                self.scan(obj);
-            } else break;
+        while (next < self.to.hp) {
+            const n = self.to.extent(next);
+            self.scan(self.to.cell(next));
+            next += n;
         }
         // Not generational: every collection is the whole heap.
         sampler.gcTraced(true);
@@ -807,28 +737,13 @@ pub const Gc = struct {
     }
 
     /// Poison every condemned space, so a pointer the VM failed to re-derive reads as
-    /// obvious garbage rather than as a plausible stale copy. One holding a pinned
-    /// survivor is kept with only those cells intact; one of the rest becomes the
+    /// obvious garbage rather than as a plausible stale copy. One of them becomes the
     /// spare.
     fn releaseCondemned(self: *Gc) void {
-        // Pins on dead cells go, or a stale entry would pin whatever new object
-        // landed on a recycled address.
-        self.pins.clearRetainingCapacity();
-        var it = self.pinned_next.keyIterator();
-        while (it.next()) |addr| self.pins.put(self.backing, addr.*, {}) catch @panic("GC OOM");
-
-        var keep: usize = 0;
         for (self.old.items) |space| {
-            if (self.holdsPinnedSurvivor(space)) {
-                self.retainForPins(space);
-                self.old.items[keep] = space;
-                keep += 1;
-                continue;
-            }
             @memset(space.words[0..space.hp], poison);
             space.starts.clear(space.hp);
             space.hp = 0;
-            space.retained = false;
             if (self.spare) |spare| {
                 if (spare.words.len >= space.words.len) {
                     space.destroy(self.backing);
@@ -838,34 +753,7 @@ pub const Gc = struct {
             }
             self.spare = space;
         }
-        self.old.shrinkRetainingCapacity(keep);
-        std.mem.swap(std.AutoHashMapUnmanaged(usize, usize), &self.pinned_cells, &self.pinned_next);
-    }
-
-    fn holdsPinnedSurvivor(self: *const Gc, space: *const Space) bool {
-        var it = self.pinned_next.keyIterator();
-        while (it.next()) |addr| {
-            if (addr.* >= space.base() and addr.* < space.base() + space.words.len * @sizeOf(u64)) return true;
-        }
-        return false;
-    }
-
-    /// Poison every cell in `space` but its pinned survivors, which stay its only cells.
-    fn retainForPins(self: *Gc, space: *Space) void {
-        var at = space.starts.next(0, space.hp);
-        while (at < space.hp) {
-            const following = space.starts.next(at + 1, space.hp);
-            const addr = space.cell(at).raw();
-            if (!self.pinned_next.contains(addr)) {
-                // A retained space's gaps are poisoned already; its cells are only
-                // as long as `pinned_cells` says.
-                const end = if (space.retained) at + self.pinned_cells.get(addr).? else following;
-                @memset(space.words[at..end], poison);
-                space.starts.unset(at);
-            }
-            at = following;
-        }
-        space.retained = true;
+        self.old.clearRetainingCapacity();
     }
 };
 
@@ -1517,180 +1405,4 @@ test "a module reachable only through an iclass survives a collection, splice an
     // And the real superclass is still behind the splice.
     try testing.expect(gc.isLive(moved_ic.cast(RClass).super));
     try testing.expectEqual(moved_ic.cast(RClass).super, moved_cls.superclassOf());
-}
-
-test "a pinned object keeps its address through a collection that moves everything else" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
-    defer proc.deinit(testing.allocator);
-    const rt = proc.runtime();
-    const heap = rt.heap;
-    const gc = heap.gc;
-
-    const scope = proc.newScope();
-    defer scope.release();
-
-    // Two survivors reachable the same way, differing only in the pin. The
-    // unpinned one is the control: it *must* move, and a test where nothing moved
-    // would prove nothing.
-    const pinned = scope.holdRef(try RString.init(rt, "native code holds this", Value.absent));
-    const loose = scope.holdRef(try RString.init(rt, "ordinary", Value.absent));
-    try testing.expect(heap.pin(pinned.get()));
-    try testing.expect(heap.isPinned(pinned.get()));
-
-    const pinned_addr = pinned.get().raw();
-    const loose_addr = loose.get().raw();
-
-    _ = gc.collect(heap, proc.getVm());
-
-    try testing.expectEqual(pinned_addr, pinned.get().raw());
-    try testing.expect(loose.get().raw() != loose_addr);
-    try testing.expect(!gc.isLive(Value.fromRaw(loose_addr)));
-
-    // Not merely unmoved — still the object, still readable, and still a cell the
-    // collector tracks, though everything around it in its space was poisoned.
-    try testing.expect(gc.isLive(pinned.get()));
-    try testing.expectEqualStrings("native code holds this", pinned.get().cast(RString).slice());
-
-    // Pinned again through a second collection, from a retained space this time.
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expectEqual(pinned_addr, pinned.get().raw());
-    try testing.expectEqualStrings("native code holds this", pinned.get().cast(RString).slice());
-
-    // Unpinning releases it: the very next collection relocates it like anything
-    // else, which is what makes a scoped pin around a native call sound.
-    try testing.expect(heap.unpin(pinned.get()));
-    try testing.expect(!heap.isPinned(pinned.get()));
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expect(pinned.get().raw() != pinned_addr);
-    try testing.expectEqualStrings("native code holds this", pinned.get().cast(RString).slice());
-    try testing.expectEqual(0, gc.old.items.len);
-}
-
-test "every pinned cell in a space stays put, and the dead ones around them are poisoned" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
-    defer proc.deinit(testing.allocator);
-    const rt = proc.runtime();
-    const heap = rt.heap;
-    const gc = heap.gc;
-
-    const scope = proc.newScope();
-    defer scope.release();
-
-    // Allocated back to back, so all four share a space.
-    const a = scope.holdRef(try RString.init(rt, "first pinned", Value.absent));
-    const dead = try RString.init(rt, "between them", Value.absent);
-    const b = scope.holdRef(try RString.init(rt, "second pinned", Value.absent));
-    const loose = scope.holdRef(try RString.init(rt, "loose", Value.absent));
-    try testing.expect(heap.pin(a.get()));
-    try testing.expect(heap.pin(b.get()));
-    const a_addr = a.get().raw();
-    const b_addr = b.get().raw();
-
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expectEqual(a_addr, a.get().raw());
-    try testing.expectEqual(b_addr, b.get().raw());
-    try testing.expect(!gc.isLive(dead));
-    try testing.expectEqual(0xAAAA_AAAA_AAAA_AAAA, @as(*const u64, @ptrFromInt(dead.raw())).*);
-
-    // Dropping one pin moves only that cell; the other keeps the space.
-    try testing.expect(heap.unpin(a.get()));
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expect(a.get().raw() != a_addr);
-    try testing.expectEqual(b_addr, b.get().raw());
-    try testing.expect(!gc.isLive(Value.fromRaw(a_addr)));
-    try testing.expectEqual(1, gc.old.items.len);
-
-    try testing.expectEqualStrings("first pinned", a.get().cast(RString).slice());
-    try testing.expectEqualStrings("second pinned", b.get().cast(RString).slice());
-    try testing.expectEqualStrings("loose", loose.get().cast(RString).slice());
-
-    try testing.expect(heap.unpin(b.get()));
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expectEqual(0, gc.old.items.len);
-    try testing.expectEqualStrings("second pinned", b.get().cast(RString).slice());
-}
-
-test "pinning is a bit, not a count, and is not rooting" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
-    defer proc.deinit(testing.allocator);
-    const rt = proc.runtime();
-    const heap = rt.heap;
-    const gc = heap.gc;
-
-    const doomed = blk: {
-        const scope = proc.newScope();
-        defer scope.release();
-        const v = scope.holdRef(try RString.init(rt, "pinned", Value.absent));
-
-        // The return value is the whole nesting protocol: the second pin reports that
-        // it changed nothing, so a caller knows it does not own the unpin.
-        try testing.expect(heap.pin(v.get()));
-        try testing.expect(!heap.pin(v.get()));
-        try testing.expect(heap.unpin(v.get()));
-        try testing.expect(!heap.unpin(v.get()));
-        try testing.expect(!heap.isPinned(v.get()));
-
-        // Re-pin, then drop the only root by leaving the scope.
-        try testing.expect(heap.pin(v.get()));
-        break :blk v.get().raw();
-    };
-
-    // A pin does not keep anything alive: pinned and named by no root, it is reclaimed
-    // — an address promise, not a liveness one.
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expect(!gc.isLive(Value.fromRaw(doomed)));
-}
-
-test "reclaiming a pinned cell retires its pin, so a recycled address is not pinned" {
-    // The hazard a side table has and a header bit does not: the bit dies with the
-    // cell, an entry keyed on the address does not, and to-space is reused.
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
-    defer proc.deinit(testing.allocator);
-    const rt = proc.runtime();
-    const heap = rt.heap;
-    const gc = heap.gc;
-
-    const addr = blk: {
-        const scope = proc.newScope();
-        defer scope.release();
-        const doomed = scope.holdRef(try RString.init(rt, "doomed", Value.absent));
-        try testing.expect(heap.pin(doomed.get()));
-        break :blk doomed.get().raw();
-    };
-
-    // Rooted by nothing: reclaimed, the pin retired with it, and its space not kept.
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expect(!gc.isLive(Value.fromRaw(addr)));
-    try testing.expectEqual(0, gc.pins.count());
-    try testing.expectEqual(0, gc.old.items.len);
-
-    const scope = proc.newScope();
-    defer scope.release();
-    const reused = scope.holdRef(try RString.init(rt, "reused", Value.absent));
-    try testing.expect(!heap.isPinned(reused.get()));
-
-    const reused_before = reused.get().raw();
-    _ = gc.collect(heap, proc.getVm());
-    try testing.expect(reused.get().raw() != reused_before);
-    try testing.expectEqualStrings("reused", reused.get().cast(RString).slice());
-}
-
-test "an identity hash observed on a pinned object stays derived from its address" {
-    const proc = try Process.initWithGc(testing.allocator, try plainGc());
-    defer proc.deinit(testing.allocator);
-
-    const v = try proc.newString("hashed and pinned");
-    try testing.expect(proc.runtime().heap.pin(v));
-    const before = object.identityHash(v);
-
-    var slots = [_]Value{v};
-    var roots = Roots{ .slots = &slots };
-    _ = proc.runtime().heap.gc.collect(proc.runtime().heap, &roots);
-
-    // The hash-materializing path (`needsHashField` -> grow by a word) only runs on
-    // a copy, and a pinned object is never copied. So the hash keeps coming from the
-    // address — which is exactly as stable as the pin, and the cell never grew.
-    try testing.expectEqual(v, slots[0]);
-    try testing.expectEqual(before, object.identityHash(slots[0]));
-    try testing.expectEqual(RString.cellSize("hashed and pinned".len), object.sizeOf(slots[0]));
 }

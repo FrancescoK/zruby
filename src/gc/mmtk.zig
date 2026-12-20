@@ -214,22 +214,6 @@ pub const Gc = struct {
         std.debug.assert(obj.isHeapObject());
         mmtk.registerFinalizer(obj.raw());
     }
-
-    /// Forbid relocation of `obj`. See `Heap.pin`.
-    pub fn pin(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.pin(obj.raw());
-    }
-
-    pub fn unpin(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.unpin(obj.raw());
-    }
-
-    pub fn isPinned(_: *Gc, obj: Value) bool {
-        std.debug.assert(obj.isHeapObject());
-        return mmtk.isPinned(obj.raw());
-    }
 };
 
 /// MMTk root registration. The collector runs on a GC worker thread and asks the
