@@ -279,4 +279,43 @@ class MatchData
       Primitive.rb_match_slice(self, Primitive.coerce_to(index, :long), Primitive.coerce_to(length, :long))
     end
   end
+
+  # @frozen
+  #: () -> String
+  def inspect
+    group_names = []
+    regexp.named_captures.each { |name, groups| groups.each { |g| group_names[g] = name } }
+    out = +"#<MatchData "
+    out << self[0].inspect
+    i = 1
+    n = size
+    while i < n
+      out << " " << (group_names[i] || i.to_s) << ":" << self[i].inspect
+      i += 1
+    end
+    out << ">"
+  end
+
+  # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    return false unless ::MatchData === other
+    return false unless string == other.string && regexp == other.regexp
+    n = size
+    return false unless n == other.size
+    i = 0
+    while i < n
+      return false unless byteoffset(i) == other.byteoffset(i)
+      i += 1
+    end
+    true
+  end
+  alias eql? ==
+
+  # @frozen
+  #: () -> Integer
+  def hash
+    [regexp, string, byteoffset(0)].hash
+  end
 end
