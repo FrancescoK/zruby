@@ -79,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
             std.mem.eql(u8, first, "--help") or
             std.mem.eql(u8, first, "--version") or
             (dump_symbols and std.mem.eql(u8, first, "--dump-symbols")) or
-            (std.mem.eql(u8, first, "-v") and peek.next() == null);
+            ((std.mem.eql(u8, first, "-v") or std.mem.eql(u8, first, "-vv")) and peek.next() == null);
         if (!is_subcommand and !is_top_flag) {
             return runMain(init.io, init.gpa, init.minimal.environ, &iter, false);
         }
@@ -107,7 +107,7 @@ pub fn main(init: std.process.Init) !void {
     // with `$VERBOSE` on, `run` takes its own `-v` (see `runMain`). The same string
     // is `RUBY_DESCRIPTION` in-language.
     if (res.args.version != 0)
-        return printVersion(init.io);
+        return printVersion(init.io, res.args.version >= 2);
 
     if (comptime dump_symbols) {
         if (res.args.@"dump-symbols" != 0)
@@ -455,11 +455,11 @@ fn dumpSymbols(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ)
     try w.flush();
 }
 
-fn printVersion(io: std.Io) !void {
+fn printVersion(io: std.Io, verbose: bool) !void {
     var buf: [256]u8 = undefined;
     var fw = std.Io.File.stdout().writerStreaming(io, &buf);
     const w = &fw.interface;
-    try w.writeAll(version.description);
+    try w.writeAll(if (verbose) version.verbose_description else version.description);
     try w.writeAll("\n");
     try w.flush();
 }
@@ -562,7 +562,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // through to run it below, verbosely. Done before requiring a source and before
     // standing up the VM, since neither is needed just to print the version.
     if (res.args.verbose != 0 and !have_program)
-        return printVersion(io);
+        return printVersion(io, res.args.verbose >= 2);
 
     if (!have_program) return error.MissingFile;
 
@@ -651,7 +651,7 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
     // with `$VERBOSE` true (its boot default is false). Ordered before `eval` so the
     // banner precedes any output the program itself produces.
     if (res.args.verbose != 0) {
-        try printVersion(io);
+        try printVersion(io, false);
         try vm.globalSet(try vm.intern("$VERBOSE"), Value.qtrue);
     }
     if (warn_level) |level| try vm.globalSet(try vm.intern("$VERBOSE"), level);

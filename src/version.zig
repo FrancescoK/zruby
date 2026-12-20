@@ -35,10 +35,22 @@ pub const copyright = std.fmt.comptimePrint("{s} - Copyright (C) 2024-{s} Aaron 
 /// The Zig toolchain this binary was built with.
 pub const zig_version = builtin.zig_version_string;
 
+pub const optimize_mode = switch (builtin.mode) {
+    .debug => "Debug",
+    .safe => "ReleaseSafe",
+    .fast => "ReleaseFast",
+    .small => "ReleaseSmall",
+};
+
 /// The full one-line banner, matching CRuby's `ruby -v` / `RUBY_DESCRIPTION`
-/// shape: `<engine> <version> (<date> <branch> <rev>) [<platform>]`, with the
-/// building Zig version appended (ZRuby-specific, no CRuby counterpart).
+/// shape: `<engine> <version> (<date> <branch> <rev>) [<platform>]`.
 pub const description = std.fmt.comptimePrint(
-    "{s} {s} ({s} {s} {s}) [{s}] +zig {s}",
-    .{ engine, version, build_options.git_date, build_options.git_branch, build_options.git_rev, platform, zig_version },
+    "{s} {s} ({s} {s} {s}) [{s}]",
+    .{ engine, version, build_options.git_date, build_options.git_branch, build_options.git_rev, platform },
+);
+
+/// Multi-line build details for `zruby -vv`.
+pub const verbose_description = std.fmt.comptimePrint(
+    "{s}\nzig: {s}\ngc: {s}\noptimize: {s}",
+    .{ description, zig_version, @tagName(build_options.gc_backend), optimize_mode },
 );
