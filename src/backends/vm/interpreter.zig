@@ -1755,8 +1755,9 @@ pub const VM = struct {
     /// method's, a proc's the forgiving way, one Array spread over its parameters and
     /// any missing ones nil. Shared by `yield` and `Proc#call`. It may allocate, so
     /// the caller reloads its views after.
-    fn bindBlockArgs(self: *VM, base_sp: usize, sp: usize, blk: Value, lambda: bool, given_in: usize, kwsplat: bool) RtError!CallConv {
+    fn bindBlockArgs(self: *VM, base_sp: usize, sp: usize, blk_in: Value, lambda: bool, given_in: usize, kwsplat: bool) RtError!CallConv {
         const regs = &self.ec.regs;
+        const blk = if (!lambda and given_in == 1 and !kwsplat) try self.blockToAry(blk_in) else blk_in;
         const iseq = method_mod.codeIseq(blk).cast(RISeq);
         const ar = iseq.arity;
         var cc: CallConv = .{ .vm = self, .base_sp = base_sp, .sp = sp, .given = @intCast(given_in) };
@@ -1882,7 +1883,11 @@ pub const VM = struct {
 
         const callee_slots = ar.argc() - 1;
         if (callee_slots > CallConv.window and !cc.restOwnsRun(ar)) try cc.setCalleeSlots(callee_slots);
-        cc.fill(cc.given, ar.required, .qnil);
+        // The prologue pops posts off the end of the rest, so a short proc call is
+        // padded past them: the missing ones are the trailing posts.
+        const min: usize = if (ar.has_rest and ar.post > 0 and !cc.rest_prebuilt) ar.minPositional() else ar.required;
+        cc.fill(cc.given, min, .qnil);
+        if (cc.given < min) cc.given = @intCast(min);
         return cc;
     }
 
@@ -1956,15 +1961,47 @@ pub const VM = struct {
         };
     }
 
-    fn blockAutosplatLen(ar: Arity, only: Value) ?usize {
-        if (!only.isLayout(.array)) return null;
+    fn blockAutosplats(ar: Arity) bool {
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
             ar.post == 0 and !ar.has_rest and ar.keywords() == 0;
-        if (!wants_many or ambiguous) return null;
+        if (!wants_many or ambiguous) return false;
         // One positional beside keywords keeps the Array whole.
-        if ((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1) return null;
+        return !((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1);
+    }
+
+    fn blockAutosplatLen(ar: Arity, only: Value) ?usize {
+        if (!only.isLayout(.array) or !blockAutosplats(ar)) return null;
         return only.cast(RArray).len();
+    }
+
+    /// A proc's one argument, when it would spread but isn't an Array, goes through
+    /// `to_ary` first. That runs Ruby, so the registers the call sites read back are
+    /// saved around it. Returns `blk`, which may have moved.
+    fn blockToAry(self: *VM, blk: Value) RtError!Value {
+        const regs = &self.ec.regs;
+        const ar = method_mod.codeIseq(blk).cast(RISeq).arity;
+        if (regs[lir.arg(1)].isLayout(.array) or !blockAutosplats(ar)) return blk;
+
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const held_blk = scope.holdRef(blk);
+        const recv = scope.holdRef(regs[lir.arg(0)]);
+        const transfer = scope.holdRef(regs[lir.blk_transfer]);
+        const only = scope.holdRef(regs[lir.arg(1)]);
+        const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+        const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
+        if (res != Value.absent and !res.isNil()) {
+            if (!res.isLayout(.array)) {
+                const cls = self.rt.nameOfClassOf(only.get());
+                return self.rt.raisef(self.rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{ cls, cls, self.rt.nameOfClassOf(res) });
+            }
+            only.set(res);
+        }
+        regs[lir.arg(0)] = recv.get();
+        regs[lir.blk_transfer] = transfer.get();
+        regs[lir.arg(1)] = only.get();
+        return held_blk.get();
     }
 
     fn hasOptionalTail(ar: Arity) bool {

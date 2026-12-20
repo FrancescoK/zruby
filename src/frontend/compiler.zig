@@ -2572,11 +2572,22 @@ pub const Compiler = struct {
             }
             if (splat) {
                 var flags: ir.CallFlags = .{};
-                params = try cc.compileArgumentsFrom(scope, argnode, &flags, 0, null);
+                // A block call has no keyword names, so trailing keywords go on the
+                // splat Array as one Hash.
+                const kw_hash = c.PM_NODE_TYPE(args[arg_size - 1]) == c.PM_KEYWORD_HASH_NODE;
+                var positional = argnode.*;
+                if (kw_hash) positional.arguments.size -= 1;
+                params = try cc.compileArgumentsFrom(scope, &positional, &flags, 0, null);
                 if (flags.has_forward) {
                     return cc.notImplemented(@ptrCast(node), "`yield` with forwarding arguments");
                 }
                 kwsplat = flags.has_kwsplat;
+                if (kw_hash) {
+                    const hash = try cc.compileNode(scope, args[arg_size - 1]);
+                    const push = comptime primitive.indexOf(&primitive.table, "rb_builtin_ary_push").?;
+                    _ = try scope.pushInvokeBuiltin(push, "rb_builtin_ary_push", &.{ params.items[params.items.len - 1], hash });
+                    kwsplat = true;
+                }
             } else {
                 for (args) |arg| {
                     if (c.PM_NODE_TYPE(arg) == c.PM_KEYWORD_HASH_NODE) {
