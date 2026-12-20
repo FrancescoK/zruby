@@ -1758,13 +1758,11 @@ pub const Runtime = struct {
 
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const raw_dir = std.fmt.bufPrint(&buf, "{s}/lib/zruby/{s}", .{ prefix, version.ruby_version }) catch return;
-        var path_z: [std.fs.max_path_bytes]u8 = undefined;
         var real_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const dir: []const u8 = if (raw_dir.len < path_z.len) blk: {
-            @memcpy(path_z[0..raw_dir.len], raw_dir);
-            path_z[raw_dir.len] = 0;
-            break :blk if (std.c.realpath(@ptrCast(&path_z), &real_buf)) |p| std.mem.span(p) else raw_dir;
-        } else raw_dir;
+        const dir: []const u8 = if (std.Io.Dir.cwd().realPathFile(io, raw_dir, &real_buf)) |len|
+            real_buf[0..len]
+        else |_|
+            raw_dir;
 
         if (std.fs.path.dirname(dir)) |lib_prefix| {
             if (self.shared.lib_prefix) |old| self.mem.free(old);
