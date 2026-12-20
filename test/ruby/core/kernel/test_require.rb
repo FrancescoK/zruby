@@ -72,21 +72,36 @@ class TestKernelRequire < ZRuby::TestCase
     assert "é".unicode_normalized?(:nfc)
   end
 
+  # Keep in-process RubyGems loading isolated in subprocesses so tests that assume
+  # pre-RubyGems boot state remain independent of alphabetical test order.
   def test_embedded_bundled_gems_specs_and_overrides
-    spec = Gem::Specification.find_by_name("ostruct")
-    refute_predicate spec, :default_gem?
-    assert spec.contains_requirable_file?("ostruct")
-    refute File.exist?(spec.loaded_from)
+    in_proc = IO.popen(
+      [RbConfig.ruby, "run", "-e", <<~RUBY],
+        stub = Gem::Specification.stubs_for("ostruct").first
+        spec = stub.spec
+        raise "default" if spec.default_gem?
+        raise "file" unless spec.contains_requirable_file?("ostruct")
+        raise "exists" if File.exist?(spec.loaded_from)
 
-    gem "ostruct", ">= 0.6"
-    require "ostruct"
-    assert_equal spec.version, Gem.loaded_specs["ostruct"].version
-    assert_equal 1, OpenStruct.new(a: 1).a
+        gem "ostruct", ">= 0.6"
+        require "ostruct"
+        raise "version" unless spec.version == Gem.loaded_specs["ostruct"].version
+        raise "loaded_spec" unless stub.spec.equal?(Gem.loaded_specs["ostruct"])
+        raise "val" unless OpenStruct.new(a: 1).a == 1
+
+        require "tmpdir"
+        Dir.mktmpdir do |dir|
+          raise "isolated" unless Gem::SpecificationRecord.from_path(dir).stubs.reject(&:default_gem?).empty?
+        end
+        puts "ok"
+      RUBY
+      err: [:child, :out],
+      &:read
+    )
+    assert $?.success?, "embedded bundled gems check failed: #{in_proc}"
+    assert_equal "ok\n", in_proc
 
     Dir.mktmpdir do |dir|
-      # Isolated records outside Gem.default_dir do not include embedded bundled gems.
-      assert_equal [], Gem::SpecificationRecord.from_path(dir).stubs.reject(&:default_gem?)
-
       # A newer gem installed on disk overrides the embedded bundled gem.
       Dir.mkdir(File.join(dir, "specifications"))
       Dir.mkdir(File.join(dir, "gems"))
@@ -104,8 +119,9 @@ class TestKernelRequire < ZRuby::TestCase
         end
       RUBY
 
+      default_dir = IO.popen([RbConfig.ruby, "run", "-e", "print Gem.default_dir"], &:read)
       out = IO.popen(
-        { "GEM_HOME" => dir, "GEM_PATH" => "#{dir}:#{Gem.default_dir}" },
+        { "GEM_HOME" => dir, "GEM_PATH" => "#{dir}:#{default_dir}" },
         [RbConfig.ruby, "run", "-e", 'require "ostruct"; p [Gem.loaded_specs["ostruct"].version.to_s, OSTRUCT_OVERRIDE]'],
         &:read
       )

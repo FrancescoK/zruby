@@ -1765,8 +1765,9 @@ pub const Runtime = struct {
             raw_dir;
 
         if (std.fs.path.dirname(dir)) |lib_prefix| {
+            const new_prefix = try self.mem.dupe(u8, lib_prefix);
             if (self.shared.lib_prefix) |old| self.mem.free(old);
-            self.shared.lib_prefix = try self.mem.dupe(u8, lib_prefix);
+            self.shared.lib_prefix = new_prefix;
         }
 
         const scope = self.newScope();

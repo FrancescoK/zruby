@@ -165,14 +165,26 @@ const HeaderFile = struct {
 };
 
 fn generateEmbeddedHeadersRuby(alloc: std.mem.Allocator, headers: []const HeaderFile) ![]const u8 {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    for (headers) |h| {
+        hasher.update(h.rel);
+        hasher.update("\x00");
+        hasher.update(h.content);
+        hasher.update("\x00");
+    }
+    var digest_bytes: [32]u8 = undefined;
+    hasher.final(&digest_bytes);
+    const digest_hex = std.fmt.bytesToHex(digest_bytes[0..8], .lower);
+
     var out: std.Io.Writer.Allocating = .init(alloc);
-    try out.writer.writeAll(
+    try out.writer.print(
         \\# frozen_string_literal: true
         \\module ZRuby
         \\  module Headers
-        \\    FILES = {
+        \\    DIGEST = "{s}"
+        \\    FILES = {{
         \\
-    );
+    , .{digest_hex});
     for (headers) |h| {
         try out.writer.writeAll("      ");
         try writeRubyString(&out.writer, h.rel);

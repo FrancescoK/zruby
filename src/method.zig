@@ -1185,8 +1185,9 @@ pub const RBlock = struct {
 };
 
 /// `bodyv` is the block, or the `Proc`/`Method` passed as `define_method`'s second
-/// argument. `crefv` is the scope whose visibility applies, or nil for public —
-/// which is what `define_singleton_method` defines whatever scope it was called in.
+/// argument. `crefv` is the scope whose visibility applies, `nil` for public on
+/// `targetv`, or `true` to define publicly on `targetv`'s singleton class
+/// (`define_singleton_method`).
 pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: Value, crefv: Value) !Value {
 
     // singletonClassOf and nameArgToId can allocate, so hold all arguments.

@@ -98,7 +98,7 @@ module Gem
       end
 
       def spec
-        @spec ||= loaded_spec || build_spec
+        loaded_spec || (@spec ||= build_spec)
       end
       alias_method :to_spec, :spec
 

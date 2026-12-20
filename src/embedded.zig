@@ -25,6 +25,7 @@ pub const Archive = struct {
 
     pub fn decompress(self: Archive, alloc: std.mem.Allocator, entry: Entry) ![]align(8) const u8 {
         const out = try alloc.alignedAlloc(u8, .@"8", entry.raw_len);
+        errdefer alloc.free(out);
         const n = try lz4.decompress(self.blob[entry.offset..][0..entry.len], out);
         if (n != entry.raw_len) return error.CorruptArchive;
         return out;

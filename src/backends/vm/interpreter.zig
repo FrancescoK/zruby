@@ -1346,6 +1346,16 @@ pub const VM = struct {
 
         /// Convert keyword arguments at the end of the call into a single positional `Hash`
         /// argument for a callee that declares no keywords.
+        fn dropTrailingArg(self: *CallConv) void {
+            self.given -= 1;
+            if (self.sp > self.base_sp) {
+                const over = overflowFor(self.given);
+                self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
+                self.sp = self.base_sp + over + 1;
+                self.vm.ec.sp = self.sp;
+            }
+        }
+
         fn keywordsToHash(self: *CallConv, site: Value, splat: bool) RtError!void {
             const vm = self.vm;
 
@@ -1356,13 +1366,7 @@ pub const VM = struct {
                     return vm.rt.raiseWith(vm.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
                 }
                 if (src.cast(RHash).size() == 0) {
-                    self.given -= 1;
-                    if (self.sp > self.base_sp) {
-                        const over = overflowFor(self.given);
-                        self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
-                        self.sp = self.base_sp + over + 1;
-                        self.vm.ec.sp = self.sp;
-                    }
+                    self.dropTrailingArg();
                     return;
                 }
                 self.set(last, try RHash.copy(vm.rt, src, vm.rt.cHash));
@@ -1672,13 +1676,7 @@ pub const VM = struct {
                         vm.ec.sp = self.sp;
                         return vm.rt.raiseWith(vm.rt.eArgumentError, "no keywords accepted");
                     }
-                    self.given -= 1;
-                    if (self.sp > self.base_sp) {
-                        const over = overflowFor(self.given);
-                        self.vm.ec.stack[self.base_sp + over] = Value.fromInt(@intCast(over));
-                        self.sp = self.base_sp + over + 1;
-                        self.vm.ec.sp = self.sp;
-                    }
+                    self.dropTrailingArg();
                     kw_site = null;
                     kw_splat = false;
                 } else if (CallInfo.kwNamesOf(kw_site.?).len > 0) {
@@ -1766,13 +1764,7 @@ pub const VM = struct {
             const hash = cc.get(cc.given - 1);
             if (!hash.isHash()) return self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet");
             if (hash.cast(RHash).size() > 0) return self.rt.raiseWith(self.rt.eArgumentError, "no keywords accepted");
-            cc.given -= 1;
-            if (cc.sp > cc.base_sp) {
-                const over = CallConv.overflowFor(cc.given);
-                self.ec.stack[cc.base_sp + over] = Value.fromInt(@intCast(over));
-                cc.sp = cc.base_sp + over + 1;
-                self.ec.sp = cc.sp;
-            }
+            cc.dropTrailingArg();
         }
         if (hasKeywordTail(ar)) {
             if (lambda) {
@@ -3790,7 +3782,8 @@ pub const VM = struct {
                 }
 
                 const kw_callee = hasKeywordTail(bar) or bar.keywords() > 0;
-                if (x.kwsplat == 1 and given > 0) {
+                var yield_kwsplat = x.kwsplat == 1;
+                if (yield_kwsplat and given > 0) {
                     const last_val = regs[lir.arg(@intCast(given))];
                     if (!last_val.isHash()) {
                         try self.intoHandler(self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet"), cursor, entry_sp);
@@ -3798,6 +3791,7 @@ pub const VM = struct {
                     }
                     if (!kw_callee and last_val.cast(RHash).size() == 0) {
                         given -= 1;
+                        yield_kwsplat = false;
                     }
                 }
 
@@ -3818,7 +3812,7 @@ pub const VM = struct {
                 }
 
                 self.ec.sp = sp;
-                const bound = self.bindBlockArgs(sp, sp, regs[lir.blk_transfer], lambda, given, x.kwsplat == 1) catch |err| {
+                const bound = self.bindBlockArgs(sp, sp, regs[lir.blk_transfer], lambda, given, yield_kwsplat) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };

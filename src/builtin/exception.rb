@@ -279,7 +279,7 @@ end
 
 class NoMethodError < NameError
   # @frozen
-  #: (?untyped, ?untyped, ?Array[untyped]?, ?bool, ?receiver: untyped) -> void
+  #: (?untyped, ?untyped, ?untyped, ?bool, ?receiver: untyped) -> void
   def initialize message = nil, name = nil, args = nil, priv = false, receiver: no_receiver = true
     if no_receiver
       super(message, name)
@@ -291,7 +291,7 @@ class NoMethodError < NameError
   end
 
   # @frozen
-  #: () -> Array[untyped]?
+  #: () -> untyped
   def args
     @args
   end

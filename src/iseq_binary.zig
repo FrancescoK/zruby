@@ -948,12 +948,13 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             break :blk payload[rec.node_prog_offset..][0..rec.node_prog_len];
         };
 
-        const origin_path: SymbolId = if (rec.origin_prog_len == 0)
+        const origin_path_raw = try resolveSymId(sym_lut, rec.origin_path_str);
+        const origin_path_name = rt.shared.symbols.nameOf(origin_path_raw);
+        const origin_path: SymbolId = if (origin_path_name.len == 0)
             @fromBackingInt(0)
         else
-            try resolveSymId(sym_lut, rec.origin_path_str);
-        const absolute_path: SymbolId = if (rec.origin_prog_len != 0 and
-            std.mem.startsWith(u8, rt.shared.symbols.nameOf(origin_path), "(eval at "))
+            origin_path_raw;
+        const absolute_path: SymbolId = if (std.mem.startsWith(u8, origin_path_name, "(eval at "))
             @fromBackingInt(0)
         else
             origin_path;

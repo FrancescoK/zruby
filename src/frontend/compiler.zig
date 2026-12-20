@@ -1795,7 +1795,8 @@ pub const Compiler = struct {
                 // the top instead of going to a bignum, so the lattice can keep the
                 // counter a Fixnum and nothing dispatches. Builtins only; there is no
                 // such method for user code to call.
-                if (std.mem.eql(u8, method_name, "saturating_succ") and
+                if (cc.is_builtin and
+                    std.mem.eql(u8, method_name, "saturating_succ") and
                     node.*.arguments == null and node.*.block == null)
                 {
                     return try scope.pushSaturatingAdd(try cc.compileNode(scope, recv_node), 1);
@@ -7212,6 +7213,7 @@ pub const Compiler = struct {
         // `next` == nil, `next EXPR` == EXPR, `next a, b` == [a, b].
         const val = if (node.*.arguments) |args_ptr| val_blk: {
             const args = args_ptr.*.arguments.nodes[0..args_ptr.*.arguments.size];
+            if (args.len == 0) break :val_blk try scope.pushLoadNil();
             if (args.len > 1 or c.PM_NODE_TYPE(args[0]) == c.PM_SPLAT_NODE)
                 break :val_blk try cc.compileArrayElements(scope, args, null);
             break :val_blk try cc.compileNode(scope, args[0]);

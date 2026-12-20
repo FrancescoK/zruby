@@ -34,4 +34,15 @@ class TestKernelWarnUplevel < ZRuby::TestCase
       end
     end
   end
+
+  def test_builtin_warnings_report_caller_line
+    base = __LINE__ + 5
+    assert_warning(
+      "#{__FILE__}:#{base + 0}: warning: flags ignored\n",
+      "#{__FILE__}:#{base + 1}: warning: block supersedes default value argument\n",
+    ) do
+      Regexp.linear_time?(/x/, 1)
+      ENV.fetch("ZRUBY_MISSING_KEY_FOR_WARN_TEST", "default") { "block" }
+    end
+  end
 end

@@ -509,8 +509,8 @@ fn runMain(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, ite
         \\--disable-frozen-string-literal  String literals are mutable where no magic comment says.
         \\--enable <str>...                Enable comma-separated Ruby features (e.g. frozen-string-literal, gems).
         \\--disable <str>...               Disable comma-separated Ruby features (e.g. frozen-string-literal, gems).
-        \\--disable-gems                   Do not load RubyGems at startup.
-        \\--enable-gems                    Load RubyGems at startup (default).
+        \\--disable-gems                   Do not load RubyGems.
+        \\--enable-gems                    Load RubyGems on first use (default).
         \\--disable-gem                    Alias for --disable-gems.
         \\--enable-gem                     Alias for --enable-gems.
         \\--disable-all                    Disable all optional features.
