@@ -25,7 +25,7 @@ pub const Lock = enum(u8) {
     final,
 
     pub fn merge(a: Lock, b: Lock) Lock {
-        return if (@intFromEnum(a) > @intFromEnum(b)) a else b;
+        return if (@backingInt(a) > @backingInt(b)) a else b;
     }
 };
 

@@ -177,8 +177,18 @@ pub const GlobalSetter = enum { read_only, string, string_or_regexp, writer, pro
 
 pub fn globalSetter(id: SymbolId) ?GlobalSetter {
     return switch (id) {
-        .@"$$", .@"$?", .@"$!", .@"$LOAD_PATH", .@"$LOADED_FEATURES",
-        .@"$-a", .@"$-l", .@"$-p", .@"$-W", .@"$FILENAME", .@"$*", .@"$<",
+        .@"$$",
+        .@"$?",
+        .@"$!",
+        .@"$LOAD_PATH",
+        .@"$LOADED_FEATURES",
+        .@"$-a",
+        .@"$-l",
+        .@"$-p",
+        .@"$-W",
+        .@"$FILENAME",
+        .@"$*",
+        .@"$<",
         => .read_only,
         .@"$/", .@"$,", .@"$\\" => .string,
         .@"$;" => .string_or_regexp,

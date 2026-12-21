@@ -1050,7 +1050,8 @@ test "two threads requiring the same feature at once both see it loaded once" {
 
     const prefix = try std.fmt.allocPrint(mem, "$LOAD_PATH << \"{s}\"\n", .{fx.dir});
     defer mem.free(prefix);
-    const src = try std.mem.concat(mem, u8, &.{ prefix,
+    const src = try std.mem.concat(mem, u8, &.{
+        prefix,
         \\$loads = 0
         \\vs = (1..2).map { Thread.start { require "shared"; Shared } }.map(&:value)
         \\[vs[0] == Shared, vs[1] == Shared, $loads].inspect

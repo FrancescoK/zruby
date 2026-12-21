@@ -504,7 +504,7 @@ pub const RClass = extern struct {
         const constraints = self.type_params.cast(RArray).slice()[1];
         if (!constraints.isHeapObject()) return null;
         const items = constraints.cast(RArray).slice();
-        const at = index * 6 + @as(usize, @intFromEnum(kind)) * 2;
+        const at = index * 6 + @as(usize, @backingInt(kind)) * 2;
         if (at + 1 >= items.len or items[at].isNil()) return null;
         return .{ .atoms = @intCast(items[at].toInt()), .class = if (items[at + 1].isNil()) null else items[at + 1] };
     }

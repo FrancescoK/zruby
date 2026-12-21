@@ -774,9 +774,9 @@ fn symbolIsBareName(name: []const u8, idx: encoding.Enc) bool {
     if (!symbolPrintable(name, idx)) return false;
 
     const bare_ops = [_][]const u8{
-        "<", "<=", "<=>", "<<", ">", ">=", ">>", "==", "===", "=~",
-        "*", "**", "+", "+@", "-", "-@", "|", "^", "&", "/", "%", "~", "`",
-        "[]", "[]=", "!", "!=", "!~",
+        "<", "<=", "<=>", "<<", ">",   ">=", ">>", "==", "===", "=~",
+        "*", "**", "+",   "+@", "-",   "-@", "|",  "^",  "&",   "/",
+        "%", "~",  "`",   "[]", "[]=", "!",  "!=", "!~",
     };
     for (bare_ops) |op| {
         if (std.mem.eql(u8, name, op)) return true;
@@ -1120,7 +1120,7 @@ fn defineMethodType(
         }
     }
 
-    const lock: @import("frontend/rbs.zig").Lock = @enumFromInt(@as(u2, @intCast(lock_val.toInt())));
+    const lock: @import("frontend/rbs.zig").Lock = @fromBackingInt(@intCast(@as(u2, @intCast(lock_val.toInt()))));
     const mt = try method_mod.RMethodType.init(rt, cr.get(), lock, ret_it.get(), pnames.get(), ptypes.get());
     rt.heap.writeRef(def_ref.get(), &def_ref.get().cast(method_mod.RMethodDef).method_type, mt);
     return Value.qnil;

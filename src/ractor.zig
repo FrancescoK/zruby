@@ -514,7 +514,7 @@ fn raiseOuterAccess(rt: *Runtime, ids: []const SymbolId, yields: bool, what: []c
     }
     std.mem.sortUnstable(SymbolId, names.items, {}, struct {
         fn lt(_: void, a: SymbolId, b: SymbolId) bool {
-            return @intFromEnum(a) < @intFromEnum(b);
+            return @backingInt(a) < @backingInt(b);
         }
     }.lt);
     var msg: std.Io.Writer.Allocating = .init(rt.mem);
@@ -826,10 +826,32 @@ pub fn primitiveInfo(rt: *Runtime, r: Value) Error!Value {
 /// The globals a non-main Ractor may touch. Each has its own value per Ractor.
 pub fn isLocalGlobal(id: SymbolId) bool {
     return switch (id) {
-        .@"$stdin", .@"$stdout", .@"$>", .@"$stderr", .@"$VERBOSE", .@"$-v", .@"$-w",
-        .@"$DEBUG", .@"$-d", .@"$.", .@"$/", .@"$-0", .@"$-i", .@"$-p",
-        .@"$-l", .@"$-a", .@"$$", .@"$?", .@"$~", .@"$&", .@"$`",
-        .@"$'", .@"$+", .@"$!", .@"$@", .@"$-W",
+        .@"$stdin",
+        .@"$stdout",
+        .@"$>",
+        .@"$stderr",
+        .@"$VERBOSE",
+        .@"$-v",
+        .@"$-w",
+        .@"$DEBUG",
+        .@"$-d",
+        .@"$.",
+        .@"$/",
+        .@"$-0",
+        .@"$-i",
+        .@"$-p",
+        .@"$-l",
+        .@"$-a",
+        .@"$$",
+        .@"$?",
+        .@"$~",
+        .@"$&",
+        .@"$`",
+        .@"$'",
+        .@"$+",
+        .@"$!",
+        .@"$@",
+        .@"$-W",
         => true,
         else => false,
     };

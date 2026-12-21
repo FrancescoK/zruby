@@ -1886,7 +1886,7 @@ fn reMatch(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
     const scope = rt.newScope();
     defer scope.release();
     const recv_h = scope.holdRef(recv);
-    const arg1_h = scope.holdRef( if (args.len == 2) args[1] else Value.qnil );
+    const arg1_h = scope.holdRef(if (args.len == 2) args[1] else Value.qnil);
     const subject = try matchSubject(rt, args[0]) orelse return rt.setBackref(Value.qnil);
     const sub_h = scope.holdRef(subject);
     const pos = if (args.len == 2) try @import("numeric.zig").RNumeric.toLong(rt, arg1_h.get()) else 0;
@@ -2699,7 +2699,6 @@ test "Regexp#match_at? returns end byte offset without touching backref" {
     );
     try testing.expectEqualStrings("[4, nil, 4, nil, nil, 4, 0, nil, nil, \"keep\"]", v.cast(RString).slice());
 }
-
 
 test "\\u escapes in a pattern match the code point, not a literal u" {
     const mem = testing.allocator;

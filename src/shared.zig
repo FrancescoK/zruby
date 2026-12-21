@@ -575,7 +575,6 @@ test "another Ractor finds a class's methods and constants while its owner chang
     try testing.expect(rounds > 0);
 }
 
-
 test "another Ractor reads a class's ivars and ancestors while its owner changes them" {
     const mem = testing.allocator;
     const proc = try @import("process.zig").Process.init(mem);

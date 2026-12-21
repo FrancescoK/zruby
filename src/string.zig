@@ -1224,7 +1224,7 @@ pub const RString = extern struct {
     /// Returns the count, or `str`.
     pub fn builtinStrBitRegion(rt: *Runtime, str: Value, beg_v: Value, len_v: Value, lsb_first_v: Value, op_v: Value) Error!Value {
         _ = rt;
-        const op: BitOp = @enumFromInt(op_v.toInt());
+        const op: BitOp = @fromBackingInt(@intCast(op_v.toInt()));
         const len: u64 = @intCast(len_v.toInt());
         if (op != .count) str.setCoderange(.unknown);
         if (len == 0) return if (op == .count) Value.fromInt(0) else str;

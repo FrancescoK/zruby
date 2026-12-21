@@ -99,7 +99,7 @@ pub const Immediate = union(enum) {
     }
 
     pub fn hash(self: Immediate) u64 {
-        var h = std.hash.Wyhash.init(@intFromEnum(std.meta.activeTag(self)));
+        var h = std.hash.Wyhash.init(@backingInt(std.meta.activeTag(self)));
         switch (self) {
             .imm => |v| h.update(std.mem.asBytes(&v)),
             .str => |b| h.update(b.bytes),

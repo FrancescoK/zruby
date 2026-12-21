@@ -711,7 +711,7 @@ pub const RProcess = struct {
         var ts: std.c.timespec = undefined;
         const rc = std.c.clock_gettime(id, &ts);
         if (rc != 0) {
-            return errno.raisef(rt, std.c.errno(rc), null, "clock_gettime({d})", .{@intFromEnum(id)});
+            return errno.raisef(rt, std.c.errno(rc), null, "clock_gettime({d})", .{@backingInt(id)});
         }
 
         const sec: i128 = ts.sec;
