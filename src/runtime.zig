@@ -4023,13 +4023,6 @@ pub const Runtime = struct {
         const category = Value.fromSymbolId(try self.intern("performance"));
         if (!(try self.callRuby(self.mWarning, "[]", &.{category})).isTruthy()) return;
 
-        const infos = try interp.resolveStack(self.mem, self.ec());
-        defer self.mem.free(infos);
-        const at: ?interp.FrameInfo = for (infos) |info| {
-            const p = info.path orelse continue;
-            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
-        } else null;
-
         var buf: [128]u8 = undefined;
         const message = try std.fmt.allocPrint(
             self.mem,
@@ -4038,6 +4031,17 @@ pub const Runtime = struct {
             .{ cls.get().cast(RClass).class2name(&buf), shape.max_variations },
         );
         defer self.mem.free(message);
+        try self.warnAtCaller(message);
+    }
+
+    /// `warn`, located at the nearest frame outside the builtins.
+    pub fn warnAtCaller(self: *Runtime, message: []const u8) Error!void {
+        const infos = try interp.resolveStack(self.mem, self.ec());
+        defer self.mem.free(infos);
+        const at: ?interp.FrameInfo = for (infos) |info| {
+            const p = info.path orelse continue;
+            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
+        } else null;
         const path = if (at) |a| self.id2name(a.path.?) else null;
         const line: ?i32 = if (at) |a| if (a.line) |l| @intCast(l) else null else null;
         try self.warn(path, line, message);

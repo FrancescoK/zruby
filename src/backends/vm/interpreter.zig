@@ -4883,19 +4883,28 @@ fn buildRegexp(rt: *Runtime, joined: Value, options: regexp.Options, enc: ?encod
             if (!is_seven_bit) {
                 return rt.raiseWith(rt.eRegexpError, "encoding mismatch in interpolated regexp");
             }
-            src = try rt.newStringIn(src.cast(RString).slice(), target_idx);
+            src = try retaggedCopy(rt, held.get(), target_idx);
         }
     } else if (opts.encoding_none) {
         if (is_seven_bit) {
             if (src.encodingIndex() != .ascii_8bit) {
-                src = try rt.newStringIn(src.cast(RString).slice(), .ascii_8bit);
+                src = try retaggedCopy(rt, held.get(), .ascii_8bit);
             }
         } else if (src.encodingIndex() != .ascii_8bit) {
             return rt.raiseWith(rt.eRegexpError, "ASCII-8BIT regexp with non-ASCII pattern");
         }
-        opts.fixed_encoding = false;
+        // Pinned only by what the joined pattern names, as for a `/n` literal.
+        opts.fixed_encoding = regexp.pinsEncoding(src.cast(RString).slice());
     }
     return RRegexp.init(rt, try rt.dupFrozenString(src), opts);
+}
+
+/// A seven-bit `str` copied under `enc`. Copying from the String rather than its
+/// bytes, since the allocation can move it.
+fn retaggedCopy(rt: *Runtime, str: Value, enc: encoding.Enc) RtError!Value {
+    const copy = try rt.dupString(str);
+    copy.forceEncoding(enc);
+    return copy;
 }
 
 /// Opcodes are dense from 0, so this is also the first *invalid* op byte, which is

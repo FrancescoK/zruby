@@ -76,6 +76,23 @@ class Regexp
     [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
   end
 
+  # @frozen
+  #: () -> bool
+  def fixed_encoding?
+    (options & FIXEDENCODING) != 0
+  end
+
+  # An ASCII-only pattern without a fixed encoding matches either kind of String.
+  # @frozen
+  #: () -> Encoding
+  def encoding
+    if fixed_encoding? || !source.ascii_only?
+      source.encoding
+    else
+      Encoding::US_ASCII
+    end
+  end
+
   # In source order: the name table's own order is not.
   # @frozen
   #: () -> Array[String]

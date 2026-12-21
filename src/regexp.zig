@@ -523,6 +523,14 @@ pub const RRegexp = struct {
         return sub;
     }
 
+    /// A `/.../n` pattern read as a non-binary string's own encoding.
+    fn historicalBinary(self: *const RRegexp, subject: Value) bool {
+        const o = self.options();
+        if (!o.encoding_none or o.fixed_encoding) return false;
+        const cr = subject.coderange();
+        return cr != .seven_bit and cr != .broken and subject.encodingIndex() != .ascii_8bit;
+    }
+
     fn encError(self: *const RRegexp, rt: *Runtime, subject: Value) Error {
         return rt.raisef(rt.eCompatibilityError, "incompatible encoding regexp match ({s} regexp with {s} string)", .{
             self.encIndex().name(),
@@ -546,6 +554,11 @@ pub const RRegexp = struct {
     }
 
     fn searchHeldFrom(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
+        if (re.get().cast(RRegexp).historicalBinary(subject.get())) {
+            const msg = try std.fmt.allocPrint(rt.mem, "historical binary regexp match /.../n against {s} string", .{subject.get().encodingIndex().name()});
+            defer rt.mem.free(msg);
+            try rt.warnAtCaller(msg);
+        }
         while (true) {
             const r = re.get().cast(RRegexp);
             const reg = try r.prepare(rt, subject.get());
