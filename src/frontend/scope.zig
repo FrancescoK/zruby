@@ -726,14 +726,42 @@ pub const Scope = struct {
 
     // For hidden flip flop locals
     pub fn seedHiddenLocalFalse(self: *Scope, slot: u16) !void {
-        const val = try self.makeInsn(.{ .loadfalse = .{} });
+        const v = self.local_vars[slot];
+        self.markCaptured(slot);
+        self.markEnvSynced(v);
+
         const eb = self.entry_block;
-        if (eb.isTerminated()) {
-            eb.insns.insertBefore(&eb.finishInsn().?.node, &val.node);
+        const ep = try self.makeInsn(.{ .get_ep = .{ .depth = 0 } });
+        const val = try self.makeInsn(.{ .loadfalse = .{} });
+        const set = try self.makeInsn(.{ .setlocal = .{ .ep = ep, .offset = slot, .value = val } });
+        if (eb.filled) {
+            const term = &eb.finishInsn().?.node;
+            eb.insns.insertBefore(term, &ep.node);
+            eb.insns.insertBefore(term, &val.node);
+            eb.insns.insertBefore(term, &set.node);
         } else {
+            eb.insns.append(&ep.node);
             eb.insns.append(&val.node);
+            eb.insns.append(&set.node);
         }
-        try self.writeVariable(self.local_vars[slot], eb, val);
+        try self.writeVariable(v, eb, val);
+
+        // Any landing pad already past `reloadLocalsInPad` needs a def for this
+        // slot too so later reads walking back through the pad find one.
+        for (self.blocks.items) |b| {
+            if (!b.landing_pad or b.insns.first == null) continue;
+            const pad_ep = try self.makeInsn(.{ .get_ep = .{ .depth = 0 } });
+            const get = try self.makeInsn(.{ .getlocal = .{ .ep = pad_ep, .offset = slot } });
+            if (b.filled) {
+                const term = &b.finishInsn().?.node;
+                b.insns.insertBefore(term, &pad_ep.node);
+                b.insns.insertBefore(term, &get.node);
+            } else {
+                b.insns.append(&pad_ep.node);
+                b.insns.append(&get.node);
+            }
+            try self.bindVariable(v, b, get);
+        }
     }
 
     /// A new env-resident local no source names, returning its slot.
@@ -1241,7 +1269,9 @@ pub const Scope = struct {
             if (!p.dead) break false;
         } else true;
 
-        if (self.incomplete_phis.getPtr(block)) |inner| {
+        if (self.incomplete_phis.fetchRemove(block)) |kv| {
+            var inner = kv.value;
+            defer inner.deinit(self.allocator);
             if (block.predecessors.items.len == 0) {
                 std.debug.assert(block.dead);
                 for (inner.items) |entry| {
@@ -1261,8 +1291,6 @@ pub const Scope = struct {
                     _ = try self.addPhiOperands(entry.v, block, entry.phi);
                 }
             }
-            inner.deinit(self.allocator);
-            _ = self.incomplete_phis.remove(block);
         }
 
         block.sealed = true;

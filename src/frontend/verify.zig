@@ -176,7 +176,10 @@ pub const OwnEnv = struct {
         if (self.memo.get(v)) |known| return known;
         const answer = switch (v.data) {
             .get_ep => |e| e.depth == 0,
-            .escape_env => |e| try self.is(e.cur),
+            .escape_env => |e| blk: {
+                try self.memo.put(self.mem, v, true);
+                break :blk try self.is(e.cur);
+            },
             .phi => |p| blk: {
                 // Optimistic for a loop's phi, which can reach itself.
                 try self.memo.put(self.mem, v, true);
