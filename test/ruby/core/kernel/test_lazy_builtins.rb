@@ -87,6 +87,7 @@ class TestLazyBuiltins < ZRuby::TestCase
         class Array
           undef_method :+
         end
+        $VERBOSE = nil
         Array = Class.new
         puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
       RUBY

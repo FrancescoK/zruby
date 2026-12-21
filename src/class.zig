@@ -1522,15 +1522,47 @@ pub const RClass = extern struct {
     /// `Module#const_missing`, the default: the NameError for a constant nothing
     /// defines, or for a private one reached from outside.
     fn modConstMissing(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
         // Interning a String name can allocate, so the root is read after it.
         const id = try rt.nameArgToId(name);
         const ref = rt.vm.ec.private_const_ref;
         rt.vm.ec.private_const_ref = .qnil;
+        const private = !ref.isNil();
+        const target = scope.holdRef(if (private) ref else mod.get());
+
+        const msg_bytes = if (!private and target.get() == rt.cObject)
+            try std.fmt.allocPrint(rt.mem, "uninitialized constant {s}", .{rt.id2name(id)})
+        else blk: {
+            const path = scope.holdRef(try constOwnerName(rt, target.get()));
+            const args = .{ path.get().cast(RString).slice(), rt.id2name(id) };
+            break :blk if (private)
+                try std.fmt.allocPrint(rt.mem, "private constant {s}::{s} referenced", args)
+            else
+                try std.fmt.allocPrint(rt.mem, "uninitialized constant {s}::{s}", args);
+        };
+        defer rt.mem.free(msg_bytes);
+        const msg = scope.holdRef(try rt.newString(msg_bytes));
+        const exc = scope.holdRef(try RException.init(rt, rt.eNameError, msg.get()));
+        const id_name = try rt.intern("@name");
+        try exc.get().writeIvar(rt, id_name, Value.fromSymbolId(id));
+        const id_recv = try rt.intern("@receiver");
+        try exc.get().writeIvar(rt, id_recv, target.get());
+        return rt.raiseException(exc.get());
+    }
+
+    /// The module's `#name`, or its `#inspect` when that is nil.
+    fn constOwnerName(rt: *Runtime, mod_in: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(mod_in);
+        const name = try rt.callRuby(mod.get(), "name", &.{});
+        if (name.isString()) return name;
+        const inspected = try rt.callRuby(mod.get(), "inspect", &.{});
+        if (inspected.isString()) return inspected;
         var buf: [128]u8 = undefined;
-        if (!ref.isNil()) return rt.raisef(rt.eNameError, "private constant {s}::{s} referenced", .{ ref.cast(RClass).class2name(&buf), rt.id2name(id) });
-        const path = recv.cast(RClass).class2name(&buf);
-        if (recv == rt.cObject) return rt.raisef(rt.eNameError, "uninitialized constant {s}", .{rt.id2name(id)});
-        return rt.raisef(rt.eNameError, "uninitialized constant {s}::{s}", .{ path, rt.id2name(id) });
+        return rt.newString(mod.get().cast(RClass).class2name(&buf));
     }
 
     fn modRemoveMethod(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -1685,9 +1717,15 @@ pub const RClass = extern struct {
     }
 
     fn isConstName(name: []const u8) bool {
-        if (name.len == 0 or !std.ascii.isUpper(name[0])) return false;
-        for (name[1..]) |ch| {
-            if (!std.ascii.isAlphanumeric(ch) and ch != '_') return false;
+        if (name.len == 0) return false;
+        if (std.ascii.isAscii(name[0])) {
+            if (!std.ascii.isUpper(name[0])) return false;
+        } else {
+            const code = encoding.onig.mbcToCode(name, .utf_8) catch return false;
+            if (!encoding.onig.isConstStart(code)) return false;
+        }
+        for (name) |ch| {
+            if (std.ascii.isAscii(ch) and !std.ascii.isAlphanumeric(ch) and ch != '_') return false;
         }
         return true;
     }
@@ -1901,7 +1939,7 @@ pub const RClass = extern struct {
         const id = try rt.nameArgToId(name);
         const str = rt.shared.symbols.nameOf(id);
         if (!isConstName(str)) return wrongConstName(rt, str);
-        try rt.constAssign(mod.get(), id, val.get());
+        try rt.constAssign(mod.get(), id, val.get(), null);
         return val.get();
     }
 

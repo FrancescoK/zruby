@@ -735,7 +735,7 @@ pub const Runtime = struct {
         }
 
         self.mRubyVM = try self.defineModule("RubyVM");
-        self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cBasicObject);
+        self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cObject);
         self.frozen_core = try RObject.init(self, self.cFrozenCore);
         self.frozen_core.freeze();
         try self.undefAllocFunc(self.cFrozenCore);
@@ -1826,37 +1826,24 @@ pub const Runtime = struct {
     }
 
     pub fn crefConstGet(self: *const Runtime, cref: Value, id: SymbolId) ?ConstHit {
-        _ = self;
         const innermost = cref.cast(RCRef).lexical();
 
+        // The top-level scope is searched through the ancestors below, not
+        // lexically, unless the code reopened `Object` itself.
         var scope: ?*RCRef = innermost;
         while (scope) |s| : (scope = s.outer()) {
+            if (s.outer() == null and s.crefClass() == self.cObject) break;
             if (constHitIn(s.crefClass(), id)) |hit| return hit;
         }
 
-        var klass = innermost.crefClass().cast(RClass).getSuper();
-        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
-        }
-
+        const klass = innermost.crefClass();
+        if (self.ancestorConstGet(klass, id)) |hit| return hit;
+        if (klass.isModule()) return self.ancestorConstGet(self.cObject, id);
         return null;
     }
 
     pub fn crefConstDefined(self: *const Runtime, cref: Value, id: SymbolId) bool {
-        _ = self;
-        const innermost = cref.cast(RCRef).lexical();
-
-        var scope: ?*RCRef = innermost;
-        while (scope) |s| : (scope = s.outer()) {
-            if (s.crefClass().cast(RClass).constDefined(id)) return true;
-        }
-
-        var klass = innermost.crefClass().cast(RClass).getSuper();
-        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (klass.resolveIClass().cast(RClass).constDefined(id)) return true;
-        }
-
-        return false;
+        return self.crefConstGet(cref, id) != null;
     }
 
     /// `owner::Name`, which reaches ancestors but not a top-level constant through
@@ -1873,7 +1860,7 @@ pub const Runtime = struct {
         if (constHitIn(owner.resolveIClass(), id)) |hit| return hit;
 
         // `.super`, not `superclassOf`: that one skips iclasses, which would walk
-        // straight past every module `owner` includes. `crefConstGet` walks it this way.
+        // straight past every module `owner` includes.
         var klass = owner.cast(RClass).getSuper();
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
             if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
@@ -1995,8 +1982,11 @@ pub const Runtime = struct {
         try self.constSet(try cref.cast(RCRef).lexical().definitionTarget(self), id, val);
     }
 
-    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val: Value) Error!void {
-        const target = if (owner.isCref())
+    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val_in: Value, caller_pc: ?usize) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+        const val = scope.holdRef(val_in);
+        const target = scope.holdRef(if (owner.isCref())
             try owner.cast(RCRef).lexical().definitionTarget(self)
         else if (owner.isClass() or owner.isModule())
             owner
@@ -2004,10 +1994,22 @@ pub const Runtime = struct {
             return self.raisef(self.eTypeError, "assigning ::{s}: expected a class/module, got {s}", .{
                 self.shared.symbols.nameOf(id),
                 self.nameOfClassOf(owner),
-            });
-        if (target.isFrozen()) return self.raiseFrozen(target);
-        try self.checkConstRebindable(target, id);
-        try self.constSet(target, id, val);
+            }));
+        if (target.get().isFrozen()) return self.raiseFrozen(target.get());
+        try self.checkConstRebindable(target.get(), id);
+        if (!self.booting) if (target.get().cast(RClass).constLookupEntry(id)) |entry| if (entry.value != Value.absent) {
+            var buf: [128]u8 = undefined;
+            const message = if (target.get() == self.cObject)
+                try std.fmt.allocPrint(self.mem, "already initialized constant {s}", .{self.id2name(id)})
+            else
+                try std.fmt.allocPrint(self.mem, "already initialized constant {s}::{s}", .{ target.get().cast(RClass).class2name(&buf), self.id2name(id) });
+            defer self.mem.free(message);
+            const saved_pc = self.ec().pc;
+            if (caller_pc) |pc| self.ec().pc = pc;
+            defer self.ec().pc = saved_pc;
+            try self.warnAtCaller(message);
+        };
+        try self.constSet(target.get(), id, val.get());
     }
 
     fn checkConstRebindable(self: *Runtime, target: Value, id: SymbolId) Error!void {

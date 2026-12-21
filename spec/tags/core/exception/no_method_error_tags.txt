@@ -4,6 +4,5 @@ fails:NoMethodError#message uses #name when receiver is a class
 fails:NoMethodError#message uses #name when receiver is a module
 fails:NoMethodError#message uses class #name when receiver is an ordinary object
 fails:NoMethodError#message uses class string representation when receiver is an instance of anonymous class
-fails:NoMethodError#message uses class name when receiver has a singleton class
 fails:NoMethodError#message does not call #inspect when calling Exception#message
 fails:NoMethodError#dup copies the name, arguments and receiver

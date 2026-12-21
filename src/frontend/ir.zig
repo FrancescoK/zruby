@@ -890,7 +890,8 @@ pub const Instruction = union(InstructionName) {
             // Constant table. `get_constant` can raise NameError, so it writes
             // `Raise` (which is what keeps it critical); `get_cbase` cannot.
             .get_constant => Effect.readWrite(.Constant, .Raise),
-            .set_constant => Effect.writeOnly(.Constant),
+            // Reassigning warns through `Warning.warn`, which is Ruby.
+            .set_constant => .{ .read = .Any, .write = effect.AbstractHeap.Any.exclude(.Reenter) },
             .get_cbase => Effect.readOnly(.Constant),
 
             .defined => |x| switch (x.kind) {

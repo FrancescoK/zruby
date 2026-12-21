@@ -145,6 +145,21 @@ pub fn mbcToCode(bytes: []const u8, e: Enc) Error!u32 {
     return fn_ptr(bytes.ptr, bytes.ptr + bytes.len, enc);
 }
 
+// `onigmo.h:301,305`.
+const ctype_lower: c.OnigCtype = 6;
+const ctype_upper: c.OnigCtype = 10;
+
+/// Whether `code` can start a constant name: an uppercase or titlecase letter.
+pub fn isConstStart(code: u32) bool {
+    const enc = &OnigEncodingUTF_8;
+    const is = enc.is_code_ctype.?;
+    if (is(code, ctype_upper, enc) != 0) return true;
+    if (is(code, ctype_lower, enc) != 0) return false;
+    const name = "titlecaseletter";
+    const titlecase = enc.property_name_to_ctype.?(enc, name.ptr, name.ptr + name.len);
+    return titlecase >= 0 and is(code, @intCast(titlecase), enc) != 0;
+}
+
 const testing = std.testing;
 
 /// The length of the one character filling `bytes`, or the reason there is none.
