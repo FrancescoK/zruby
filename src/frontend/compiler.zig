@@ -1880,21 +1880,6 @@ pub const Compiler = struct {
         return try scope.pushPhi(phi_params);
     }
 
-    fn isKernelReceiver(cc: *Compiler, recv: ?*const c.pm_node_t) bool {
-        const node = recv orelse return false;
-        return switch (c.PM_NODE_TYPE(node)) {
-            c.PM_CONSTANT_READ_NODE => blk: {
-                const n: *const c.pm_constant_read_node_t = @ptrCast(@alignCast(node));
-                break :blk std.mem.eql(u8, cc.stringFromId(n.*.name), "Kernel");
-            },
-            c.PM_CONSTANT_PATH_NODE => blk: {
-                const n: *const c.pm_constant_path_node_t = @ptrCast(@alignCast(node));
-                break :blk n.*.parent == null and std.mem.eql(u8, cc.stringFromId(n.*.name), "Kernel");
-            },
-            else => false,
-        };
-    }
-
     /// The arguments, block and dispatch of a call whose receiver is already compiled.
     /// `bound_types` are what a `new` binds, from `typedNew`.
     fn compileCallWithReceiver(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t, recv_op: Scope.Receiver, is_self_call: bool, bound_types: ?rbs.TypeApplication) !*Insn {
@@ -1927,10 +1912,10 @@ pub const Compiler = struct {
 
         // Only a site like these may hand out this frame's locals, so a method with
         // none keeps them to itself. An alias or `send` of one raises.
-        const eval_site = block_op == null and (std.mem.eql(u8, name, "instance_eval") or
-            std.mem.eql(u8, name, "class_eval") or std.mem.eql(u8, name, "module_eval") or
-            (is_self_call and std.mem.eql(u8, name, "eval")));
-        const binding_site = (is_self_call or cc.isKernelReceiver(node.*.receiver)) and std.mem.eql(u8, name, "binding");
+        const eval_site = (!literal_block and (block_op == null or params.items.len > 0) and
+            (std.mem.eql(u8, name, "instance_eval") or std.mem.eql(u8, name, "class_eval") or std.mem.eql(u8, name, "module_eval"))) or
+            std.mem.eql(u8, name, "eval");
+        const binding_site = std.mem.eql(u8, name, "binding");
         if (!flags.super and (eval_site or binding_site)) try cc.prepareEscapeSite(scope);
 
         if (block_op != null and literal_block) {
@@ -1947,7 +1932,7 @@ pub const Compiler = struct {
 
         // A String of code runs over this frame's locals, and may write them.
         if (eval_site) {
-            const call = try scope.pushSend(recv_op, name, params.items, null, flags);
+            const call = try scope.pushSend(recv_op, name, params.items, block_op, flags);
             try cc.reloadLocals(scope);
             return call;
         }

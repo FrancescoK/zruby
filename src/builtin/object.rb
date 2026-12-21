@@ -366,7 +366,7 @@ module Kernel
     false
   end
 
-  module_function :at_exit, :catch, :throw, :caller_locations, :caller, :loop, :proc, :lambda, :local_variables, :global_variables, :__method__, :__callee__
+  module_function :at_exit, :catch, :throw, :caller_locations, :caller, :loop, :proc, :lambda, :local_variables, :global_variables, :__method__, :__callee__, :eval
   private :initialize_clone, :initialize_dup, :initialize_copy, :respond_to_missing?
 
   # @frozen

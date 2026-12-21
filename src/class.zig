@@ -955,6 +955,12 @@ pub const RClass = extern struct {
             if (sup.isClass()) try rt.appendWeak(sup, "subclasses", d.get());
         }
 
+        if (o.ptr().is_refinement) {
+            d.ptr().is_refinement = true;
+            if (o.ptr().refined_class.isHeapObject()) rt.heap.writeRef(d.get(), &d.ptr().refined_class, o.ptr().refined_class);
+            if (o.ptr().defined_at.isHeapObject()) rt.heap.writeRef(d.get(), &d.ptr().defined_at, o.ptr().defined_at);
+        }
+
         if (o.ptr().constTable().isHeapObject()) {
             const ct = try o.ptr().constTable().cast(IdTable).clone(rt);
             rt.heap.publishRef(d.get(), &d.ptr().constants, ct);

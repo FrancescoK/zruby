@@ -872,7 +872,7 @@ fn walk(rt: *Runtime, root: Value, mode: Mode) !Outcome {
     try stack.append(rt.mem, root);
     while (stack.pop()) |v| {
         if (!v.isHeapObject() or object.isMarkedShareable(v)) continue;
-        switch (kind(v)) {
+        switch (kind(rt, v)) {
             .always => continue,
             .never => return .{ .unshareable = v },
             .proc => if (!v.cast(RBlock).isIsolated()) return if (mode == .make) .{ .proc = v } else .{ .unshareable = v },
@@ -896,14 +896,15 @@ fn walk(rt: *Runtime, root: Value, mode: Mode) !Outcome {
 
 const Kind = enum { always, never, frozen, proc };
 
-fn kind(v: Value) Kind {
+fn kind(rt: *Runtime, v: Value) Kind {
     return switch (v.header().bits.layout) {
         .class, .module, .iclass, .ractor, .port => .always,
         .block => .proc,
         .io, .data, .thread, .fiber, .bound_method => .never,
         // Never a Ruby-visible object, so never reached from one by `pushChildren`.
         .array_buffer, .id_table, .st_hash, .fields, .weak_list, .fstring_table, .method, .method_def, .iseq, .call_info, .cref, .ivar_type, .method_type => .never,
-        .string, .array, .hash, .set, .object, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
+        .object => if (rt.realClassOf(v) == rt.cBinding) .never else .frozen,
+        .string, .array, .hash, .set, .exception, .range, .regexp, .match_data, .bignum, .float, .struct_ => .frozen,
     };
 }
 
@@ -1031,13 +1032,14 @@ pub fn primitiveCopy(rt: *Runtime, obj: Value) Error!Value {
 }
 
 fn needsCopy(rt: *Runtime, v: Value) bool {
-    if (!v.isHeapObject() or object.isMarkedShareable(v) or kind(v) == .always) return false;
+    if (!v.isHeapObject() or object.isMarkedShareable(v) or kind(rt, v) == .always) return false;
     return !(v.isFrozen() and isShareable(rt, v));
 }
 
-fn copyable(v: Value) bool {
+fn copyable(rt: *Runtime, v: Value) bool {
     return switch (v.header().bits.layout) {
-        .string, .array, .set, .object, .struct_, .range, .exception, .regexp, .match_data => true,
+        .object => rt.realClassOf(v) != rt.cBinding,
+        .string, .array, .set, .struct_, .range, .exception, .regexp, .match_data => true,
         .hash => !v.cast(hash.RHash).has_default_proc,
         else => false,
     };
@@ -1057,7 +1059,7 @@ fn collect(rt: *Runtime, root: Value, out: ?*ArrayBuffer) !?usize {
     while (stack.pop()) |v| {
         if (!needsCopy(rt, v)) continue;
         if ((try seen.getOrPut(rt.mem, v)).found_existing) continue;
-        if (!copyable(v)) return null;
+        if (!copyable(rt, v)) return null;
         if (out) |o| o.push(rt.heap, v);
         n += 1;
         try pushChildren(rt, v, &stack, .copy);
