@@ -2540,7 +2540,10 @@ pub const VM = struct {
                 const x: Mov = @bitCast(v.words[pc]);
                 const src = regs[x.src];
                 std.debug.assert(src.isString());
-                regs[x.dst] = (try self.rt.internDynamic(src.cast(RString).slice())).toValue();
+                self.ec.sp = sp;
+                const sym = try self.rt.internDynamicWithEncoding(src.cast(RString).slice(), src.encodingIndex());
+                v.reload();
+                regs[x.dst] = sym.toValue();
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
