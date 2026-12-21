@@ -235,7 +235,7 @@ pub const Value = enum(u64) {
     }
 
     pub inline fn isBoolean(self: Value) bool {
-        return self.isTrue() || self.isFalse();
+        return self.isTrue() or self.isFalse();
     }
 
     pub inline fn toBoolean(self: Value) bool {
@@ -854,4 +854,10 @@ test "atomOf classifies immediates, which have no Layout" {
     // `undef` is not a Ruby value and has no atom, so a guard on it fails
     // rather than passing by accident.
     try std.testing.expectEqual(null, Value.qundef.atomOf());
+}
+
+test "Value.isBoolean" {
+    try std.testing.expect(Value.qtrue.isBoolean());
+    try std.testing.expect(Value.qfalse.isBoolean());
+    try std.testing.expect(!Value.qnil.isBoolean());
 }
