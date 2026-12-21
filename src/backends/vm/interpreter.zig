@@ -5893,6 +5893,7 @@ pub fn link(rt: *Runtime, iseq: *RISeq) void {
         var x: Call = @bitCast(word.*);
         const class_slot = &consts[x.k];
         const method_slot = &consts[x.k + 1];
+        const info = CallInfo.fromValue(cis[x.ci]);
         if (method_slot.isSymbol()) {
             const class = if (class_slot.isSymbol())
                 (if (iseq.trusted)
@@ -5902,19 +5903,20 @@ pub fn link(rt: *Runtime, iseq: *RISeq) void {
             else
                 class_slot.*;
             if (!class.cast(RClass).builtin) continue;
-            const method = if (iseq.trusted) blk: {
-                const found = rt.findBuiltinInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
-                break :blk if (found.isNil()) found else rt.resolveBuiltinZSuper(class, found) orelse Value.qnil;
-            } else blk: {
-                const found = rt.findInstanceMethod(class, method_slot.toSymbolId()) orelse Value.qnil;
-                break :blk if (found.isNil()) found else rt.resolveZSuper(class, found) orelse Value.qnil;
-            };
-            if (method.isNil() or !method.cast(RMethod).builtin) continue;
+            const found = (if (iseq.trusted)
+                rt.findBuiltinInstanceMethod(class, method_slot.toSymbolId())
+            else
+                rt.findInstanceMethod(class, method_slot.toSymbolId())) orelse continue;
+            if (!info.flags.self_call and found.cast(RMethod).visibility != .public) continue;
+            const method = (if (iseq.trusted)
+                rt.resolveBuiltinZSuper(class, found)
+            else
+                rt.resolveZSuper(class, found)) orelse continue;
+            if (!method.cast(RMethod).builtin) continue;
             if (class_slot.isSymbol()) rt.heap.writeRef(iseq.consts, class_slot, class);
             rt.heap.writeRef(iseq.consts, method_slot, method);
         }
         if (!iseq.trusted) {
-            const info = CallInfo.fromValue(cis[x.ci]);
             if (canBeSimple(info) and takesExactly(method_slot.*, info.argc - 1)) {
                 x.simple = true;
                 word.* = @bitCast(x);

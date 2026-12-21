@@ -249,4 +249,39 @@ class TestBinding < ZRuby::TestCase
     assert_equal 123, b.local_variable_set(name, 123)
     assert_equal 123, b.local_variable_get(:good_var)
   end
+
+  def test_eval_visibility_and_receiver_eval_before_binding
+    assert Kernel.private_method_defined?(:eval)
+    refute Kernel.public_method_defined?(:eval)
+    assert Kernel.respond_to?(:eval)
+
+    err = assert_raise(NoMethodError) { nil.eval("y+@x") }
+    assert_match(/private method 'eval'/, err.message)
+
+    res = Kernel.eval("y.to_s")
+    y = binding
+    assert_equal "", res
+    assert_instance_of Binding, y
+
+    k = Kernel
+    res2 = k.eval("z.to_s")
+    z = binding
+    assert_equal "", res2
+    assert_instance_of Binding, z
+
+    b = k.binding
+    w = binding
+    assert_equal w, b.local_variable_get(:w)
+  end
+
+  def test_binding_not_shareable_or_copyable_for_ractor
+    b = binding
+    refute Ractor.shareable?(b)
+
+    err = assert_raise(Ractor::Error) { Ractor.make_shareable([1, "".freeze, b].freeze) }
+    assert_match(/can not make shareable object for #<Binding:/, err.message)
+
+    copy_err = assert_raise(Ractor::Error) { Ractor::Port.new << b }
+    assert_match(/can not copy Binding/, copy_err.message)
+  end
 end
