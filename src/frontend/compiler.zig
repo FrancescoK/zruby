@@ -61,6 +61,9 @@ pub const Compiler = struct {
     origins: *source.OriginTable,
 
     origins_owned: bool = true,
+    /// Suppresses stderr output in `notImplemented` while speculatively compiling
+    /// a constant `eval` that can fall back to runtime `eval`.
+    quiet_unimplemented: bool = false,
     /// Set with `error.SyntaxError`, in `allocator`.
     syntax_error: ?[]const u8 = null,
     /// Set with `error.TypeError`, in `allocator`.
@@ -1722,9 +1725,12 @@ pub const Compiler = struct {
         const saved_parser = cc.parser;
         const saved_file = cc.file;
         const saved_names = cc.names;
+        const saved_quiet = cc.quiet_unimplemented;
+        const saved_warnings = cc.warnings.items.len;
         cc.parser = parser.parser;
         cc.file = try cc.origins.sources.addFile(cc.allocator, label, code);
         cc.names = .empty;
+        cc.quiet_unimplemented = true;
         const eval_cfg = blk: {
             defer {
                 var it = cc.names.valueIterator();
@@ -1733,12 +1739,20 @@ pub const Compiler = struct {
                 cc.parser = saved_parser;
                 cc.file = saved_file;
                 cc.names = saved_names;
+                cc.quiet_unimplemented = saved_quiet;
             }
             var scope_node = try prism.pmNewScopeNode(root);
             const eval_scope = cc.compileScopeNode(scope, &scope_node) catch |err| switch (err) {
                 error.SyntaxError => break :blk null,
                 // Left to the runtime `eval`, so the enclosing code still compiles.
-                error.NotImplementedError => return null,
+                error.NotImplementedError => {
+                    for (cc.warnings.items[saved_warnings..]) |w| {
+                        cc.allocator.free(w.path);
+                        cc.allocator.free(w.message);
+                    }
+                    cc.warnings.shrinkRetainingCapacity(saved_warnings);
+                    return null;
+                },
                 else => |e| return e,
             };
             break :blk try eval_scope.cfg(cc.allocator);
@@ -1765,6 +1779,12 @@ pub const Compiler = struct {
         const fcore = try scope.pushLoadFrozenCore();
         const text = try scope.pushLoadString(message, .utf_8);
         return try scope.pushCall(fcore, "raise_syntax_error", &.{text});
+    }
+
+    fn raiseLocalJumpError(scope: *Scope, message: []const u8) !*Insn {
+        const fcore = try scope.pushLoadFrozenCore();
+        const text = try scope.pushLoadString(message, .utf_8);
+        return try scope.pushCall(fcore, "raise_local_jump_error", &.{text});
     }
 
     /// A string literal's text, if it has no interpolation: a plain string, or the
@@ -2589,6 +2609,11 @@ pub const Compiler = struct {
                 }
                 kwsplat = flags.has_kwsplat;
                 if (kw_hash) {
+                    const pos_len = positional.arguments.size;
+                    if (pos_len > 0 and c.PM_NODE_TYPE(positional.arguments.nodes[pos_len - 1]) == c.PM_SPLAT_NODE) {
+                        const last = &params.items[params.items.len - 1];
+                        last.* = try cc.splatToNewArray(scope, last.*);
+                    }
                     const hash = try cc.compileNode(scope, args[arg_size - 1]);
                     const push = comptime primitive.indexOf(&primitive.table, "rb_builtin_ary_push").?;
                     _ = try scope.pushInvokeBuiltin(push, "rb_builtin_ary_push", &.{ params.items[params.items.len - 1], hash });
@@ -6487,6 +6512,17 @@ pub const Compiler = struct {
         return .{ .scope = target, .depth = levels };
     }
 
+    /// Whether a singleton class sits inside a method or lambda a `return` can leave.
+    fn hasEnclosingReturnable(scope: *Scope) bool {
+        var cur: ?*Scope = scope.parent;
+        while (cur) |sc| {
+            if (sc.is_method or sc.is_lambda) return true;
+            if (!sc.is_block and !sc.is_singleton_class) return false;
+            cur = sc.parent;
+        }
+        return false;
+    }
+
     fn compileReturnNode(cc: *Compiler, scope: *Scope, node: *const c.pm_return_node_t) !*Insn {
         const target = returnTarget(scope) orelse
             // A block with no enclosing scope: nothing to return from.
@@ -6497,6 +6533,9 @@ pub const Compiler = struct {
         // a local cannot change what was already read. A declared return type is
         // checked there too.
         const val = try cc.checkReturn(scope, target.scope, try cc.jumpValue(scope, node.*.arguments));
+        if (target.scope.is_singleton_class and !hasEnclosingReturnable(target.scope)) {
+            return try scope.pushLeave(try raiseLocalJumpError(scope, "unexpected return"));
+        }
         return cc.emitReturn(scope, target, val);
     }
 
@@ -7079,7 +7118,7 @@ pub const Compiler = struct {
         // Tests assert on the error. Printing would put it on the test step's stderr,
         // which the build runner reports under a "failed command" header even when
         // every test passes.
-        if (@import("builtin").is_test) return error.NotImplementedError;
+        if (@import("builtin").is_test or self.quiet_unimplemented) return error.NotImplementedError;
 
         const src = self.origins.sources.file(self.file);
         const lc = src.lineColumn(node.location.start);

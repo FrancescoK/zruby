@@ -66,7 +66,9 @@ class Regexp
     return true if equal?(other)
     return false unless ::Regexp === other
     mask = IGNORECASE | EXTENDED | MULTILINE | FIXEDENCODING
-    source == other.source && (options & mask) == (other.options & mask)
+    source == other.source &&
+      (options & mask) == (other.options & mask) &&
+      (!fixed_encoding? || encoding == other.encoding)
   end
   alias eql? ==
 

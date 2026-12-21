@@ -41,9 +41,24 @@ pub const SymbolKind = enum(u3) {
         if (name.len < 2) return .other;
         return switch (name[0]) {
             '$' => .global,
-            '@' => if (name[1] != '@') .instance else if (name.len > 2) .class else .other,
+            '@' => if (name[1] != '@')
+                (if (isIdent(name[1..])) .instance else .other)
+            else if (isIdent(name[2..]))
+                .class
+            else
+                .other,
             else => .other,
         };
+    }
+
+    fn isIdent(tail: []const u8) bool {
+        if (tail.len == 0) return false;
+        const first = tail[0];
+        if (!(std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80)) return false;
+        for (tail[1..]) |ch| {
+            if (!(std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80)) return false;
+        }
+        return true;
     }
 };
 
@@ -268,7 +283,7 @@ pub const SymbolTable = struct {
     };
 
     const chunk_base: usize = 512;
-    const chunk_count = SymbolId.index_bits - std.math.log2_int(usize, chunk_base);
+    const chunk_count = (SymbolId.index_bits + 1) - std.math.log2_int(usize, chunk_base);
     const max_index: usize = (1 << SymbolId.index_bits) - 1;
 
     /// Open addressing over encoded slots: 0 is empty, and an id is stored as its
@@ -543,7 +558,7 @@ pub const SymbolFastLut = struct {
     const Page = [page_syms][2]std.atomic.Value(Value);
 
     const dir_base: usize = 64;
-    const dir_chunk_count = (SymbolId.index_bits - page_shift) - std.math.log2_int(usize, dir_base);
+    const dir_chunk_count = (SymbolId.index_bits + 1 - page_shift) - std.math.log2_int(usize, dir_base);
 
     dir_chunks: [dir_chunk_count]std.atomic.Value(?[*]std.atomic.Value(?*Page)) = @splat(.init(null)),
     /// Serializes directory-chunk and page creation in `publish` when Ractors
@@ -952,4 +967,21 @@ test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites on
     const dyn_id = try rt.intern("dyn_to_proc_99");
     try testing.expect(dyn_id.isDynamic());
     try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(dyn_id, 1));
+}
+
+test "SymbolTable and SymbolFastLut chunk arrays cover max_index and SymbolKind validates names" {
+    try testing.expect(SymbolTable.chunkOf(SymbolTable.max_index).k < SymbolTable.chunk_count);
+    try testing.expect(SymbolFastLut.dirChunkOf(SymbolTable.max_index >> SymbolFastLut.page_shift).k < SymbolFastLut.dir_chunk_count);
+
+    try testing.expectEqual(SymbolKind.instance, SymbolKind.of("@a"));
+    try testing.expectEqual(SymbolKind.instance, SymbolKind.of("@_1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@a b"));
+    try testing.expectEqual(SymbolKind.class, SymbolKind.of("@@a"));
+    try testing.expectEqual(SymbolKind.class, SymbolKind.of("@@_1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@@"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@a b"));
+    try testing.expectEqual(SymbolKind.global, SymbolKind.of("$x"));
 }

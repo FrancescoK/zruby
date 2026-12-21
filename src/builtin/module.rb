@@ -7,7 +7,7 @@ class Module
 
   # A singleton class of a class or module also sees the class variables of what it is attached to.
   # @frozen
-  #: (?bool) -> Array[Symbol]
+  #: (?boolish) -> Array[Symbol]
   def class_variables inherit = true
     return Primitive.rb_mod_cvars(self) unless inherit
     chain = singleton_class? && ::Module === (owner = attached_object) ? [self, *owner.ancestors] : ancestors

@@ -669,7 +669,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 list[ci_idx] = .{
                     .name = try resolveSymName(sym_strings, sci.name_str),
                     .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
-                    .flags = @bitCast(@as(u9, @intCast(sci.flags))),
+                    .flags = @bitCast(std.math.cast(u9, sci.flags) orelse return error.CorruptBytecode),
                     .kw_names = ci_kw_names,
                 };
             }
@@ -899,7 +899,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 const info: CallInfo = .{
                     .name = try resolveSymId(sym_lut, sci.name_str),
                     .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
-                    .flags = @bitCast(@as(u9, @intCast(sci.flags))),
+                    .flags = @bitCast(std.math.cast(u9, sci.flags) orelse return error.CorruptBytecode),
                 };
                 const val = if (sci.kw_names_len == 0)
                     info.toValue()

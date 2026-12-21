@@ -318,4 +318,10 @@ class RubyVM::FrozenCore
   def raise_syntax_error msg
     raise SyntaxError, msg
   end
+
+  # @frozen
+  #: (String) -> bot
+  def raise_local_jump_error msg
+    raise LocalJumpError, msg
+  end
 end

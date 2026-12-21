@@ -2501,9 +2501,12 @@ pub const Runtime = struct {
     }
 
     /// `class base::Name` or `module base::Name` where `base` is neither.
-    fn raiseNotClassOrModule(self: *Runtime, base: Value) Error {
-        const inspected = try self.callRuby(base, "inspect", &.{});
-        const desc = if (inspected.isString()) inspected.cast(RString).slice() else self.nameOfClassOf(base);
+    fn raiseNotClassOrModule(self: *Runtime, base_in: Value) Error {
+        const scope = self.newScope();
+        defer scope.release();
+        const base = scope.holdRef(base_in);
+        const inspected = try self.callRuby(base.get(), "inspect", &.{});
+        const desc = if (inspected.isString()) inspected.cast(RString).slice() else self.nameOfClassOf(base.get());
         const msg = try std.fmt.allocPrint(self.mem, "{s} is not a class/module", .{desc});
         defer self.mem.free(msg);
         return self.raiseWith(self.eTypeError, msg);

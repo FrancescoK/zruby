@@ -4436,7 +4436,10 @@ pub const VM = struct {
 
     /// A packing block arrives here with its `(value, argc)` pair already made when it
     /// was passed several values, since making it allocates.
-    fn enterISeq(self: *VM, method: Value, recv: Value, args: []const Value, blk: Value) RtError!Value {
+    fn enterISeq(self: *VM, method_in: Value, recv_in: Value, args: []const Value, blk_in: Value) RtError!Value {
+        var method = method_in;
+        var recv = recv_in;
+        var blk = blk_in;
         if (method.isLayout(.method)) {
             const def = method.cast(RMethod).body();
             if (def.kind == .bmethod) try def.checkRactor(self.rt);
@@ -4481,6 +4484,28 @@ pub const VM = struct {
             given = 2;
         } else if (method.isLayout(.block) and !is_lambda) {
             if (given == 1) {
+                if (!staged[1].isLayout(.array) and blockAutosplats(ar)) {
+                    const scope = self.rt.newScope();
+                    defer scope.release();
+                    const held_method = scope.holdRef(method);
+                    const held_recv = scope.holdRef(recv);
+                    const held_blk = scope.holdRef(blk);
+                    const only = scope.holdRef(staged[1]);
+                    const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+                    const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
+                    if (res != Value.absent and !res.isNil()) {
+                        if (!res.isLayout(.array)) {
+                            const cls = self.rt.nameOfClassOf(only.get());
+                            return self.rt.raisef(self.rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{ cls, cls, self.rt.nameOfClassOf(res) });
+                        }
+                        only.set(res);
+                    }
+                    method = held_method.get();
+                    recv = held_recv.get();
+                    blk = held_blk.get();
+                    staged[0] = recv;
+                    staged[1] = only.get();
+                }
                 if (blockAutosplatLen(ar, staged[1])) |n| {
                     if (n + 1 > lir.max_args) {
                         return self.rt.raisef(self.rt.eNotImplementedError, "a block auto-splat wider than {d} arguments is not supported yet", .{lir.max_args - 1});
@@ -4489,9 +4514,9 @@ pub const VM = struct {
                     given = n;
                 }
             }
-            // With optionals the posts need their nils too, and a rest-less proc
-            // drops what it has no parameter for.
-            const wanted: usize = if (ar.optional > 0) ar.minPositional() else ar.required;
+            // With optionals or posts after a rest, the posts need their nils too,
+            // and a rest-less proc drops what it has no parameter for.
+            const wanted: usize = if (ar.optional > 0 or (ar.has_rest and ar.post > 0)) ar.minPositional() else ar.required;
             const fill_to = @min(wanted, lir.max_args - 1);
             while (given < fill_to) : (given += 1) staged[given + 1] = .qnil;
             if (ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {

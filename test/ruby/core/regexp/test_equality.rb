@@ -10,5 +10,7 @@ class TestRegexpEquality < ZRuby::TestCase
     assert_equal 1, { a => 1 }[b]
     refute_equal a, Regexp.new("(.)", Regexp::IGNORECASE)
     refute_equal a, Regexp.new("(..)")
+    refute_equal Regexp.new("a", Regexp::FIXEDENCODING), Regexp.new("a".b, Regexp::FIXEDENCODING)
+    assert_equal Regexp.new("a", Regexp::FIXEDENCODING), Regexp.new("a", Regexp::FIXEDENCODING)
   end
 end

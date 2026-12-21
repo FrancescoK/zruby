@@ -603,8 +603,6 @@ pub const Value = enum(u64) {
         if (reached_cap) try rt.warnShapeVariations(rt.realClassOf(obj.get()));
     }
 
-    /// `@x`, not a cvar (stored as an ivar named `@@x`) or a hidden field.
-
     pub fn isFrozen(v: Value) bool {
         return !v.isHeapObject() or v.header().shape().frozen;
     }
