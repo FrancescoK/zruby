@@ -1,1 +1,0 @@
-fails:YAML.dump dumps a File without any state
