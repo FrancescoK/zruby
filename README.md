@@ -237,19 +237,43 @@ Since users aren't allowed to call aliases of `eval`, ZRuby can make optimizatio
 
 ### `$~` is a local variable
 
-ZRuby treats `$~` as a hidden local variable of the method that uses it, and `$1`, `$&` and the other match globals read from it.
-A method only has one if it:
+ZRuby treats `$~` as a hidden local variable of the method that uses it, and
+`$1`, `$&` and the other match globals read from it.
+
+So you can imagine the following code:
+
+```ruby
+def check
+  "foo" =~ /(o+)/
+  $1
+end
+```
+
+will desugar to something like this:
+
+
+```ruby
+def check
+  dollar_tilde = "foo".match(/(o+)/)
+  dollar_tilde[1]
+end
+```
+
+A match data object is only allocated if the method:
 
 * uses `$~`, `$1`, `$&` or another match global, or one of the names `English` gives them, like `$LAST_MATCH_INFO`,
 * matches a regular expression with named captures (`/(?<word>\w+)/ =~ s`),
 * calls `Regexp.last_match`, or
 * calls `eval`, `instance_eval`, `class_eval`, `module_eval` or `binding`.
 
-Matches made anywhere else skip building the `MatchData`, so `=~` costs about what `match?` does.
-Class bodies and the top level work the same way.
+Matches made anywhere else skip building the `MatchData`, so `=~` costs about
+what `match?` does.  Class bodies and the top level work the same way.
 
-Like any local, it's shared by the blocks in the method, including one that a `Thread` or `Fiber` runs.
-In CRuby a thread starts with its own `$~`, but in ZRuby a match in the thread changes the method's:
+Like any local, it's captured by blocks, including blocks given to a `Thread` or `Fiber`.
+In CRuby, `$~` is a thread local, so a block given to a thread gets its own copy
+of `$~`, but in ZRuby the block captures `$~` just like a local.
+
+For example, the following code will behave differently on ZRuby vs CRuby:
 
 ```ruby
 def check
@@ -259,21 +283,23 @@ def check
 end
 ```
 
-Only the calls and names in that list count.
-Calling `Regexp.last_match` some other way, like through `send` or a `Method` object, or reading a global you aliased to `$~` yourself, finds nothing:
+On ZRuby, the above code will desugar to this:
+
+```ruby
+def check
+  dollar_tilde = "foo".match(/(o+)/)
+  Thread.new { dollar_tilde = "bar".match(/(a)/) }.join
+  dollar_tilde[1]
+end
+```
+
+Aliases and dynamic calls aren't supported, so the following code will return
+`nil` on ZRuby where it will return a value on CRuby:
 
 ```ruby
 def word
   "hi there" =~ /(\w+)/
   Regexp.send(:last_match, 1) # nil
-end
-```
-
-In both cases, use the `MatchData` from `match` instead:
-
-```ruby
-def word
-  "hi there".match(/(\w+)/)[1] # "hi"
 end
 ```
 
