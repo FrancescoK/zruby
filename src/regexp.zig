@@ -553,12 +553,20 @@ pub const RRegexp = struct {
         return searchHeldFrom(rt, re, subject, due, 0, at, how, region);
     }
 
-    fn searchHeldFrom(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
+    fn warnHistoricalBinary(rt: *Runtime, re: handle.Ref, subject: handle.Ref) Error!void {
         if (re.get().cast(RRegexp).historicalBinary(subject.get())) {
             const msg = try std.fmt.allocPrint(rt.mem, "historical binary regexp match /.../n against {s} string", .{subject.get().encodingIndex().name()});
             defer rt.mem.free(msg);
             try rt.warnAtCaller(msg);
         }
+    }
+
+    fn searchHeldFrom(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
+        try warnHistoricalBinary(rt, re, subject);
+        return searchHeldFromRaw(rt, re, subject, due, start, at, how, region);
+    }
+
+    fn searchHeldFromRaw(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
         while (true) {
             const r = re.get().cast(RRegexp);
             const reg = try r.prepare(rt, subject.get());
@@ -767,10 +775,11 @@ pub const RRegexp = struct {
         c.onig_region_init(&region);
         defer c.onig_region_free(&region, 0);
 
-        const gpos = @min(from, subject.cast(RString).slice().len);
+        try warnHistoricalBinary(rt, re_h, sub_h);
+        const gpos = @min(from, sub_h.get().cast(RString).slice().len);
         var off = gpos;
         while (true) {
-            const pos = try searchHeld(rt, re_h, sub_h, due, off, .{ .gpos = gpos }, &region);
+            const pos = try searchHeldFromRaw(rt, re_h, sub_h, due, 0, off, .{ .gpos = gpos }, &region);
             // Re-read: the search can run an interrupt that moves the string.
             const bytes = sub_h.get().cast(RString).slice();
             const w = encoding.chars.Walker.init(sub_h.get().encodingIndex(), sub_h.get().coderange());

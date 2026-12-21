@@ -17,8 +17,9 @@ class RubyVM::FrozenCore
   end
 
   # Coerce a splat argument (`foo(*obj)`) to an Array, following the `to_a`
-  # rules: an object with `to_a` must return an Array or nil, otherwise the value
-  # is wrapped in a one-element Array. `*nil` is empty without asking `nil.to_a`.
+  # rules: an object with `to_a` must return an Array or nil; invalid results
+  # raise TypeError, while objects without `to_a` are wrapped. `*nil` is empty
+  # without asking `nil.to_a`.
   # @frozen
   #: (untyped) -> Array
   def coerce_to_a obj

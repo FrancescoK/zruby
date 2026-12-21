@@ -3473,11 +3473,11 @@ test "a failure the VM used to report as a Zig error is a rescuable exception" {
 
     // Top-level `self` is `main`, and CRuby names an object that has a singleton by
     // itself rather than by its class — so not "an instance of Object".
-    try testing.expectEqualStrings("undefined local variable or method 'nope' for main", try rescuedMessage(vm,
+    try testing.expectEqualStrings("NameError: undefined local variable or method 'nope' for main", try rescuedMessage(vm,
         \\begin
         \\  nope
-        \\rescue NameError => e
-        \\  e.message
+        \\rescue Exception => e
+        \\  "#{e.class}: #{e.message}"
         \\end
     ));
 

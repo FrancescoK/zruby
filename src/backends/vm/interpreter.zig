@@ -4454,7 +4454,7 @@ pub const VM = struct {
             return self.rt.raiseWith(self.rt.eArgumentError, "too many arguments for a re-entrant call");
         }
 
-        const iseq = method_mod.codeIseq(method).cast(RISeq);
+        var iseq = method_mod.codeIseq(method).cast(RISeq);
         const bm = isBmethod(method);
         const ar = iseq.arity;
         const callee_argc = ar.argc();
@@ -4501,6 +4501,7 @@ pub const VM = struct {
                         only.set(res);
                     }
                     method = held_method.get();
+                    iseq = method_mod.codeIseq(method).cast(RISeq);
                     recv = held_recv.get();
                     blk = held_blk.get();
                     staged[0] = recv;
@@ -4704,9 +4705,9 @@ const FrameCall = bitpack struct(u64) {
         return if (self.flags.reentry) 0 else self.pc;
     }
 
-    /// The widest call `argc` can hold; the splat expansion checks it and raises the
-    /// stack-overflow error rather than truncating.
-    const max_argc: usize = std.math.maxInt(u16);
+    /// The widest call `argc` can hold; matches `CallInfo.argc` (`u15`) so
+    /// `incomingCallInfo` never truncates, and splat expansion checks it.
+    const max_argc: usize = std.math.maxInt(u15);
 
     /// A fixnum, so the conservative stack scan reads an integer, not a pointer.
     inline fn toValue(self: FrameCall) Value {

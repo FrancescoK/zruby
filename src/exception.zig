@@ -203,7 +203,7 @@ pub const RException = struct {
     pub fn isInternalException(rt: *const Runtime, v: Value) bool {
         if (!v.isHeapObject()) return false;
         const cls = v.classOf();
-        return cls == rt.cThrowData or cls == rt.cFatal or cls == rt.cThreadKill or cls == rt.cClassBreak or cls == rt.cClassNext;
+        return cls == rt.cThrowData or cls == rt.cFatal or cls == rt.cThreadKill or cls == rt.cClassBreak or cls == rt.cClassNext or cls == rt.cClassReturn;
     }
 
     pub fn visibleErrinfo(rt: *Runtime) Value {

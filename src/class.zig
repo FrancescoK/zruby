@@ -899,7 +899,7 @@ pub const RClass = extern struct {
         else
             return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
         const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str)) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
+        if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
         return id;
     }
 
@@ -1182,7 +1182,7 @@ pub const RClass = extern struct {
         defer scope.release();
         const mod = scope.holdRef(recv);
         const id = try rt.nameArgToId(name);
-        if (!isConstName(rt.id2name(id))) {
+        if (!isConstName(rt.id2name(id), rt.symbolEncoding(id))) {
             return rt.raisef(rt.eNameError, "'{s}' is not allowed as a constant variable name", .{rt.id2name(id)});
         }
         try rt.checkConstOwner(mod.get());
@@ -1721,11 +1721,13 @@ pub const RClass = extern struct {
         return arr.get();
     }
 
-    fn isConstName(name: []const u8) bool {
+    fn isConstName(name: []const u8, enc: encoding.Enc) bool {
         if (name.len == 0) return false;
+        if (enc == .utf_8 and !std.unicode.utf8ValidateSlice(name)) return false;
         if (std.ascii.isAscii(name[0])) {
             if (!std.ascii.isUpper(name[0])) return false;
         } else {
+            if (enc != .utf_8) return false;
             const code = encoding.onig.mbcToCode(name, .utf_8) catch return false;
             if (!encoding.onig.isConstStart(code)) return false;
         }
@@ -1792,10 +1794,11 @@ pub const RClass = extern struct {
         var mod = scope.holdRef(recv);
 
         if (args[0].isSymbol()) {
-            const name = rt.shared.symbols.nameOf(args[0].toSymbolId());
-            if (!isConstName(name)) return wrongConstName(rt, name);
+            const id = args[0].toSymbolId();
+            const name = rt.shared.symbols.nameOf(id);
+            if (!isConstName(name, rt.symbolEncoding(id))) return wrongConstName(rt, name);
             const reach: ConstReach = if (inherit) .ancestry_or_object else .here;
-            return Value.fromBool(constNodeFor(rt, mod.get(), args[0].toSymbolId(), reach) != null);
+            return Value.fromBool(constNodeFor(rt, mod.get(), id, reach) != null);
         }
         if (!args[0].isString()) {
             return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
@@ -1829,7 +1832,7 @@ pub const RClass = extern struct {
                 pbeg = p;
             }
 
-            if (!isConstName(seg)) return wrongConstName(rt, seg);
+            if (!isConstName(seg, path.get().encodingIndex())) return wrongConstName(rt, seg);
 
             const id = rt.isInterned(seg) orelse return Value.qfalse;
 
@@ -1889,7 +1892,7 @@ pub const RClass = extern struct {
 
         if (args[0].isSymbol()) {
             const id = args[0].toSymbolId();
-            if (!isConstName(rt.shared.symbols.nameOf(id))) return wrongConstName(rt, rt.shared.symbols.nameOf(id));
+            if (!isConstName(rt.shared.symbols.nameOf(id), rt.symbolEncoding(id))) return wrongConstName(rt, rt.shared.symbols.nameOf(id));
             return constGetIn(rt, mod.get(), id, if (inherit) .ancestry_or_object else .here);
         }
         if (!args[0].isString()) {
@@ -1921,7 +1924,7 @@ pub const RClass = extern struct {
             if (!mod.get().isClass() and !mod.get().isModule()) {
                 return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{bytes});
             }
-            if (!isConstName(bytes[seg_start..seg_end])) return wrongConstName(rt, bytes[seg_start..seg_end]);
+            if (!isConstName(bytes[seg_start..seg_end], path.get().encodingIndex())) return wrongConstName(rt, bytes[seg_start..seg_end]);
             const id = try rt.intern(bytes[seg_start..seg_end]);
 
             const reach: ConstReach = if (!inherit)
@@ -1943,7 +1946,7 @@ pub const RClass = extern struct {
         const val = scope.holdRef(value);
         const id = try rt.nameArgToId(name);
         const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str)) return wrongConstName(rt, str);
+        if (!isConstName(str, rt.symbolEncoding(id))) return wrongConstName(rt, str);
         try rt.constAssign(mod.get(), id, val.get(), null);
         return val.get();
     }

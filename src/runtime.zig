@@ -2972,14 +2972,14 @@ pub const Runtime = struct {
     /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
     pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
         if (v.isSymbol()) return v.toSymbolId();
-        if (v.isString()) return self.internDynamic(v.cast(RString).slice());
+        if (v.isString()) return self.internDynamicWithEncoding(v.cast(RString).slice(), v.encodingIndex());
         const scope = self.newScope();
         defer scope.release();
         const obj = scope.holdRef(v);
         const id_to_str = try self.intern("to_str");
         if (try object.RObject.checkRespondTo(self, obj.get(), Value.fromSymbolId(id_to_str))) {
             const res = try self.dispatch(id_to_str, obj.get(), &.{});
-            if (res.isString()) return self.internDynamic(res.cast(RString).slice());
+            if (res.isString()) return self.internDynamicWithEncoding(res.cast(RString).slice(), res.encodingIndex());
             const obj_cls = self.nameOfClassOf(obj.get());
             const res_cls = self.nameOfClassOf(res);
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
@@ -4296,15 +4296,18 @@ pub const Runtime = struct {
     pub fn raiseUnknownKeywordsIn(self: *Runtime, kw_hash: Value, declared: []const SymbolId) Error {
         const scope = self.newScope();
         defer scope.release();
-        const held = scope.holdRef(kw_hash);
-        const keys_id = try self.intern("keys");
+        const held = scope.hold(RHash, kw_hash);
         const inspect_id = try self.intern("inspect");
-        const keys = scope.holdRef(try self.funcall(held.get(), keys_id, &.{}));
+        const keys = scope.hold(RArray, try RArray.init(self, held.ptr().size(), self.cArray));
+        var it = held.ptr().iterator();
+        while (it.next() catch unreachable) |pair| {
+            keys.ptr().pushPresized(self.heap, pair.key);
+        }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(self.mem);
         var count: usize = 0;
-        for (0..keys.get().cast(RArray).len()) |i| {
-            const key = keys.get().cast(RArray).get(@intCast(i)) catch unreachable;
+        for (0..keys.ptr().len()) |i| {
+            const key = keys.ptr().get(@intCast(i)) catch unreachable;
             if (key.isSymbol() and std.mem.indexOfScalar(SymbolId, declared, key.toSymbolId()) != null) continue;
             const shown = try self.funcall(key, inspect_id, &.{});
             if (count > 0) try out.appendSlice(self.mem, ", ");
