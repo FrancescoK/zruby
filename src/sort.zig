@@ -68,6 +68,13 @@ fn copyToNewArray(rt: *Runtime, src_val: Value) Error!Value {
     return out.get();
 }
 
+fn syncBarriers(rt: *Runtime, ary: *RArray) void {
+    const buf_val = ary.buf;
+    for (buf_val.cast(ArrayBuffer).slice()) |*slot| {
+        rt.heap.writeRef(buf_val, slot, slot.*);
+    }
+}
+
 /// `Primitive.rb_ary_sort(ary, block)`: return a new `Array` with `ary`'s elements
 /// stably sorted using `block` (or `<=>` when `block` is nil).
 pub fn primitiveArySort(rt: *Runtime, ary_in: Value, blk_in: Value) Error!Value {
@@ -84,6 +91,7 @@ pub fn primitiveArySort(rt: *Runtime, ary_in: Value, blk_in: Value) Error!Value 
             .none => {},
             inline else => |kind| {
                 try NativeTimsort(kind, false).sort(rt, items, &.{});
+                syncBarriers(rt, out.ptr());
                 return out.get();
             },
         }
@@ -122,6 +130,8 @@ pub fn primitiveArySortBy(rt: *Runtime, keys_in: Value, vals_in: Value) Error!Va
         .none => {},
         inline else => |kind| {
             try NativeTimsort(kind, true).sort(rt, key_slice, val_slice);
+            syncBarriers(rt, keys.ptr());
+            syncBarriers(rt, out.ptr());
             return out.get();
         },
     }
@@ -721,8 +731,21 @@ fn RubyTimsort(comptime has_vals: bool) type {
                 while (run_hi < hi and (try self.cmp(self.keyAt(run_hi - 1), self.keyAt(run_hi))) > 0) {
                     run_hi += 1;
                 }
-                std.mem.reverse(Value, self.keys_h.ptr().slice()[lo..run_hi]);
-                if (has_vals) std.mem.reverse(Value, self.vals_h.ptr().slice()[lo..run_hi]);
+                var l = lo;
+                var r = run_hi - 1;
+                while (l < r) : ({
+                    l += 1;
+                    r -= 1;
+                }) {
+                    const tk = self.keyAt(l);
+                    self.setKey(l, self.keyAt(r));
+                    self.setKey(r, tk);
+                    if (has_vals) {
+                        const tv = self.valAt(l);
+                        self.setVal(l, self.valAt(r));
+                        self.setVal(r, tv);
+                    }
+                }
             } else {
                 run_hi += 1;
                 while (run_hi < hi and (try self.cmp(self.keyAt(run_hi - 1), self.keyAt(run_hi))) <= 0) {
@@ -755,11 +778,10 @@ fn RubyTimsort(comptime has_vals: bool) type {
                 }
                 const count = i - left;
                 if (count > 0) {
-                    const ks = self.keys_h.ptr().slice();
-                    std.mem.copyBackwards(Value, ks[left + 1 .. left + 1 + count], ks[left .. left + count]);
-                    if (has_vals) {
-                        const vs = self.vals_h.ptr().slice();
-                        std.mem.copyBackwards(Value, vs[left + 1 .. left + 1 + count], vs[left .. left + count]);
+                    var j = count;
+                    while (j > 0) : (j -= 1) {
+                        self.setKey(left + j, self.keyAt(left + j - 1));
+                        if (has_vals) self.setVal(left + j, self.valAt(left + j - 1));
                     }
                 }
                 self.setKey(left, pivot_k.get());

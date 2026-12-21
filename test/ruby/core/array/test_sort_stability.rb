@@ -203,4 +203,14 @@ class TestStableSort < ZRuby::TestCase
     big_sorted = items.sort { |a, b| (a.key - b.key) * big }
     assert_stable big_sorted, ->(x) { x.key }
   end
+
+  def test_sort_and_sort_by_maintain_gc_write_barriers
+    "a3" =~ /([a-z]+)(\d+)/
+    assert_equal ["3", "a"], [$1, $2].sort.tap { GC.start }
+
+    # Exercise RubyTimsort reverse and insertion-sort shifts as well as sort_by.
+    assert_equal ["1", "2", "3", "4"], ["4", "3", "2", "1"].sort { |a, b| a <=> b }.tap { GC.start }
+    assert_equal ["1", "2", "3", "4"], ["3", "1", "4", "2"].sort { |a, b| a <=> b }.tap { GC.start }
+    assert_equal ["b", "a"], ["a", "b"].sort_by { |s| s == "a" ? 2 : 1 }.tap { GC.start }
+  end
 end
