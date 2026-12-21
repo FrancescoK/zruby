@@ -339,6 +339,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_ivar_defined_p", RObject.objInstanceVariableDefinedP, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_remove_ivar", RObject.objRemoveInstanceVariable, .top),
     Builtin.of("rb_obj_ivars", RObject.objInstanceVariables, .initOne(.array)),
+    Builtin.of("rb_mod_cvars", RObject.modClassVariablesAt, .initOne(.array)),
     Builtin.of("rb_obj_init_copy", @import("object.zig").objInitCopy, .top),
     Builtin.of("rb_obj_clone_singleton_class", @import("object.zig").objCloneSingletonClass, .top),
     Builtin.of("rb_proc_dup", @import("refinement.zig").primitiveProcDup, .top),
@@ -498,6 +499,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_class_initialize", @import("class.zig").RClass.primitiveClassInitialize, .initOne(.class)),
     Builtin.of("rb_class_subclasses", @import("class.zig").RClass.primitiveClassSubclasses, .initOne(.array)),
     Builtin.of("rb_class_attached_object", @import("class.zig").RClass.primitiveClassAttachedObject, .top),
+    Builtin.of("rb_mod_singleton_class_p", @import("class.zig").RClass.primitiveModSingletonClassP, .initMany(&.{ .true_, .false_ })),
     Builtin.of("rb_module_new", @import("class.zig").RClass.primitiveModuleNew, .initOne(.module)),
     Builtin.of("rb_mod_dup", @import("class.zig").RClass.primitiveModDup, .top),
     Builtin.of("rb_mod_init_copy", @import("class.zig").RClass.primitiveModInitCopy, .top),
@@ -529,6 +531,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_throw", primThrow, .bottom),
     Builtin.of("rb_class_break_new", primClassBreakNew, .top),
     Builtin.of("rb_class_next_new", primClassNextNew, .top),
+    Builtin.of("rb_class_return_new", primClassReturnNew, .top),
     Builtin.of("rb_class_jump_type", primClassJumpType, .top),
     Builtin.of("rb_class_jump_value", primClassJumpValue, .top),
     Builtin.of("rb_prism_serialize", @import("prism_backend.zig").primSerialize, .initOne(.string)),
@@ -742,10 +745,10 @@ fn symAllSymbols(rt: *Runtime) Error!Value {
     const n_dynamic = syms.dynamicCount();
     const arr = try RArray.init(rt, n_static + n_dynamic, rt.cArray);
     for (0..n_static) |i| {
-        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@fromBackingInt(@intCast(i))));
+        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(syms.staticIdAt(i)));
     }
     for (0..n_dynamic) |i| {
-        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(@import("symbol.zig").SymbolId.fromDynamicIndex(@intCast(i))));
+        arr.cast(RArray).pushPresized(rt.heap, Value.fromSymbolId(syms.dynamicIdAt(i)));
     }
     return arr;
 }
@@ -997,11 +1000,16 @@ fn primClassNextNew(rt: *Runtime, val: Value) Error!Value {
     return try RException.init(rt, rt.cClassNext, val);
 }
 
+fn primClassReturnNew(rt: *Runtime, val: Value) Error!Value {
+    return try RException.init(rt, rt.cClassReturn, val);
+}
+
 fn primClassJumpType(rt: *Runtime, val: Value) Error!Value {
     if (!val.isHeapObject() or !val.isLayout(.exception)) return Value.qfalse;
     const cls = val.classOf();
     if (cls == rt.cClassBreak) return Value.fromInt(1);
     if (cls == rt.cClassNext) return Value.fromInt(2);
+    if (cls == rt.cClassReturn) return Value.fromInt(3);
     return Value.qfalse;
 }
 
@@ -1017,7 +1025,7 @@ fn primClassJumpValue(_: *Runtime, val: Value) Error!Value {
 fn excRescuable(rt: *Runtime, exc: Value) Error!Value {
     if (!exc.isHeapObject()) return Value.qtrue;
     const class = exc.classOf();
-    return Value.fromBool(class != rt.cThrowData and class != rt.cFatal and class != rt.cThreadKill and class != rt.cClassBreak and class != rt.cClassNext);
+    return Value.fromBool(class != rt.cThrowData and class != rt.cFatal and class != rt.cThreadKill and class != rt.cClassBreak and class != rt.cClassNext and class != rt.cClassReturn);
 }
 
 fn defineIvarType(rt: *Runtime, cls: Value, name: Value, atoms: Value, class_path: Value, param: Value) Error!Value {

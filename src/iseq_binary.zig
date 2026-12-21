@@ -547,7 +547,7 @@ inline fn resolveSymId(sym_lut: []const SymbolId, ref: u32) DeserializeError!Sym
     if ((ref & preset_sym_bit) != 0) {
         const idx = ref & ~preset_sym_bit;
         if (idx >= symbol.builtin_preset.names.len) return error.CorruptBytecode;
-        return @fromBackingInt(idx);
+        return symbol.builtin_preset.idAt(idx);
     }
     if (ref >= sym_lut.len) return error.CorruptBytecode;
     return sym_lut[ref];

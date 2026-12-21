@@ -350,6 +350,7 @@ pub const Runtime = struct {
     cThrowData: Value = Value.absent,
     cClassBreak: Value = Value.absent,
     cClassNext: Value = Value.absent,
+    cClassReturn: Value = Value.absent,
     /// What a fatal error unwinds as, CRuby's `TAG_FATAL`: not an Exception, so no
     /// `rescue` takes it and every `ensure` runs. `message` is the exception it carries.
     cFatal: Value = Value.absent,
@@ -673,6 +674,7 @@ pub const Runtime = struct {
         self.cThrowData = try self.classBoot(Value.qnil, self.cObject);
         self.cClassBreak = try self.classBoot(Value.qnil, self.cObject);
         self.cClassNext = try self.classBoot(Value.qnil, self.cObject);
+        self.cClassReturn = try self.classBoot(Value.qnil, self.cObject);
         self.cFatal = try self.classBoot(Value.qnil, self.cObject);
         self.cThreadKill = try self.classBoot(Value.qnil, self.cObject);
         self.eFatal = try self.classBoot(try self.newString("fatal"), self.cException);
@@ -1463,7 +1465,7 @@ pub const Runtime = struct {
     /// Filter an exception value the way Ruby's `$!` sees it (internal control-flow
     /// markers hidden, fatal errors unwrapped).
     pub fn visibleErrinfo(self: *Runtime, exc: Value) Value {
-        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext)) return .qnil;
+        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext or exc.classOf() == self.cClassReturn)) return .qnil;
         return self.unwrapFatal(exc);
     }
 
@@ -2498,6 +2500,15 @@ pub const Runtime = struct {
         );
     }
 
+    /// `class base::Name` or `module base::Name` where `base` is neither.
+    fn raiseNotClassOrModule(self: *Runtime, base: Value) Error {
+        const inspected = try self.callRuby(base, "inspect", &.{});
+        const desc = if (inspected.isString()) inspected.cast(RString).slice() else self.nameOfClassOf(base);
+        const msg = try std.fmt.allocPrint(self.mem, "{s} is not a class/module", .{desc});
+        defer self.mem.free(msg);
+        return self.raiseWith(self.eTypeError, msg);
+    }
+
     pub fn defineModuleISeq(self: *Runtime, cbase: Value, id: SymbolId, outer_cref: Value, iseq: Value) !Value {
         const scope = self.newScope();
         defer scope.release();
@@ -2507,10 +2518,8 @@ pub const Runtime = struct {
         const outer = scope.holdRef(outer_cref);
         const seq = scope.holdRef(iseq);
 
-        // CRuby names the offending value here ("5 is not a class/module"), which needs
-        // an `inspect` this runtime does not have yet.
         if (!base.get().isClass() and !base.get().isModule()) {
-            return self.raiseWith(self.eTypeError, "the enclosing scope is not a class or module");
+            return self.raiseNotClassOrModule(base.get());
         }
 
         if (is_scoped) {
@@ -2556,7 +2565,7 @@ pub const Runtime = struct {
         const seq = scope.holdRef(iseq);
 
         if (!base.get().isClass() and !base.get().isModule()) {
-            return self.raiseWith(self.eTypeError, "the enclosing scope is not a class or module");
+            return self.raiseNotClassOrModule(base.get());
         }
         if (sup.get() != Value.qnil and !sup.get().isClass()) {
             return self.raisef(
@@ -2591,7 +2600,7 @@ pub const Runtime = struct {
             }
             break :reopen scope.holdRef(existing);
         } else create: {
-            if (sup.get() != Value.qnil) try sup.get().cast(RClass).checkInheritable(self);
+            if (sup.get() != Value.qnil) try RClass.checkSuperclass(self, sup.get());
             const classpath = try self.classPathUnder(base.get(), self.shared.symbols.nameOf(id));
             const created = scope.holdRef(try self.classBoot(
                 classpath,

@@ -1,5 +1,20 @@
 class Module
   # @frozen
+  #: () -> bool
+  def singleton_class?
+    Primitive.rb_mod_singleton_class_p(self)
+  end
+
+  # A singleton class of a class or module also sees the class variables of what it is attached to.
+  # @frozen
+  #: (?bool) -> Array[Symbol]
+  def class_variables inherit = true
+    return Primitive.rb_mod_cvars(self) unless inherit
+    chain = singleton_class? && ::Module === (owner = attached_object) ? [self, *owner.ancestors] : ancestors
+    chain.flat_map { |mod| Primitive.rb_mod_cvars(mod) }.uniq
+  end
+
+  # @frozen
   #: () ?{ (Module) -> untyped } -> Module
   def self.new &blk
     mod = Primitive.rb_module_new(self)

@@ -3239,6 +3239,7 @@ pub const Compiler = struct {
         scope.is_post_execution = c.PM_NODE_TYPE(ast_node) == c.PM_POST_EXECUTION_NODE;
         scope.is_block = c.PM_NODE_TYPE(ast_node) == c.PM_BLOCK_NODE or scope.is_lambda or eval_body or scope.is_for or scope.is_post_execution;
         scope.is_method = c.PM_NODE_TYPE(ast_node) == c.PM_DEF_NODE;
+        scope.is_singleton_class = c.PM_NODE_TYPE(ast_node) == c.PM_SINGLETON_CLASS_NODE;
         scope.qualify_owner = qualify_owner;
         scope.block_level = block_level;
         scope.is_eval = eval_body;
@@ -6474,25 +6475,32 @@ pub const Compiler = struct {
         return result;
     }
 
-    fn compileReturnNode(cc: *Compiler, scope: *Scope, node: *const c.pm_return_node_t) !*Insn {
-        // Inside a block, `return` belongs to the method (or lambda) that created it,
-        // however many blocks out that is — a lambda returns from itself, so the walk
-        // stops there. `throw` carries the count and walks there at run time.
+    const ReturnTarget = struct { scope: *Scope, depth: u16 };
+
+    /// Inside a block, `return` belongs to the method (or lambda) that created it,
+    /// however many blocks out that is — a lambda returns from itself, so the walk
+    /// stops there. `throw` carries the count and walks there at run time.
+    fn returnTarget(scope: *Scope) ?ReturnTarget {
         var target: *Scope = scope;
-        const depth = blk: {
-            var levels: u16 = 0;
-            while (target.is_block and !target.is_lambda) : (levels += 1) target = target.parent orelse
-                // A block with no enclosing scope: nothing to return from.
-                return cc.notImplemented(@ptrCast(node), "`return` in a block with no enclosing method");
-            break :blk levels;
-        };
+        var levels: u16 = 0;
+        while (target.is_block and !target.is_lambda) : (levels += 1) target = target.parent orelse return null;
+        return .{ .scope = target, .depth = levels };
+    }
+
+    fn compileReturnNode(cc: *Compiler, scope: *Scope, node: *const c.pm_return_node_t) !*Insn {
+        const target = returnTarget(scope) orelse
+            // A block with no enclosing scope: nothing to return from.
+            return cc.notImplemented(@ptrCast(node), "`return` in a block with no enclosing method");
 
         // The value is computed first, and inside every region still open: a raise
         // from it belongs to the enclosing `rescue`, and an `ensure` that assigns to
         // a local cannot change what was already read. A declared return type is
         // checked there too.
-        const val = try cc.checkReturn(scope, target, try cc.jumpValue(scope, node.*.arguments));
+        const val = try cc.checkReturn(scope, target.scope, try cc.jumpValue(scope, node.*.arguments));
+        return cc.emitReturn(scope, target, val);
+    }
 
+    fn emitReturn(cc: *Compiler, scope: *Scope, target: ReturnTarget, val: *Insn) !*Insn {
         // Before the bodies run, not after: on a return out of a `rescue` arm, the
         // caught exception is no longer in flight by the time `ensure` sees `$!`.
         try cc.restoreErrinfo(scope, 0);
@@ -6501,7 +6509,15 @@ pub const Compiler = struct {
         // here and the top of this scope has to be emitted before it.
         if (try cc.runPendingEnsures(scope, 0)) return val;
 
-        return if (depth == 0) try scope.pushLeave(val) else try scope.pushThrow(val, .{ .@"return" = depth });
+        // `class << x` inside a method: the method returns, so the body hands the
+        // value out for `handleClassJump` to return with.
+        const out = if (target.scope.is_singleton_class) wrap: {
+            const idx = primitive.indexOf(&primitive.table, "rb_class_return_new").?;
+            target.scope.has_class_return = true;
+            break :wrap try scope.pushInvokeBuiltin(idx, "rb_class_return_new", &.{val});
+        } else val;
+
+        return if (target.depth == 0) try scope.pushLeave(out) else try scope.pushThrow(out, .{ .@"return" = target.depth });
     }
 
     /// `val` is a jump's sentinel. The rest of an expression the jump sits in
@@ -6544,6 +6560,7 @@ pub const Compiler = struct {
     }
 
     fn handleClassJump(cc: *Compiler, scope: *Scope, child_scope: *Scope, def_insn: *Insn) !*Insn {
+        if (child_scope.has_class_return) try cc.handleClassReturn(scope, def_insn);
         if (!child_scope.has_class_jump) return def_insn;
 
         const enclosing = findEnclosingTarget(scope) orelse return def_insn;
@@ -6641,6 +6658,27 @@ pub const Compiler = struct {
         try scope.sealBlock(normal_exit);
         scope.setCurrentBlock(normal_exit);
         return def_insn;
+    }
+
+    fn handleClassReturn(cc: *Compiler, scope: *Scope, def_insn: *Insn) !void {
+        const target = returnTarget(scope) orelse return;
+        const return_branch = try scope.newBlock();
+        const rest = try scope.newBlock();
+
+        const type_idx = primitive.indexOf(&primitive.table, "rb_class_jump_type").?;
+        const jump_type = try scope.pushInvokeBuiltin(type_idx, "rb_class_jump_type", &.{def_insn});
+        const three = try scope.pushLoadi(3);
+        const is_return = try scope.pushEql(jump_type, three);
+        try scope.pushCond(is_return, return_branch, rest);
+        try scope.sealBlock(return_branch);
+        try scope.sealBlock(rest);
+
+        scope.setCurrentBlock(return_branch);
+        const val_idx = primitive.indexOf(&primitive.table, "rb_class_jump_value").?;
+        const jump_val = try scope.pushInvokeBuiltin(val_idx, "rb_class_jump_value", &.{def_insn});
+        _ = try cc.emitReturn(scope, target, try cc.checkReturn(scope, target.scope, jump_val));
+
+        scope.setCurrentBlock(rest);
     }
 
     fn compileBreakNode(cc: *Compiler, scope: *Scope, node: *const c.pm_break_node_t) !*Insn {

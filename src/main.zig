@@ -449,7 +449,7 @@ fn dumpSymbols(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ)
     const w = &fw.interface;
     const symbols = &proc.runtime().shared.symbols;
     for (0..symbols.staticCount()) |i| {
-        try w.writeAll(symbols.nameOf(@fromBackingInt(@intCast(i))));
+        try w.writeAll(symbols.nameOf(symbols.staticIdAt(i)));
         try w.writeAll("\n");
     }
     try w.flush();

@@ -735,7 +735,7 @@ pub const RClass = extern struct {
         return cls.get();
     }
 
-    fn checkSuperclass(rt: *Runtime, super: Value) Error!void {
+    pub fn checkSuperclass(rt: *Runtime, super: Value) Error!void {
         if (!super.isClass()) return rt.raisef(rt.eTypeError, "superclass must be an instance of Class (given an instance of {s})", .{rt.nameOfClassOf(super)});
         if (super.cast(RClass).attached != Value.absent) return rt.raiseWith(rt.eTypeError, "can't make subclass of singleton class");
         if (super == rt.cClass) return rt.raiseWith(rt.eTypeError, "can't make subclass of Class");
@@ -807,6 +807,11 @@ pub const RClass = extern struct {
 
     fn isListedSubclass(sub: Value) bool {
         return sub.isHeapObject() and sub.cast(RClass).attached == Value.absent;
+    }
+
+    /// `Primitive.rb_mod_singleton_class_p(mod)`
+    pub fn primitiveModSingletonClassP(_: *Runtime, mod: Value) Error!Value {
+        return Value.fromBool(mod.isClass() and mod.cast(RClass).attached != Value.absent);
     }
 
     /// `Primitive.rb_class_attached_object(klass)`
@@ -1945,11 +1950,31 @@ pub const RClass = extern struct {
 
     fn cvarId(rt: *Runtime, arg: Value) Error!SymbolId {
         const id = try rt.nameArgToId(arg);
-        const name = rt.shared.symbols.nameOf(id);
-        if (!std.mem.startsWith(u8, name, "@@")) {
-            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a class variable name", .{name});
+        if (id.kind() != .class) {
+            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a class variable name", .{rt.id2name(id)});
         }
         return id;
+    }
+
+    /// The class goes complex rather than leaving its shape, as `remove_instance_variable` does.
+    fn modRemoveClassVariable(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
+        const id = try rt.nameArgToId(name);
+        if (id.kind() != .class) return rt.raisef(rt.eNameError, "wrong class variable name {s}", .{rt.id2name(id)});
+        if (mod.get().isFrozen()) return rt.raiseFrozen(mod.get());
+        if (!mod.get().ivarDefined(rt, id)) {
+            var buf: [128]u8 = undefined;
+            const path = mod.get().cast(RClass).class2name(&buf);
+            if (mod.get().cvarDefined(rt, id)) return rt.raisef(rt.eNameError, "cannot remove {s} for {s}", .{ rt.id2name(id), path });
+            return rt.raisef(rt.eNameError, "class variable {s} not defined for {s}", .{ rt.id2name(id), path });
+        }
+        try rt.checkCvarOwner(mod.get(), id);
+        const val = scope.holdRef(mod.get().readIvarInternal(rt, id));
+        if (!mod.get().header().shape().complex) try mod.get().header().goComplex(rt);
+        _ = mod.get().header().complexTable().remove(rt.heap, id);
+        return val.get();
     }
 
     fn modClassVariableGet(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -2017,6 +2042,7 @@ pub const RClass = extern struct {
         try rt.defineFrozenMethod(rt.cModule, "class_variable_get", modClassVariableGet);
         try rt.defineFrozenMethod(rt.cModule, "class_variable_set", modClassVariableSet);
         try rt.defineFrozenMethod(rt.cModule, "class_variable_defined?", modClassVariableDefined);
+        try rt.defineFrozenMethod(rt.cModule, "remove_class_variable", modRemoveClassVariable);
         try rt.definePrivateFrozenMethod(rt.cModule, "module_function", modModuleFunction);
     }
 };
