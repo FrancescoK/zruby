@@ -137,6 +137,7 @@ pub const BasicBlock = struct {
     pub fn merge(self: *BasicBlock, mem: std.mem.Allocator, other: *BasicBlock) void {
         std.debug.assert(other.predecessors.items.len == 1);
         std.debug.assert(other.predecessors.items[0] == self);
+        std.debug.assert(self != other);
         // The merged block gets one catch-table row, so both halves must already
         // agree on where a raise in them goes.
         std.debug.assert(self.handler == other.handler);

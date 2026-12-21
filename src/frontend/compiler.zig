@@ -481,7 +481,7 @@ pub const Compiler = struct {
             c.PM_AND_NODE => try cc.compileAndNode(scope, @ptrCast(@alignCast(node))),
             c.PM_ARRAY_NODE => try cc.compileArrayNode(scope, @ptrCast(@alignCast(node))),
             c.PM_BEGIN_NODE => try cc.compileBeginNode(scope, @ptrCast(@alignCast(node))),
-            c.PM_RETRY_NODE => try cc.compileRetryNode(scope, @ptrCast(node)),
+            c.PM_RETRY_NODE => try cc.afterJump(scope, try cc.compileRetryNode(scope, @ptrCast(node))),
             c.PM_BREAK_NODE => try cc.afterJump(scope, try cc.compileBreakNode(scope, @ptrCast(@alignCast(node)))),
             c.PM_CALL_AND_WRITE_NODE => try cc.compileCallAndWriteNode(scope, @ptrCast(@alignCast(node))),
             c.PM_CALL_NODE => if (cc.command_line_loop)
@@ -1364,9 +1364,21 @@ pub const Compiler = struct {
                 const s: *@This() = @ptrCast(@alignCast(data));
                 switch (c.PM_NODE_TYPE(n.?)) {
                     c.PM_DEF_NODE, c.PM_CLASS_NODE, c.PM_MODULE_NODE, c.PM_SINGLETON_CLASS_NODE => return c.PM_VISIT_SKIP,
-                    c.PM_BLOCK_NODE, c.PM_LAMBDA_NODE => if (!s.in_block) {
+                    c.PM_BLOCK_NODE, c.PM_LAMBDA_NODE, c.PM_POST_EXECUTION_NODE => if (!s.in_block) {
                         var inner: @This() = .{ .in_block = true };
                         _ = c.pm_visit_child_nodes(n.?, visit, &inner);
+                        s.found = inner.found;
+                        return if (s.found) c.PM_VISIT_STOP else c.PM_VISIT_SKIP;
+                    },
+                    c.PM_FOR_NODE => {
+                        const f: *const c.pm_for_node_t = @ptrCast(@alignCast(n.?));
+                        _ = c.pm_visit_node(f.*.collection, visit, s);
+                        if (s.found) return c.PM_VISIT_STOP;
+                        var inner: @This() = .{ .in_block = true };
+                        if (f.*.index) |ix| _ = c.pm_visit_node(ix, visit, &inner);
+                        if (!inner.found) if (f.*.statements) |st| {
+                            _ = c.pm_visit_node(@ptrCast(st), visit, &inner);
+                        };
                         s.found = inner.found;
                         return if (s.found) c.PM_VISIT_STOP else c.PM_VISIT_SKIP;
                     },
@@ -5646,8 +5658,10 @@ pub const Compiler = struct {
         const slot = gop.value_ptr.*;
 
         // A synthetic SSA variable carries the boolean out of the machine's arms;
-        // Braun's phi construction joins them at `done`.
+        // Braun's phi construction joins them at `done`. Seeded so an `openRegion`
+        // inside the second arm always finds a dominating def.
         const result_var = try scope.freshVar();
+        try scope.writeVariable(result_var, scope.currentBlock(), try scope.pushLoadNil());
 
         const on = try scope.newBlock();
         const off = try scope.newBlock();
@@ -6311,7 +6325,7 @@ pub const Compiler = struct {
     /// which the sweep drops. An `ensure` body that left by itself may already have
     /// parked the cursor in one.
     fn afterJump(_: *Compiler, scope: *Scope, val: *Insn) !*Insn {
-        if (scope.currentBlock().dead) return val;
+        if (!scope.currentBlock().filled) return val;
         const unreached = try scope.newBlock();
         try scope.sealBlock(unreached);
         scope.setCurrentBlock(unreached);
@@ -7455,6 +7469,7 @@ pub const Compiler = struct {
         };
 
         if ((flags & c.PM_LOOP_FLAGS_BEGIN_MODIFIER) == c.PM_LOOP_FLAGS_BEGIN_MODIFIER) {
+            try scope.writeVariable(break_var, scope.currentBlock(), try scope.pushLoadNil());
             try scope.pushJump(body);
             scope.setCurrentBlock(body);
 
