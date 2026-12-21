@@ -88,7 +88,6 @@ load_error	spec/ruby/library/coverage/running_spec.rb
 load_error	spec/ruby/library/coverage/start_spec.rb
 load_error	spec/ruby/library/coverage/supported_spec.rb
 load_error	spec/ruby/library/drb/start_service_spec.rb
-load_error	spec/ruby/library/expect/expect_spec.rb
 load_error	spec/ruby/library/fiddle/handle/initialize_spec.rb
 load_error	spec/ruby/library/objectspace/dump_all_spec.rb
 load_error	spec/ruby/library/objectspace/dump_spec.rb

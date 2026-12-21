@@ -693,6 +693,8 @@ fn builtinsDataSource(
     run.addDirectoryArg(b.path("lib"));
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("test/cruby/lib"));
+    run.addArgs(&.{ "--embed", ruby_version ++ "/expect.rb" });
+    run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
     run.addArg("--embed-headers");
     run.addDirectoryArg(b.path("src/capi/include"));
     // logger 1.7.0 opens __FILE__ at load time to probe File.new(fd, path:).
