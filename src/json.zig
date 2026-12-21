@@ -298,7 +298,16 @@ fn enter(cfg: *const Config, depth: usize) Fallback!usize {
 
 /// A String or Symbol key.
 fn writeKey(mem: std.mem.Allocator, out: *std.ArrayList(u8), rt: *Runtime, cfg: *const Config, k: Value) Fallback!void {
-    if (k.isSymbol()) return writeString(mem, out, rt.id2name(k.toSymbolId()), cfg.flags);
+    if (k.isSymbol()) {
+        const id = k.toSymbolId();
+        const name = rt.id2name(id);
+        if (rt.symbolEncoding(id) != .utf_8) {
+            for (name) |b| if (b >= 0x80) return error.Fallback;
+        } else if (!std.unicode.utf8ValidateSlice(name)) {
+            return error.Fallback;
+        }
+        return writeString(mem, out, name, cfg.flags);
+    }
     if (k.header().class != rt.cString) return error.Fallback;
     return writeString(mem, out, try validString(k), cfg.flags);
 }

@@ -473,11 +473,32 @@ pub fn primDeflateAlloc(rt: *Runtime, class: Value) Error!Value {
     return RData.init(rt, class, &Deflate.rdata_type, p);
 }
 
+fn coerceInt32(rt: *Runtime, v: Value) Error!i32 {
+    if (v.isBignum()) return rt.raiseWith(rt.eRangeError, "bignum too big to convert into 'long'");
+    const n = v.toInt();
+    if (n > std.math.maxInt(i32)) return rt.raisef(rt.eRangeError, "integer {d} too big to convert to 'int'", .{n});
+    if (n < std.math.minInt(i32)) return rt.raisef(rt.eRangeError, "integer {d} too small to convert to 'int'", .{n});
+    return @intCast(n);
+}
+
+fn coerceNonNegSize(rt: *Runtime, v: Value) Error!usize {
+    if (v.isBignum()) return rt.raiseWith(rt.eRangeError, "bignum too big to convert into 'long'");
+    const n = v.toInt();
+    return if (n <= 0) 0 else @intCast(n);
+}
+
+fn coerceNonNegU32(rt: *Runtime, v: Value) Error!u32 {
+    if (v.isBignum()) return rt.raiseWith(rt.eRangeError, "bignum too big to convert into 'unsigned long'");
+    const n = v.toInt();
+    if (n > std.math.maxInt(u32)) return rt.raisef(rt.eRangeError, "integer {d} too big to convert to 'unsigned int'", .{n});
+    return if (n <= 0) 0 else @intCast(n);
+}
+
 pub fn primDeflateInit(rt: *Runtime, self: Value, level_v: Value, wbits_v: Value, memlevel_v: Value, strategy_v: Value) Error!Value {
-    const level: i32 = @intCast(level_v.toInt());
-    const wbits: i32 = @intCast(wbits_v.toInt());
-    const memlevel: i32 = @intCast(memlevel_v.toInt());
-    const strategy: i32 = @intCast(strategy_v.toInt());
+    const level = try coerceInt32(rt, level_v);
+    const wbits = try coerceInt32(rt, wbits_v);
+    const memlevel = try coerceInt32(rt, memlevel_v);
+    const strategy = try coerceInt32(rt, strategy_v);
 
     if (level < -1 or level > 9) return raiseZlibError(rt, "StreamError", "stream error");
     if (memlevel < 1 or memlevel > MAX_MEM_LEVEL) return raiseZlibError(rt, "StreamError", "stream error");
@@ -532,7 +553,7 @@ pub fn primDeflateCopy(rt: *Runtime, self: Value, orig: Value) Error!Value {
 
 pub fn primDeflateRun(rt: *Runtime, self: Value, src_v: Value, flush_v: Value) Error!Value {
     const p = try Deflate.unwrap(rt, self, true);
-    const flush = Flush.fromInt(@intCast(flush_v.toInt())) orelse
+    const flush = Flush.fromInt(try coerceInt32(rt, flush_v)) orelse
         return raiseZlibError(rt, "StreamError", "stream error");
     if (p.finished) {
         if (!src_v.isNil()) {
@@ -565,8 +586,8 @@ pub fn primDeflateStoreUnprocessed(rt: *Runtime, self: Value, src_v: Value) Erro
 
 pub fn primDeflateParams(rt: *Runtime, self: Value, level_v: Value, strategy_v: Value) Error!Value {
     const p = try Deflate.unwrap(rt, self, true);
-    const level: i32 = @intCast(level_v.toInt());
-    const strategy: i32 = @intCast(strategy_v.toInt());
+    const level = try coerceInt32(rt, level_v);
+    const strategy = try coerceInt32(rt, strategy_v);
     if (level < -1 or level > 9 or strategy < 0 or strategy > Z_FIXED) {
         return raiseZlibError(rt, "StreamError", "stream error");
     }
@@ -963,7 +984,7 @@ pub fn primInflateAlloc(rt: *Runtime, class: Value) Error!Value {
 }
 
 pub fn primInflateInit(rt: *Runtime, self: Value, wbits_v: Value) Error!Value {
-    const wbits: i32 = @intCast(wbits_v.toInt());
+    const wbits = try coerceInt32(rt, wbits_v);
     const container = Container.fromInflateWbits(wbits) orelse
         return raiseZlibError(rt, "StreamError", "stream error");
     const p = try Inflate.unwrap(rt, self, false);
@@ -1081,8 +1102,7 @@ pub fn primZstreamDetachBuffer(rt: *Runtime, self: Value) Error!Value {
 
 pub fn primZstreamShiftBuffer(rt: *Runtime, self: Value, max_v: Value) Error!Value {
     const s = try Stream.unwrap(rt, self, false);
-    const max_i = max_v.toInt();
-    return s.shiftBuffer(rt, if (max_i <= 0) 0 else @intCast(max_i));
+    return s.shiftBuffer(rt, try coerceNonNegSize(rt, max_v));
 }
 
 pub fn primZstreamFlushNextIn(rt: *Runtime, self: Value) Error!Value {
@@ -1105,8 +1125,7 @@ pub fn primZstreamAvailOut(rt: *Runtime, self: Value) Error!Value {
 
 pub fn primZstreamSetAvailOut(rt: *Runtime, self: Value, size_v: Value) Error!Value {
     const s = try Stream.unwrap(rt, self, true);
-    const size_i = size_v.toInt();
-    try s.setAvailOut(rt.mem, if (size_i < 0) 0 else @intCast(size_i));
+    try s.setAvailOut(rt.mem, try coerceNonNegU32(rt, size_v));
     return size_v;
 }
 
