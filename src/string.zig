@@ -660,7 +660,7 @@ pub const RString = extern struct {
 
         if (args.len == 1 and args[0].isLayout(.range)) {
             const bl = try RRange.begLen(rt, args[0], total) orelse return Value.qnil;
-            return substr(rt, held.get(), @intCast(bl.beg), @intCast(bl.len));
+            return byteSubstr(rt, held.get(), @intCast(bl.beg), @intCast(bl.len));
         }
 
         var start = try toIndex(rt, args[0]);
@@ -677,7 +677,7 @@ pub const RString = extern struct {
 
         const off: usize = @intCast(start);
         const len: usize = @intCast(@min(want, total - start));
-        return substr(rt, held.get(), off, len);
+        return byteSubstr(rt, held.get(), off, len);
     }
 
     /// `str[re]` / `str[re, group]` — the matched text, and `$~` set either way.
@@ -929,9 +929,19 @@ pub const RString = extern struct {
         return held_dst.get();
     }
 
+    /// A new String over `src`'s bytes `[off, off + len)`, which may split a
+    /// multibyte character.
+    pub fn byteSubstr(rt: *Runtime, src: Value, off: usize, len: usize) Error!Value {
+        return substrInner(rt, src, off, len, false);
+    }
+
     /// A new String over `src`'s bytes `[off, off + len)`, which must be
     /// character boundaries.
     pub fn substr(rt: *Runtime, src: Value, off: usize, len: usize) Error!Value {
+        return substrInner(rt, src, off, len, true);
+    }
+
+    fn substrInner(rt: *Runtime, src: Value, off: usize, len: usize, char_aligned: bool) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const from = scope.hold(RString, src);
@@ -946,7 +956,12 @@ pub const RString = extern struct {
         @memcpy(dst[0..len], bytes);
         out.cast(RString).len = len;
         out.setEncodingIndex(idx);
-        out.setCoderange(substrCoderange(cr, bytes));
+        out.setCoderange(if (char_aligned)
+            substrCoderange(cr, bytes)
+        else if (len == 0 or cr == .seven_bit)
+            .seven_bit
+        else
+            .unknown);
         return out;
     }
 
