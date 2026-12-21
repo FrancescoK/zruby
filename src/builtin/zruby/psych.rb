@@ -41,12 +41,17 @@ module Psych
     # does.
     #: (String) -> Module
     def path2class path
-      names = path.split("::", -1)
       mod = Object
-      names.each_with_index do |name, i|
-        unless mod.const_defined?(name, false)
-          ::Kernel.raise ArgumentError, "undefined class/module #{names[0..i].join("::")}"
+      seen = 0
+      path.split("::", -1).each do |name|
+        seen += name.length
+        seen += 2 if seen < path.length
+        defined = begin
+          mod.const_defined?(name, false)
+        rescue NameError
+          false
         end
+        ::Kernel.raise ArgumentError, "undefined class/module #{path[0, seen]}" unless defined
         mod = mod.const_get(name, false)
         ::Kernel.raise TypeError, "#{path} does not refer to class/module" unless Module === mod
       end

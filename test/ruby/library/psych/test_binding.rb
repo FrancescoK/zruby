@@ -45,6 +45,13 @@ class TestPsychBinding < ZRuby::TestCase
     assert_raise(TypeError) { emitter.alias(nil) }
   end
 
+  def test_an_undefined_or_invalid_class_name_raises_argument_error
+    e = assert_raise(ArgumentError) { YAML.unsafe_load("!ruby/object:foo {}") }
+    assert_equal "undefined class/module foo", e.message
+    e = assert_raise(ArgumentError) { YAML.unsafe_load("!ruby/object:Nope::Bar {}") }
+    assert_equal "undefined class/module Nope::", e.message
+  end
+
   def test_mark_is_zero_before_parsing
     mark = Psych::Parser.new.mark
     assert_equal [0, 0, 0], [mark.index, mark.line, mark.column]
