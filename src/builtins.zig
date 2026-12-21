@@ -87,6 +87,7 @@ pub const lazy_features = [_]Feature{
     .{ .name = "zruby/prism", .file = "<internal:zruby/prism>", .source = @embedFile("builtin/zruby/prism.rb") },
     .{ .name = "zruby/io_console", .file = "<internal:zruby/io_console>", .source = @embedFile("builtin/zruby/io_console.rb") },
     .{ .name = "zruby/etc", .file = "<internal:zruby/etc>", .source = @embedFile("builtin/zruby/etc.rb") },
+    .{ .name = "zruby/psych", .file = "<internal:zruby/psych>", .source = @embedFile("builtin/zruby/psych.rb") },
 };
 
 /// Loaded only where the primitives behind it exist. See `primitive.test_builtins`.

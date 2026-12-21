@@ -69,6 +69,14 @@
             .url = "https://github.com/ruby/logger/archive/refs/tags/v1.7.0.tar.gz",
             .hash = "N-V-__8AANtjAQDvIQgIuxPxjlMy_fEtxBi3iSM4ehL8xh9Y",
         },
+        .libyaml = .{
+            .url = "https://github.com/yaml/libyaml/archive/refs/tags/0.2.5.tar.gz",
+            .hash = "N-V-__8AAFisCAAMQCHLFuzfjTcHCY_2lOFAyfksvXa7HzDL",
+        },
+        .psych = .{
+            .url = "https://github.com/ruby/psych/archive/42ae3ec94b5ceb69f503f878f5c84d923f9592d3.tar.gz",
+            .hash = "N-V-__8AAGt2BwC-vSEFowj8TA0jNX7AYvXsLInMvEIcP8xa",
+        },
     },
     .paths = .{
         "build.zig",

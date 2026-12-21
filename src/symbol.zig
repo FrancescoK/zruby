@@ -63,7 +63,7 @@ pub const SymbolKind = enum(u3) {
 };
 
 const kind_shift = 25;
-const global_kind_bits: u32 = @as(u32, @intFromEnum(SymbolKind.global)) << kind_shift;
+const global_kind_bits: u32 = @as(u32, @backingInt(SymbolKind.global)) << kind_shift;
 
 pub const SymbolId = enum(u32) {
     // Core protocol / VM dispatch ids
@@ -159,7 +159,7 @@ pub const SymbolId = enum(u32) {
     }
 
     pub inline fn kind(self: SymbolId) SymbolKind {
-        return @enumFromInt(@as(u3, @truncate(@backingInt(self) >> kind_shift)));
+        return @fromBackingInt(@intCast(@as(u3, @truncate(@backingInt(self) >> kind_shift))));
     }
 
     pub inline fn staticIndex(self: SymbolId) u32 {
@@ -174,12 +174,12 @@ pub const SymbolId = enum(u32) {
 
     pub inline fn fromStaticIndex(idx: u32, k: SymbolKind) SymbolId {
         std.debug.assert(idx <= index_mask);
-        return @fromBackingInt((@as(u32, @intFromEnum(k)) << kind_shift) | idx);
+        return @fromBackingInt((@as(u32, @backingInt(k)) << kind_shift) | idx);
     }
 
     pub inline fn fromDynamicIndex(idx: u32, k: SymbolKind) SymbolId {
         std.debug.assert(idx <= index_mask);
-        return @fromBackingInt(dynamic_bit | (@as(u32, @intFromEnum(k)) << kind_shift) | idx);
+        return @fromBackingInt(dynamic_bit | (@as(u32, @backingInt(k)) << kind_shift) | idx);
     }
 };
 
