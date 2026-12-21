@@ -735,7 +735,7 @@ pub const RClass = extern struct {
         return cls.get();
     }
 
-    fn checkSuperclass(rt: *Runtime, super: Value) Error!void {
+    pub fn checkSuperclass(rt: *Runtime, super: Value) Error!void {
         if (!super.isClass()) return rt.raisef(rt.eTypeError, "superclass must be an instance of Class (given an instance of {s})", .{rt.nameOfClassOf(super)});
         if (super.cast(RClass).attached != Value.absent) return rt.raiseWith(rt.eTypeError, "can't make subclass of singleton class");
         if (super == rt.cClass) return rt.raiseWith(rt.eTypeError, "can't make subclass of Class");
@@ -809,6 +809,11 @@ pub const RClass = extern struct {
         return sub.isHeapObject() and sub.cast(RClass).attached == Value.absent;
     }
 
+    /// `Primitive.rb_mod_singleton_class_p(mod)`
+    pub fn primitiveModSingletonClassP(_: *Runtime, mod: Value) Error!Value {
+        return Value.fromBool(mod.isClass() and mod.cast(RClass).attached != Value.absent);
+    }
+
     /// `Primitive.rb_class_attached_object(klass)`
     pub fn primitiveClassAttachedObject(rt: *Runtime, klass: Value) Error!Value {
         const att = klass.cast(RClass).attached;
@@ -875,7 +880,7 @@ pub const RClass = extern struct {
         const inh = inherit.isTruthy();
         const id = try rt.nameArgToId(name);
         const owner = if (inh)
-            (rt.scopedConstGet(m.get(), id) orelse return Value.qnil).owner
+            (rt.ancestorConstGet(m.get(), id) orelse return Value.qnil).owner
         else
             m.get().resolveIClass();
         if (!owner.cast(RClass).isAutoload(id)) return Value.qnil;
@@ -887,15 +892,19 @@ pub const RClass = extern struct {
     }
 
     fn autoloadName(rt: *Runtime, name: Value) Error!SymbolId {
-        const id = if (name.isSymbol())
-            name.toSymbolId()
-        else if (name.isString())
-            try rt.intern(name.cast(RString).slice())
-        else
-            return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
-        const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str)) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
-        return id;
+        if (name.isSymbol()) {
+            const id = name.toSymbolId();
+            const str = rt.shared.symbols.nameOf(id);
+            if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
+            return id;
+        }
+        if (name.isString()) {
+            const bytes = name.cast(RString).slice();
+            const enc = name.encodingIndex();
+            if (!isConstName(bytes, enc)) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{bytes});
+            return rt.internWithEncoding(bytes, enc);
+        }
+        return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
     }
 
     pub fn primitiveModDup(rt: *Runtime, self: Value) Error!Value {
@@ -1176,10 +1185,7 @@ pub const RClass = extern struct {
         const scope = rt.newScope();
         defer scope.release();
         const mod = scope.holdRef(recv);
-        const id = try rt.nameArgToId(name);
-        if (!isConstName(rt.id2name(id))) {
-            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a constant variable name", .{rt.id2name(id)});
-        }
+        const id = try constNameArg(rt, name, "'{s}' is not allowed as a constant variable name");
         try rt.checkConstOwner(mod.get());
         const entry = mod.get().cast(RClass).constLookupEntry(id) orelse {
             var buf: [128]u8 = undefined;
@@ -1522,15 +1528,47 @@ pub const RClass = extern struct {
     /// `Module#const_missing`, the default: the NameError for a constant nothing
     /// defines, or for a private one reached from outside.
     fn modConstMissing(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
         // Interning a String name can allocate, so the root is read after it.
         const id = try rt.nameArgToId(name);
         const ref = rt.vm.ec.private_const_ref;
         rt.vm.ec.private_const_ref = .qnil;
+        const private = !ref.isNil();
+        const target = scope.holdRef(if (private) ref else mod.get());
+
+        const msg_bytes = if (!private and target.get() == rt.cObject)
+            try std.fmt.allocPrint(rt.mem, "uninitialized constant {s}", .{rt.id2name(id)})
+        else blk: {
+            const path = scope.holdRef(try constOwnerName(rt, target.get()));
+            const args = .{ path.get().cast(RString).slice(), rt.id2name(id) };
+            break :blk if (private)
+                try std.fmt.allocPrint(rt.mem, "private constant {s}::{s} referenced", args)
+            else
+                try std.fmt.allocPrint(rt.mem, "uninitialized constant {s}::{s}", args);
+        };
+        defer rt.mem.free(msg_bytes);
+        const msg = scope.holdRef(try rt.newString(msg_bytes));
+        const exc = scope.holdRef(try RException.init(rt, rt.eNameError, msg.get()));
+        const id_name = try rt.intern("@name");
+        try exc.get().writeIvar(rt, id_name, Value.fromSymbolId(id));
+        const id_recv = try rt.intern("@receiver");
+        try exc.get().writeIvar(rt, id_recv, target.get());
+        return rt.raiseException(exc.get());
+    }
+
+    /// The module's `#name`, or its `#inspect` when that is nil.
+    fn constOwnerName(rt: *Runtime, mod_in: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(mod_in);
+        const name = try rt.callRuby(mod.get(), "name", &.{});
+        if (name.isString()) return name;
+        const inspected = try rt.callRuby(mod.get(), "inspect", &.{});
+        if (inspected.isString()) return inspected;
         var buf: [128]u8 = undefined;
-        if (!ref.isNil()) return rt.raisef(rt.eNameError, "private constant {s}::{s} referenced", .{ ref.cast(RClass).class2name(&buf), rt.id2name(id) });
-        const path = recv.cast(RClass).class2name(&buf);
-        if (recv == rt.cObject) return rt.raisef(rt.eNameError, "uninitialized constant {s}", .{rt.id2name(id)});
-        return rt.raisef(rt.eNameError, "uninitialized constant {s}::{s}", .{ path, rt.id2name(id) });
+        return rt.newString(mod.get().cast(RClass).class2name(&buf));
     }
 
     fn modRemoveMethod(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -1684,10 +1722,18 @@ pub const RClass = extern struct {
         return arr.get();
     }
 
-    fn isConstName(name: []const u8) bool {
-        if (name.len == 0 or !std.ascii.isUpper(name[0])) return false;
-        for (name[1..]) |ch| {
-            if (!std.ascii.isAlphanumeric(ch) and ch != '_') return false;
+    fn isConstName(name: []const u8, enc: encoding.Enc) bool {
+        if (name.len == 0) return false;
+        if (enc == .utf_8 and !std.unicode.utf8ValidateSlice(name)) return false;
+        if (std.ascii.isAscii(name[0])) {
+            if (!std.ascii.isUpper(name[0])) return false;
+        } else {
+            if (enc != .utf_8) return false;
+            const code = encoding.onig.mbcToCode(name, .utf_8) catch return false;
+            if (!encoding.onig.isConstStart(code)) return false;
+        }
+        for (name) |ch| {
+            if (std.ascii.isAscii(ch) and !std.ascii.isAlphanumeric(ch) and ch != '_') return false;
         }
         return true;
     }
@@ -1749,10 +1795,11 @@ pub const RClass = extern struct {
         var mod = scope.holdRef(recv);
 
         if (args[0].isSymbol()) {
-            const name = rt.shared.symbols.nameOf(args[0].toSymbolId());
-            if (!isConstName(name)) return wrongConstName(rt, name);
+            const id = args[0].toSymbolId();
+            const name = rt.shared.symbols.nameOf(id);
+            if (!isConstName(name, rt.symbolEncoding(id))) return wrongConstName(rt, name);
             const reach: ConstReach = if (inherit) .ancestry_or_object else .here;
-            return Value.fromBool(constNodeFor(rt, mod.get(), args[0].toSymbolId(), reach) != null);
+            return Value.fromBool(constNodeFor(rt, mod.get(), id, reach) != null);
         }
         if (!args[0].isString()) {
             return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(args[0])});
@@ -1786,7 +1833,7 @@ pub const RClass = extern struct {
                 pbeg = p;
             }
 
-            if (!isConstName(seg)) return wrongConstName(rt, seg);
+            if (!isConstName(seg, path.get().encodingIndex())) return wrongConstName(rt, seg);
 
             const id = rt.isInterned(seg) orelse return Value.qfalse;
 
@@ -1846,7 +1893,7 @@ pub const RClass = extern struct {
 
         if (args[0].isSymbol()) {
             const id = args[0].toSymbolId();
-            if (!isConstName(rt.shared.symbols.nameOf(id))) return wrongConstName(rt, rt.shared.symbols.nameOf(id));
+            if (!isConstName(rt.shared.symbols.nameOf(id), rt.symbolEncoding(id))) return wrongConstName(rt, rt.shared.symbols.nameOf(id));
             return constGetIn(rt, mod.get(), id, if (inherit) .ancestry_or_object else .here);
         }
         if (!args[0].isString()) {
@@ -1878,7 +1925,7 @@ pub const RClass = extern struct {
             if (!mod.get().isClass() and !mod.get().isModule()) {
                 return rt.raisef(rt.eTypeError, "{s} does not refer to class/module", .{bytes});
             }
-            if (!isConstName(bytes[seg_start..seg_end])) return wrongConstName(rt, bytes[seg_start..seg_end]);
+            if (!isConstName(bytes[seg_start..seg_end], path.get().encodingIndex())) return wrongConstName(rt, bytes[seg_start..seg_end]);
             const id = try rt.intern(bytes[seg_start..seg_end]);
 
             const reach: ConstReach = if (!inherit)
@@ -1892,26 +1939,73 @@ pub const RClass = extern struct {
         return mod.get();
     }
 
+    fn constNameArg(rt: *Runtime, v: Value, comptime fmt: []const u8) Error!SymbolId {
+        if (v.isSymbol()) {
+            const id = v.toSymbolId();
+            const str = rt.shared.symbols.nameOf(id);
+            if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, fmt, .{str});
+            return id;
+        }
+        const scope = rt.newScope();
+        defer scope.release();
+        const s = scope.holdRef(v);
+        if (!s.get().isString()) {
+            const id_to_str = try rt.intern("to_str");
+            if (try object.RObject.checkRespondTo(rt, s.get(), Value.fromSymbolId(id_to_str))) {
+                const res = try rt.dispatch(id_to_str, s.get(), &.{});
+                if (!res.isString()) {
+                    const obj_cls = rt.nameOfClassOf(s.get());
+                    return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, rt.nameOfClassOf(res) });
+                }
+                s.set(res);
+            } else {
+                return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(s.get())});
+            }
+        }
+        const bytes = s.get().cast(RString).slice();
+        const enc = s.get().encodingIndex();
+        if (!isConstName(bytes, enc)) return rt.raisef(rt.eNameError, fmt, .{bytes});
+        return rt.internDynamicWithEncoding(bytes, enc);
+    }
+
     fn modConstSet(rt: *Runtime, recv: Value, name: Value, value: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         // Held across the intern, which can allocate.
         const mod = scope.holdRef(recv);
         const val = scope.holdRef(value);
-        const id = try rt.nameArgToId(name);
-        const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str)) return wrongConstName(rt, str);
-        try rt.constAssign(mod.get(), id, val.get());
+        const id = try constNameArg(rt, name, "wrong constant name {s}");
+        try rt.constAssign(mod.get(), id, val.get(), null);
         return val.get();
     }
 
     fn cvarId(rt: *Runtime, arg: Value) Error!SymbolId {
         const id = try rt.nameArgToId(arg);
-        const name = rt.shared.symbols.nameOf(id);
-        if (!std.mem.startsWith(u8, name, "@@")) {
-            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a class variable name", .{name});
+        if (id.kind() != .class) {
+            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a class variable name", .{rt.id2name(id)});
         }
         return id;
+    }
+
+    /// The class goes complex rather than leaving its shape, as `remove_instance_variable` does.
+    fn modRemoveClassVariable(rt: *Runtime, recv: Value, name: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const mod = scope.holdRef(recv);
+        const id = try rt.nameArgToId(name);
+        if (id.kind() != .class) return rt.raisef(rt.eNameError, "wrong class variable name {s}", .{rt.id2name(id)});
+        if (mod.get().isFrozen()) return rt.raiseFrozen(mod.get());
+        if (!mod.get().ivarDefined(rt, id)) {
+            var buf: [128]u8 = undefined;
+            const path = mod.get().cast(RClass).class2name(&buf);
+            if (mod.get().cvarDefined(rt, id)) return rt.raisef(rt.eNameError, "cannot remove {s} for {s}", .{ rt.id2name(id), path });
+            return rt.raisef(rt.eNameError, "class variable {s} not defined for {s}", .{ rt.id2name(id), path });
+        }
+        try rt.checkCvarOwner(mod.get(), id);
+        const val = scope.holdRef(mod.get().readIvarInternal(rt, id));
+        if (!mod.get().header().shape().complex) try mod.get().header().goComplex(rt);
+        _ = mod.get().header().complexTable().remove(rt.heap, id);
+        return val.get();
     }
 
     fn modClassVariableGet(rt: *Runtime, recv: Value, args: []const Value) Error!Value {
@@ -1979,6 +2073,7 @@ pub const RClass = extern struct {
         try rt.defineFrozenMethod(rt.cModule, "class_variable_get", modClassVariableGet);
         try rt.defineFrozenMethod(rt.cModule, "class_variable_set", modClassVariableSet);
         try rt.defineFrozenMethod(rt.cModule, "class_variable_defined?", modClassVariableDefined);
+        try rt.defineFrozenMethod(rt.cModule, "remove_class_variable", modRemoveClassVariable);
         try rt.definePrivateFrozenMethod(rt.cModule, "module_function", modModuleFunction);
     }
 };

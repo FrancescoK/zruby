@@ -533,7 +533,7 @@ pub const Value = enum(u64) {
 
     /// The ivar write Ruby code sees. `writeIvarInternal` skips the Ractor check.
     pub fn writeIvar(self: Value, rt: *Runtime, name: SymbolId, val: Value) runtime.Error!void {
-        if (!self.isFrozen() and isInstanceVarName(rt, name)) {
+        if (!self.isFrozen() and name.kind() == .instance) {
             if (self.isClass() or self.isModule()) {
                 try rt.checkIvarOwner(self, name);
             } else if (object.isMarkedShareable(self)) {
@@ -601,12 +601,6 @@ pub const Value = enum(u64) {
             obj.ptr().setShape(word);
         }
         if (reached_cap) try rt.warnShapeVariations(rt.realClassOf(obj.get()));
-    }
-
-    /// `@x`, not a cvar (stored as an ivar named `@@x`) or a hidden field.
-    pub fn isInstanceVarName(rt: *const Runtime, name: SymbolId) bool {
-        const s = rt.shared.symbols.nameOf(name);
-        return s.len > 1 and s[0] == '@' and s[1] != '@';
     }
 
     pub fn isFrozen(v: Value) bool {

@@ -35,7 +35,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 7;
+pub const CurrentVersion = 8;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -78,7 +78,7 @@ pub const ArityRecord = extern struct {
     no_keywords: bool,
     has_block: bool,
     packs: bool,
-    pad2: [1]u8 = .{0},
+    no_block: bool,
 };
 
 pub const SerializedMeta = extern struct {
@@ -138,8 +138,7 @@ pub const ISeqRecord = extern struct {
 pub const SerializedCallInfo = extern struct {
     name_str: u32,
     argc: u16,
-    flags: u8,
-    pad: u8 = 0,
+    flags: u16,
     kw_names_offset: u32,
     kw_names_len: u32,
 };
@@ -324,7 +323,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 sci.* = .{
                     .name_str = try encodeSym(&sym_pool, alloc, ci.name),
                     .argc = ci.argc,
-                    .flags = @bitCast(ci.flags),
+                    .flags = @as(u9, @bitCast(ci.flags)),
                     .kw_names_offset = ci_kw_offset,
                     .kw_names_len = @intCast(ci.kw_names.len),
                 };
@@ -411,6 +410,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                     .no_keywords = arity.no_keywords,
                     .has_block = arity.has_block,
                     .packs = arity.packs,
+                    .no_block = arity.no_block,
                 },
                 .trusted = iseq.meta.trusted,
                 .sealed = iseq.meta.sealed,
@@ -547,7 +547,7 @@ inline fn resolveSymId(sym_lut: []const SymbolId, ref: u32) DeserializeError!Sym
     if ((ref & preset_sym_bit) != 0) {
         const idx = ref & ~preset_sym_bit;
         if (idx >= symbol.builtin_preset.names.len) return error.CorruptBytecode;
-        return @fromBackingInt(idx);
+        return symbol.builtin_preset.idAt(idx);
     }
     if (ref >= sym_lut.len) return error.CorruptBytecode;
     return sym_lut[ref];
@@ -668,8 +668,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 const ci_kw_names = try readNames(alloc, payload, sym_strings, sci.kw_names_offset, sci.kw_names_len);
                 list[ci_idx] = .{
                     .name = try resolveSymName(sym_strings, sci.name_str),
-                    .argc = sci.argc,
-                    .flags = @bitCast(sci.flags),
+                    .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
+                    .flags = @bitCast(std.math.cast(u9, sci.flags) orelse return error.CorruptBytecode),
                     .kw_names = ci_kw_names,
                 };
             }
@@ -742,6 +742,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                     .no_keywords = ar.no_keywords,
                     .has_block = ar.has_block,
                     .packs = ar.packs,
+                    .no_block = ar.no_block,
                 },
                 .trusted = m.trusted,
                 .sealed = m.sealed,
@@ -897,8 +898,8 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 const sci = sci_ptr[ci_idx];
                 const info: CallInfo = .{
                     .name = try resolveSymId(sym_lut, sci.name_str),
-                    .argc = sci.argc,
-                    .flags = @bitCast(sci.flags),
+                    .argc = std.math.cast(u15, sci.argc) orelse return error.CorruptBytecode,
+                    .flags = @bitCast(std.math.cast(u9, sci.flags) orelse return error.CorruptBytecode),
                 };
                 const val = if (sci.kw_names_len == 0)
                     info.toValue()
@@ -976,6 +977,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                 .no_keywords = ar.no_keywords,
                 .has_block = ar.has_block,
                 .packs = ar.packs,
+                .no_block = ar.no_block,
             },
             .locals_in_env = rec.locals_in_env != 0,
             .locals_escape = m.locals_escape,

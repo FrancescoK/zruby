@@ -1,0 +1,10 @@
+incompatible(local-match-data):The defined? keyword for variables when a String matches a Regexp returns 'global-variable' for $&
+incompatible(local-match-data):The defined? keyword for variables when a String matches a Regexp returns 'global-variable' for $`
+incompatible(local-match-data):The defined? keyword for variables when a String matches a Regexp returns 'global-variable' for $'
+incompatible(local-match-data):The defined? keyword for variables when a String matches a Regexp returns 'global-variable' for $+
+incompatible(local-match-data):The defined? keyword for variables when a String matches a Regexp returns 'global-variable' for the capture references
+incompatible(local-match-data):The defined? keyword for variables when a Regexp matches a String returns 'global-variable' for $&
+incompatible(local-match-data):The defined? keyword for variables when a Regexp matches a String returns 'global-variable' for $`
+incompatible(local-match-data):The defined? keyword for variables when a Regexp matches a String returns 'global-variable' for $'
+incompatible(local-match-data):The defined? keyword for variables when a Regexp matches a String returns 'global-variable' for $+
+incompatible(local-match-data):The defined? keyword for variables when a Regexp matches a String returns 'global-variable' for the capture references

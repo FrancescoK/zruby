@@ -1,20 +1,5 @@
 class Regexp
   # @frozen
-  #: (untyped) -> bool
-  def == other
-    return true if equal?(other)
-    return false unless ::Regexp === other
-    (options & ~NOENCODING) == (other.options & ~NOENCODING) && source == other.source
-  end
-  alias eql? ==
-
-  # @frozen
-  #: () -> Integer
-  def hash
-    [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
-  end
-
-  # @frozen
   #: (Regexp | String, ?untyped, ?untyped, ?timeout: Numeric?) -> Regexp
   def self.new pattern, options = nil, kcode = nil, timeout: nil
     re = Primitive.rb_reg_new(pattern, options, kcode, self)
@@ -57,6 +42,42 @@ class Regexp
   #: () -> Float?
   def timeout
     Primitive.rb_reg_timeout(self)
+  end
+
+  # `/n` alone does not distinguish two Regexps; a fixed encoding does.
+  # @frozen
+  #: (untyped) -> bool
+  def == other
+    return true if equal?(other)
+    return false unless ::Regexp === other
+    mask = IGNORECASE | EXTENDED | MULTILINE | FIXEDENCODING
+    source == other.source &&
+      (options & mask) == (other.options & mask) &&
+      (!fixed_encoding? || encoding == other.encoding)
+  end
+  alias eql? ==
+
+  # @frozen
+  #: () -> Integer
+  def hash
+    [source, options & (IGNORECASE | EXTENDED | MULTILINE)].hash
+  end
+
+  # @frozen
+  #: () -> bool
+  def fixed_encoding?
+    (options & FIXEDENCODING) != 0
+  end
+
+  # An ASCII-only pattern without a fixed encoding matches either kind of String.
+  # @frozen
+  #: () -> Encoding
+  def encoding
+    if fixed_encoding? || !source.ascii_only?
+      source.encoding
+    else
+      Encoding::US_ASCII
+    end
   end
 
   # In source order: the name table's own order is not.

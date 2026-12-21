@@ -196,6 +196,7 @@ pub const Arity = extern struct {
     no_keywords: bool = false,
     has_block: bool = false,
     packs: bool = false,
+    no_block: bool = false,
 
     /// Every declared keyword, required and optional.
     pub fn keywords(self: Arity) u16 {

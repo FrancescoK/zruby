@@ -67,7 +67,7 @@ fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId), incl
         var it = v.header().complexTable().iterator();
         while (it.next()) |e| {
             if (e.key == id_E or e.key == id_encoding or e.key == id_K) continue;
-            if (!include_internal and !Value.isInstanceVarName(rt, e.key)) continue;
+            if (!include_internal and e.key.kind() != .instance) continue;
             if (e.value.* == Value.qundef) continue;
             try out.append(rt.mem, e.key);
         }
@@ -83,7 +83,7 @@ fn collectShapeIvars(rt: *Runtime, v: Value, out: *std.ArrayList(SymbolId), incl
     while (it.next()) |f| temp[f.slot] = f.name;
     for (temp[0..count], base[0..count]) |name, val| {
         if (name == id_E or name == id_encoding or name == id_K) continue;
-        if (!include_internal and !Value.isInstanceVarName(rt, name)) continue;
+        if (!include_internal and name.kind() != .instance) continue;
         if (val == Value.qundef) continue;
         try out.append(rt.mem, name);
     }

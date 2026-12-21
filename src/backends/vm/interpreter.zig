@@ -1511,7 +1511,9 @@ pub const VM = struct {
                 while (extra.next() catch unreachable) |pair| {
                     if (declaredKeywordValue(callee_kw, pair.key) != null) continue;
                     if (!pair.key.isSymbol()) {
-                        return vm.rt.raiseWith(vm.rt.eNotImplementedError, "a non-Symbol key in `**` is not supported yet");
+                        var decl: [64]SymbolId = undefined;
+                        for (callee_kw, 0..) |n, j| decl[j] = n.toSymbolId();
+                        return vm.rt.raiseUnknownKeywordsIn(hash, decl[0..callee_kw.len]);
                     }
                     try unknown.append(vm.rt.mem, pair.key.toSymbolId());
                 }
@@ -1570,9 +1572,7 @@ pub const VM = struct {
                     var extra = h.ptr().iterator();
                     while (extra.next() catch unreachable) |pair| {
                         if (declaredKeywordId(decl, pair.key) != null) continue;
-                        if (!pair.key.isSymbol()) {
-                            return vm.rt.raiseWith(vm.rt.eNotImplementedError, "a non-Symbol key in `**` is not supported yet");
-                        }
+                        if (!pair.key.isSymbol()) return vm.rt.raiseUnknownKeywordsIn(h.get(), decl);
                         try unknown.append(vm.rt.mem, pair.key.toSymbolId());
                     }
                     return vm.rt.raiseUnknownKeywords(unknown.items);
@@ -1755,8 +1755,9 @@ pub const VM = struct {
     /// method's, a proc's the forgiving way, one Array spread over its parameters and
     /// any missing ones nil. Shared by `yield` and `Proc#call`. It may allocate, so
     /// the caller reloads its views after.
-    fn bindBlockArgs(self: *VM, base_sp: usize, sp: usize, blk: Value, lambda: bool, given_in: usize, kwsplat: bool) RtError!CallConv {
+    fn bindBlockArgs(self: *VM, base_sp: usize, sp: usize, blk_in: Value, lambda: bool, given_in: usize, kwsplat: bool) RtError!CallConv {
         const regs = &self.ec.regs;
+        const blk = if (!lambda and given_in == 1 and !kwsplat) try self.blockToAry(blk_in) else blk_in;
         const iseq = method_mod.codeIseq(blk).cast(RISeq);
         const ar = iseq.arity;
         var cc: CallConv = .{ .vm = self, .base_sp = base_sp, .sp = sp, .given = @intCast(given_in) };
@@ -1882,7 +1883,11 @@ pub const VM = struct {
 
         const callee_slots = ar.argc() - 1;
         if (callee_slots > CallConv.window and !cc.restOwnsRun(ar)) try cc.setCalleeSlots(callee_slots);
-        cc.fill(cc.given, ar.required, .qnil);
+        // The prologue pops posts off the end of the rest, so a short proc call is
+        // padded past them: the missing ones are the trailing posts.
+        const min: usize = if (ar.has_rest and ar.post > 0 and !cc.rest_prebuilt) ar.minPositional() else ar.required;
+        cc.fill(cc.given, min, .qnil);
+        if (cc.given < min) cc.given = @intCast(min);
         return cc;
     }
 
@@ -1956,15 +1961,42 @@ pub const VM = struct {
         };
     }
 
-    fn blockAutosplatLen(ar: Arity, only: Value) ?usize {
-        if (!only.isLayout(.array)) return null;
+    fn blockAutosplats(ar: Arity) bool {
         const wants_many = ar.minPositional() > 0 or ar.optional > 1;
         const ambiguous = ar.required == 1 and ar.optional == 0 and
             ar.post == 0 and !ar.has_rest and ar.keywords() == 0;
-        if (!wants_many or ambiguous) return null;
+        if (!wants_many or ambiguous) return false;
         // One positional beside keywords keeps the Array whole.
-        if ((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1) return null;
+        return !((ar.keywords() > 0 or ar.kw_rest) and ar.maxPositional() == 1);
+    }
+
+    fn blockAutosplatLen(ar: Arity, only: Value) ?usize {
+        if (!only.isLayout(.array) or !blockAutosplats(ar)) return null;
         return only.cast(RArray).len();
+    }
+
+    /// A proc's one argument, when it would spread but isn't an Array, goes through
+    /// `to_ary` first. Returns `blk`, which may have moved.
+    fn blockToAry(self: *VM, blk: Value) RtError!Value {
+        const regs = &self.ec.regs;
+        const ar = method_mod.codeIseq(blk).cast(RISeq).arity;
+        if (regs[lir.arg(1)].isLayout(.array) or !blockAutosplats(ar)) return blk;
+
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const held_blk = scope.holdRef(blk);
+        const only = scope.holdRef(regs[lir.arg(1)]);
+        const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+        const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
+        if (res != Value.absent and !res.isNil()) {
+            if (!res.isLayout(.array)) {
+                const cls = self.rt.nameOfClassOf(only.get());
+                return self.rt.raisef(self.rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{ cls, cls, self.rt.nameOfClassOf(res) });
+            }
+            only.set(res);
+        }
+        regs[lir.arg(1)] = only.get();
+        return held_blk.get();
     }
 
     fn hasOptionalTail(ar: Arity) bool {
@@ -2864,7 +2896,7 @@ pub const VM = struct {
             .strconst => {
                 const x: SetConstant = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src]) catch |err| {
+                self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -2881,7 +2913,7 @@ pub const VM = struct {
             .defined => {
                 const x: Defined = @bitCast(v.words[pc]);
                 self.ec.sp = sp;
-                regs[x.dst] = definedValue(self.rt, x.kind, regs[x.on], regs[x.caller], v.iseq.symbolIds()[x.sym]) catch |err| {
+                regs[x.dst] = definedValue(self.rt, x.kind, regs[x.on], regs[x.caller], v.iseq.symbolIds()[x.sym], self.ec.stack[fp + frame_method]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
                 };
@@ -3012,7 +3044,7 @@ pub const VM = struct {
                 } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
                     missing = info.name;
                     break :mm self.rt.findMethodMissing(regs[0]) orelse {
-                        const err = self.rt.raiseNoMethod(regs[0], info.name);
+                        const err = if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
                         try self.intoHandler(err, cursor, entry_sp);
                         continue :vm v.step(publish, pc);
                     };
@@ -4404,7 +4436,10 @@ pub const VM = struct {
 
     /// A packing block arrives here with its `(value, argc)` pair already made when it
     /// was passed several values, since making it allocates.
-    fn enterISeq(self: *VM, method: Value, recv: Value, args: []const Value, blk: Value) RtError!Value {
+    fn enterISeq(self: *VM, method_in: Value, recv_in: Value, args: []const Value, blk_in: Value) RtError!Value {
+        var method = method_in;
+        var recv = recv_in;
+        var blk = blk_in;
         if (method.isLayout(.method)) {
             const def = method.cast(RMethod).body();
             if (def.kind == .bmethod) try def.checkRactor(self.rt);
@@ -4419,7 +4454,7 @@ pub const VM = struct {
             return self.rt.raiseWith(self.rt.eArgumentError, "too many arguments for a re-entrant call");
         }
 
-        const iseq = method_mod.codeIseq(method).cast(RISeq);
+        var iseq = method_mod.codeIseq(method).cast(RISeq);
         const bm = isBmethod(method);
         const ar = iseq.arity;
         const callee_argc = ar.argc();
@@ -4449,6 +4484,29 @@ pub const VM = struct {
             given = 2;
         } else if (method.isLayout(.block) and !is_lambda) {
             if (given == 1) {
+                if (!staged[1].isLayout(.array) and blockAutosplats(ar)) {
+                    const scope = self.rt.newScope();
+                    defer scope.release();
+                    const held_method = scope.holdRef(method);
+                    const held_recv = scope.holdRef(recv);
+                    const held_blk = scope.holdRef(blk);
+                    const only = scope.holdRef(staged[1]);
+                    const name = Value.fromSymbolId(try self.rt.intern("to_ary"));
+                    const res = try object.RObject.builtinCheckFuncall(self.rt, only.get(), name, Value.absent);
+                    if (res != Value.absent and !res.isNil()) {
+                        if (!res.isLayout(.array)) {
+                            const cls = self.rt.nameOfClassOf(only.get());
+                            return self.rt.raisef(self.rt.eTypeError, "can't convert {s} into Array ({s}#to_ary gives {s})", .{ cls, cls, self.rt.nameOfClassOf(res) });
+                        }
+                        only.set(res);
+                    }
+                    method = held_method.get();
+                    iseq = method_mod.codeIseq(method).cast(RISeq);
+                    recv = held_recv.get();
+                    blk = held_blk.get();
+                    staged[0] = recv;
+                    staged[1] = only.get();
+                }
                 if (blockAutosplatLen(ar, staged[1])) |n| {
                     if (n + 1 > lir.max_args) {
                         return self.rt.raisef(self.rt.eNotImplementedError, "a block auto-splat wider than {d} arguments is not supported yet", .{lir.max_args - 1});
@@ -4457,9 +4515,9 @@ pub const VM = struct {
                     given = n;
                 }
             }
-            // With optionals the posts need their nils too, and a rest-less proc
-            // drops what it has no parameter for.
-            const wanted: usize = if (ar.optional > 0) ar.minPositional() else ar.required;
+            // With optionals or posts after a rest, the posts need their nils too,
+            // and a rest-less proc drops what it has no parameter for.
+            const wanted: usize = if (ar.optional > 0 or (ar.has_rest and ar.post > 0)) ar.minPositional() else ar.required;
             const fill_to = @min(wanted, lir.max_args - 1);
             while (given < fill_to) : (given += 1) staged[given + 1] = .qnil;
             if (ar.optional > 0 or ar.keywords() > 0 or ar.kw_rest) {
@@ -4647,9 +4705,9 @@ const FrameCall = bitpack struct(u64) {
         return if (self.flags.reentry) 0 else self.pc;
     }
 
-    /// The widest call `argc` can hold; the splat expansion checks it and raises the
-    /// stack-overflow error rather than truncating.
-    const max_argc: usize = std.math.maxInt(u16);
+    /// The widest call `argc` can hold; matches `CallInfo.argc` (`u15`) so
+    /// `incomingCallInfo` never truncates, and splat expansion checks it.
+    const max_argc: usize = std.math.maxInt(u15);
 
     /// A fixnum, so the conservative stack scan reads an integer, not a pointer.
     inline fn toValue(self: FrameCall) Value {
@@ -4777,7 +4835,7 @@ pub const Op = opEnum: {
     break :opEnum @Enum(u8, .nonexhaustive, &nm, &values);
 };
 
-fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id: SymbolId) !Value {
+fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id: SymbolId, running_code: Value) !Value {
     const present = switch (kind) {
         // Mirror `get_constant`'s lookup (see `Runtime.constLookup`): a bare constant
         // arrives with `on` = the cref and walks the lexical scope + ancestors, while a
@@ -4794,7 +4852,7 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
             break :blk rt.globalDefined(id);
         },
         .cvar => on.cvarDefined(rt, id),
-        .func => if (rt.findMethod(on, id)) |m| rt.resolveZSuper(rt.classOf(on), m) != null else false,
+        .func => if (rt.findMethod(on, id)) |m| rt.resolveZSuper(rt.classOf(on), m) != null else try respondToMissing(rt, on, id, true),
         .method => if (rt.findMethod(on, id)) |m|
             if (rt.resolveZSuper(rt.classOf(on), m) == null) false else switch (m.cast(RMethod).visibility) {
                 .public => true,
@@ -4802,7 +4860,17 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
                 .protected => rt.isKindOf(caller, m.cast(RMethod).owner),
             }
         else
-            false,
+            try respondToMissing(rt, on, id, false),
+        // Found the way a `super` call from this frame finds its target.
+        .zsuper => blk: {
+            const running = if (running_code.isLayout(.block)) running_code.cast(RBlock).home else running_code;
+            if (!running.isLayout(.method)) break :blk false;
+            const recv_class = rt.classOf(on);
+            const start = rt.superStartInChain(recv_class, running) orelse break :blk false;
+            const rm = running.cast(RMethod);
+            const entry = rt.findInstanceMethodWithCref(start, rm.body().original_id, method_mod.codeCref(running_code), rm.def) orelse break :blk false;
+            break :blk entry.cast(RMethod).body().kind != .zsuper or rt.resolveZSuper(recv_class, entry) != null;
+        },
     };
     if (!present) return Value.qnil;
     return rt.newFrozenString(switch (kind) {
@@ -4811,7 +4879,20 @@ fn definedValue(rt: *Runtime, kind: ir.DefinedKind, on: Value, caller: Value, id
         .gvar => "global-variable",
         .cvar => "class variable",
         .func, .method => "method",
+        .zsuper => "super",
     });
+}
+
+/// A user's `respond_to_missing?`; the builtin one always says no.
+fn respondToMissing(rt: *Runtime, on: Value, id: SymbolId, include_private: bool) !bool {
+    const scope = rt.newScope();
+    defer scope.release();
+    const obj = scope.holdRef(on);
+    const rtm = try rt.intern("respond_to_missing?");
+    const m = rt.findMethod(obj.get(), rtm) orelse return false;
+    if (m.cast(RMethod).builtin and m.cast(RMethod).owner == rt.mKernel) return false;
+    const res = try rt.dispatch(rtm, obj.get(), &.{ Value.fromSymbolId(id), Value.fromBool(include_private) });
+    return res.isTruthy();
 }
 
 /// `/#{...}/` at run time. The source is copied and frozen because the `Regexp`
@@ -4828,19 +4909,28 @@ fn buildRegexp(rt: *Runtime, joined: Value, options: regexp.Options, enc: ?encod
             if (!is_seven_bit) {
                 return rt.raiseWith(rt.eRegexpError, "encoding mismatch in interpolated regexp");
             }
-            src = try rt.newStringIn(src.cast(RString).slice(), target_idx);
+            src = try retaggedCopy(rt, held.get(), target_idx);
         }
     } else if (opts.encoding_none) {
         if (is_seven_bit) {
             if (src.encodingIndex() != .ascii_8bit) {
-                src = try rt.newStringIn(src.cast(RString).slice(), .ascii_8bit);
+                src = try retaggedCopy(rt, held.get(), .ascii_8bit);
             }
         } else if (src.encodingIndex() != .ascii_8bit) {
             return rt.raiseWith(rt.eRegexpError, "ASCII-8BIT regexp with non-ASCII pattern");
         }
-        opts.fixed_encoding = false;
+        // Pinned only by what the joined pattern names, as for a `/n` literal.
+        opts.fixed_encoding = regexp.pinsEncoding(src.cast(RString).slice());
     }
     return RRegexp.init(rt, try rt.dupFrozenString(src), opts);
+}
+
+/// A seven-bit `str` copied under `enc`. Copying from the String rather than its
+/// bytes, since the allocation can move it.
+fn retaggedCopy(rt: *Runtime, str: Value, enc: encoding.Enc) RtError!Value {
+    const copy = try rt.dupString(str);
+    copy.forceEncoding(enc);
+    return copy;
 }
 
 /// Opcodes are dense from 0, so this is also the first *invalid* op byte, which is
@@ -5254,13 +5344,13 @@ inline fn opOf(word: u64) Op {
 /// keyword names for a keyword site.
 pub const CallInfoEntry = struct {
     name: []const u8,
-    argc: u16,
+    argc: u15,
     flags: CallInfo.Flags,
     kw_names: []const []const u8 = &.{},
 };
 
 fn callInfoEntryEql(a: CallInfoEntry, b: CallInfoEntry) bool {
-    if (a.argc != b.argc or @as(u8, @bitCast(a.flags)) != @as(u8, @bitCast(b.flags))) return false;
+    if (a.argc != b.argc or @as(u9, @bitCast(a.flags)) != @as(u9, @bitCast(b.flags))) return false;
     if (!std.mem.eql(u8, a.name, b.name) or a.kw_names.len != b.kw_names.len) return false;
     for (a.kw_names, b.kw_names) |x, y| {
         if (!std.mem.eql(u8, x, y)) return false;
@@ -5344,6 +5434,7 @@ const Pools = struct {
             .has_forward = call.has_forward,
             .has_kwsplat = call.has_kwsplat,
             .dispatch = call.dispatch,
+            .vcall = call.vcall,
             .has_kw = kw_names.len > 0,
         };
         if (self.call_infos.items.len == std.math.maxInt(u16)) return error.TooManyCallInfos;
@@ -6584,6 +6675,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
                 .has_forward = info.flags.has_forward,
                 .has_kwsplat = info.flags.has_kwsplat,
                 .dispatch = info.flags.dispatch,
+                .vcall = info.flags.vcall,
                 .kw_names = kw_names,
                 .saved = x.saved,
                 .static = if (x.op == .callstatic) staticClassName(rt, iseq.constSlice()[x.k]) else null,
@@ -12555,11 +12647,12 @@ test "the `**` shapes the calling convention cannot place yet are rejected" {
     }) |src| {
         _ = try vm.expectRaises(mem, vm.eTypeError(), src);
     }
+    // A key no keyword declares is unknown, whatever its type.
     for ([_][]const u8{
         "def foo(a: 1); a; end; foo(**{'x' => 1})",
         "def foo(a:, b:); end; foo(a: 1, **{'x' => 2})",
     }) |src| {
-        _ = try vm.expectRaises(mem, vm.eNotImplementedError(), src);
+        _ = try vm.expectRaises(mem, vm.eArgumentError(), src);
     }
 }
 

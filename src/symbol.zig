@@ -8,23 +8,63 @@ const Value = @import("value.zig").Value;
 ///
 /// SymbolId (u32):
 ///
-///   31  29 28 27                                               0
-///  +------+--+--------------------------------------------------+
-///  | 000  | D|                     index (28b)                  |
-///  +------+--+--------------------------------------------------+
-///     |     |                        |
-///     |     |                        +-- D=0 (static):  0..known_names..preset..staticCount
-///     |     |                            D=1 (dynamic): 0..dynamicCount
+///   31  29 28 27  25 24                                       0
+///  +------+--+------+-------------------------------------------+
+///  | 000  | D| kind |                index (25b)                |
+///  +------+--+------+-------------------------------------------+
+///     |     |    |                       |
+///     |     |    |                       +-- D=0 (static):  0..known_names..preset..staticCount
+///     |     |    |                           D=1 (dynamic): 0..dynamicCount
+///     |     |    +-- `SymbolKind`, from the name when it is interned
 ///     |     +-- dynamic_bit (1 << 28): 0 = static, 1 = dynamic
 ///     +-- always 0 so every SymbolId fits in shape.Edge's 29-bit ivar payload
 ///
 /// Inside a 64-bit Value ((id << 8) | 0x0c):
 ///
-///   63             40 39       37 36 35                       8 7        0
-///  +-----------------+-----------+--+--------------------------+----------+
-///  |       0         |    000    | D|        index (28b)       |   0x0c   |
-///  +-----------------+-----------+--+--------------------------+----------+
+///   63             40 39       37 36 35   33 32                 8 7        0
+///  +-----------------+-----------+--+------+--------------------+----------+
+///  |       0         |    000    | D| kind |    index (25b)     |   0x0c   |
+///  +-----------------+-----------+--+------+--------------------+----------+
 ///                     \_______________ SymbolId ______________/  SYMBOL_TAG
+/// What a name is spelled as, so a check like "is this an ivar" is a mask, not a
+/// look at the bytes.
+pub const SymbolKind = enum(u3) {
+    other,
+    /// `@x`
+    instance,
+    /// `@@x`
+    class,
+    /// `$x`
+    global,
+
+    pub fn of(name: []const u8) SymbolKind {
+        if (name.len < 2) return .other;
+        return switch (name[0]) {
+            '$' => .global,
+            '@' => if (name[1] != '@')
+                (if (isIdent(name[1..])) .instance else .other)
+            else if (isIdent(name[2..]))
+                .class
+            else
+                .other,
+            else => .other,
+        };
+    }
+
+    fn isIdent(tail: []const u8) bool {
+        if (tail.len == 0) return false;
+        const first = tail[0];
+        if (!(std.ascii.isAlphabetic(first) or first == '_' or first >= 0x80)) return false;
+        for (tail[1..]) |ch| {
+            if (!(std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80)) return false;
+        }
+        return true;
+    }
+};
+
+const kind_shift = 25;
+const global_kind_bits: u32 = @as(u32, @intFromEnum(SymbolKind.global)) << kind_shift;
+
 pub const SymbolId = enum(u32) {
     // Core protocol / VM dispatch ids
     initialize,
@@ -44,8 +84,22 @@ pub const SymbolId = enum(u32) {
     ruby2_keywords,
     initialize_clone,
 
+    // Implicit `it` parameter
+    it,
+    @"%it",
+
+    // Method table hooks
+    method_added,
+    method_removed,
+    method_undefined,
+    singleton_method_added,
+    singleton_method_removed,
+    singleton_method_undefined,
+
     // Virtual globals (no slot in `shared.global_variables`)
-    @"$!",
+    // Last, so only the first needs a value: it carries the global kind, and the
+    // rest count up from it. The number is how many names come before.
+    @"$!" = global_kind_bits | 24,
     @"$@",
     @"$~",
     @"$&",
@@ -84,23 +138,13 @@ pub const SymbolId = enum(u32) {
     @"$-0",
     @"$.",
 
-    // Implicit `it` parameter
-    it,
-    @"%it",
-
-    // Method table hooks
-    method_added,
-    method_removed,
-    method_undefined,
-    singleton_method_added,
-    singleton_method_removed,
-    singleton_method_undefined,
-
     _,
 
     /// Bit 28 distinguishes dynamic symbols from dense static IDs while keeping
     /// every `SymbolId` within `shape.Edge`'s 29-bit ivar payload.
     pub const dynamic_bit: u32 = 1 << 28;
+    pub const index_bits = kind_shift;
+    const index_mask: u32 = (1 << index_bits) - 1;
 
     pub fn toValue(self: SymbolId) Value {
         return Value.fromSymbolId(self);
@@ -114,19 +158,28 @@ pub const SymbolId = enum(u32) {
         return (@backingInt(self) & dynamic_bit) != 0;
     }
 
+    pub inline fn kind(self: SymbolId) SymbolKind {
+        return @enumFromInt(@as(u3, @truncate(@backingInt(self) >> kind_shift)));
+    }
+
     pub inline fn staticIndex(self: SymbolId) u32 {
         std.debug.assert(self.isStatic());
-        return @backingInt(self);
+        return @backingInt(self) & index_mask;
     }
 
     pub inline fn dynamicIndex(self: SymbolId) u32 {
         std.debug.assert(self.isDynamic());
-        return @backingInt(self) & ~dynamic_bit;
+        return @backingInt(self) & index_mask;
     }
 
-    pub inline fn fromDynamicIndex(idx: u32) SymbolId {
-        std.debug.assert(idx < dynamic_bit);
-        return @fromBackingInt(dynamic_bit | idx);
+    pub inline fn fromStaticIndex(idx: u32, k: SymbolKind) SymbolId {
+        std.debug.assert(idx <= index_mask);
+        return @fromBackingInt((@as(u32, @intFromEnum(k)) << kind_shift) | idx);
+    }
+
+    pub inline fn fromDynamicIndex(idx: u32, k: SymbolKind) SymbolId {
+        std.debug.assert(idx <= index_mask);
+        return @fromBackingInt(dynamic_bit | (@as(u32, @intFromEnum(k)) << kind_shift) | idx);
     }
 };
 
@@ -135,7 +188,9 @@ const known_names: [@typeInfo(SymbolId).@"enum".field_names.len][]const u8 = blk
     const info = @typeInfo(SymbolId).@"enum";
     var out: [info.field_names.len][]const u8 = undefined;
     for (info.field_names, info.field_values, 0..) |name, v, i| {
-        if (v != i) @compileError("well-known SymbolId variants must be dense from 0");
+        const id: SymbolId = @fromBackingInt(v);
+        if (id.staticIndex() != i) @compileError("well-known SymbolId variants must be dense from 0: " ++ name);
+        if (id.kind() != SymbolKind.of(name)) @compileError("well-known SymbolId variant has the wrong kind: " ++ name);
         if (name.len == 0) @compileError("well-known SymbolId name must not be empty");
         for (name) |b| {
             if (b >= 0x80 or b == '\n' or b == '\r') @compileError("well-known SymbolId name must be single-line ASCII: " ++ name);
@@ -169,19 +224,23 @@ pub const Preset = struct {
             var i: usize = 0;
             for (fixed) |f| {
                 names[i] = f;
-                kvs[i] = .{ f, @fromBackingInt(i) };
+                kvs[i] = .{ f, SymbolId.fromStaticIndex(i, .of(f)) };
                 i += 1;
             }
             lines.reset();
             while (lines.next()) |line| {
                 if (line.len == 0 or fixed_set.has(line)) continue;
                 names[i] = line;
-                kvs[i] = .{ line, @fromBackingInt(i) };
+                kvs[i] = .{ line, SymbolId.fromStaticIndex(i, .of(line)) };
                 i += 1;
             }
             break :blk .{ names, kvs };
         };
         return .{ .names = &names, .ids = .initComptime(kvs) };
+    }
+
+    pub fn idAt(self: *const Preset, i: usize) SymbolId {
+        return SymbolId.fromStaticIndex(@intCast(i), .of(self.names[i]));
     }
 };
 
@@ -224,11 +283,11 @@ pub const SymbolTable = struct {
     };
 
     const chunk_base: usize = 512;
-    const chunk_count = 29 - std.math.log2_int(usize, chunk_base);
-    const max_index: usize = SymbolId.dynamic_bit - 1;
+    const chunk_count = (SymbolId.index_bits + 1) - std.math.log2_int(usize, chunk_base);
+    const max_index: usize = (1 << SymbolId.index_bits) - 1;
 
-    /// Open addressing over encoded slots: 0 is empty; static `i` is `i + 1`,
-    /// dynamic `i` is `SymbolId.dynamic_bit | (i + 1)`.
+    /// Open addressing over encoded slots: 0 is empty, and an id is stored as its
+    /// value plus one.
     const Index = struct {
         slots: []std.atomic.Value(u32),
 
@@ -247,18 +306,12 @@ pub const SymbolTable = struct {
     };
 
     inline fn encodeSlot(id: SymbolId) u32 {
-        return if (id.isDynamic())
-            SymbolId.dynamic_bit | (id.dynamicIndex() + 1)
-        else
-            id.staticIndex() + 1;
+        return @backingInt(id) + 1;
     }
 
     inline fn decodeSlot(v: u32) SymbolId {
         std.debug.assert(v != 0);
-        return if ((v & SymbolId.dynamic_bit) != 0)
-            SymbolId.fromDynamicIndex((v & ~SymbolId.dynamic_bit) - 1)
-        else
-            @fromBackingInt(v - 1);
+        return @fromBackingInt(v - 1);
     }
 
     pub fn deinit(self: *SymbolTable, mem: Allocator) void {
@@ -316,7 +369,7 @@ pub const SymbolTable = struct {
             const e = try ensureEntryIn(&self.dynamic_chunks, mem, i);
             e.bytes = owned;
             e.str.store(str, .monotonic);
-            const id = SymbolId.fromDynamicIndex(@intCast(i));
+            const id = SymbolId.fromDynamicIndex(@intCast(i), .of(owned));
             self.dynamic_added.store(@intCast(i + 1), .release);
             put(index, owned, id);
             return id;
@@ -326,7 +379,7 @@ pub const SymbolTable = struct {
         const e = try ensureEntryIn(&self.chunks, mem, i);
         e.bytes = owned;
         e.str.store(str, .monotonic);
-        const id: SymbolId = @fromBackingInt(@intCast(i));
+        const id = SymbolId.fromStaticIndex(@intCast(i), .of(owned));
         self.added.store(@intCast(i + 1 - self.preset.names.len), .release);
         put(index, owned, id);
         return id;
@@ -387,6 +440,17 @@ pub const SymbolTable = struct {
                 entryAtChunks(&self.chunks, id.staticIndex()).bytes;
             if (std.mem.eql(u8, bytes, name)) return id;
         }
+    }
+
+    /// The `i`th static id, for walking every symbol.
+    pub fn staticIdAt(self: *const SymbolTable, i: usize) SymbolId {
+        const preset = self.preset.names;
+        const name = if (i < preset.len) preset[i] else entryAtChunks(&self.chunks, i).bytes;
+        return SymbolId.fromStaticIndex(@intCast(i), .of(name));
+    }
+
+    pub fn dynamicIdAt(self: *const SymbolTable, i: usize) SymbolId {
+        return SymbolId.fromDynamicIndex(@intCast(i), .of(entryAtChunks(&self.dynamic_chunks, i).bytes));
     }
 
     pub fn staticCount(self: *const SymbolTable) usize {
@@ -459,10 +523,12 @@ pub const SymbolTable = struct {
         if (old != null) try self.retired.ensureUnusedCapacity(mem, 1);
         const preset = self.preset.names.len;
         for (preset..preset + static_added) |i| {
-            put(grown, entryAtChunks(&self.chunks, i).bytes, @fromBackingInt(@intCast(i)));
+            const bytes = entryAtChunks(&self.chunks, i).bytes;
+            put(grown, bytes, SymbolId.fromStaticIndex(@intCast(i), .of(bytes)));
         }
         for (0..dyn_added) |i| {
-            put(grown, entryAtChunks(&self.dynamic_chunks, i).bytes, SymbolId.fromDynamicIndex(@intCast(i)));
+            const bytes = entryAtChunks(&self.dynamic_chunks, i).bytes;
+            put(grown, bytes, SymbolId.fromDynamicIndex(@intCast(i), .of(bytes)));
         }
         self.index.store(grown, .release);
         if (old) |x| self.retired.appendAssumeCapacity(x);
@@ -492,7 +558,7 @@ pub const SymbolFastLut = struct {
     const Page = [page_syms][2]std.atomic.Value(Value);
 
     const dir_base: usize = 64;
-    const dir_chunk_count = (29 - page_shift) - std.math.log2_int(usize, dir_base);
+    const dir_chunk_count = (SymbolId.index_bits + 1 - page_shift) - std.math.log2_int(usize, dir_base);
 
     dir_chunks: [dir_chunk_count]std.atomic.Value(?[*]std.atomic.Value(?*Page)) = @splat(.init(null)),
     /// Serializes directory-chunk and page creation in `publish` when Ractors
@@ -750,7 +816,8 @@ test "well-known SymbolIds occupy fixed prefix of builtin_preset with no duplica
     const info = @typeInfo(SymbolId).@"enum";
     inline for (info.field_names, info.field_values, 0..) |expected, v, i| {
         const id: SymbolId = @fromBackingInt(v);
-        try testing.expectEqual(@as(u32, i), @backingInt(id));
+        try testing.expectEqual(@as(u32, i), id.staticIndex());
+        try testing.expectEqual(SymbolKind.of(expected), id.kind());
         try testing.expectEqualStrings(expected, builtin_preset.names[i]);
         try testing.expectEqual(id, builtin_preset.ids.get(expected).?);
     }
@@ -900,4 +967,21 @@ test "Symbol#to_proc prebuilds Shared.sym_fast at load time for literal sites on
     const dyn_id = try rt.intern("dyn_to_proc_99");
     try testing.expect(dyn_id.isDynamic());
     try testing.expectEqual(@as(?Value, null), rt.shared.sym_fast.get(dyn_id, 1));
+}
+
+test "SymbolTable and SymbolFastLut chunk arrays cover max_index and SymbolKind validates names" {
+    try testing.expect(SymbolTable.chunkOf(SymbolTable.max_index).k < SymbolTable.chunk_count);
+    try testing.expect(SymbolFastLut.dirChunkOf(SymbolTable.max_index >> SymbolFastLut.page_shift).k < SymbolFastLut.dir_chunk_count);
+
+    try testing.expectEqual(SymbolKind.instance, SymbolKind.of("@a"));
+    try testing.expectEqual(SymbolKind.instance, SymbolKind.of("@_1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@a b"));
+    try testing.expectEqual(SymbolKind.class, SymbolKind.of("@@a"));
+    try testing.expectEqual(SymbolKind.class, SymbolKind.of("@@_1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@1"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@@"));
+    try testing.expectEqual(SymbolKind.other, SymbolKind.of("@@a b"));
+    try testing.expectEqual(SymbolKind.global, SymbolKind.of("$x"));
 }

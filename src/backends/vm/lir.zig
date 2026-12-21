@@ -184,7 +184,7 @@ pub const LirInsn = union(enum) {
     invokeblock: struct { argc: u8, pair: bool, splat: bool = false, kwsplat: bool = false, saved: u16 = 0 },
 
     /// Receiver in `arg(0)`, arguments in `arg(1)..`, block in `blk_transfer`, result in `ret`.
-    call: struct { name: []const u8, argc: u8, has_block: bool = false, self_call: bool = true, super: bool = false, has_splat: bool = false, has_forward: bool = false, has_kwsplat: bool = false, dispatch: bool = false, kw_names: []const []const u8 = &.{}, saved: u16 = 0, static: ?[]const u8 = null, final: ?[]const u8 = null, simple: bool = false, recv_self: bool = false },
+    call: struct { name: []const u8, argc: u8, has_block: bool = false, self_call: bool = true, super: bool = false, has_splat: bool = false, has_forward: bool = false, has_kwsplat: bool = false, dispatch: bool = false, vcall: bool = false, kw_names: []const []const u8 = &.{}, saved: u16 = 0, static: ?[]const u8 = null, final: ?[]const u8 = null, simple: bool = false, recv_self: bool = false },
 
     pushregs: RegMask,
     popregs: RegMask,
@@ -1613,6 +1613,7 @@ const LirAssembler = struct {
             .has_forward = call.flags.has_forward,
             .has_kwsplat = call.flags.has_kwsplat,
             .dispatch = call.flags.dispatch,
+            .vcall = call.flags.vcall,
             .kw_names = call.flags.kw_names,
             .saved = if (fused) @intCast(saved) else 0,
             .static = call.flags.static,
@@ -2927,6 +2928,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print("\"{s}\", argc={d}", .{ x.name, x.argc });
             if (x.has_block) try w.print(", block", .{});
             if (x.super) try w.print(", super", .{});
+            if (x.vcall) try w.print(", vcall", .{});
             if (x.static) |class| try w.print(", static={s}", .{class});
             if (x.final) |class| try w.print(", final={s}", .{class});
             if (x.simple) try w.print(", simple", .{});

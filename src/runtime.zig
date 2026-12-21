@@ -350,6 +350,7 @@ pub const Runtime = struct {
     cThrowData: Value = Value.absent,
     cClassBreak: Value = Value.absent,
     cClassNext: Value = Value.absent,
+    cClassReturn: Value = Value.absent,
     /// What a fatal error unwinds as, CRuby's `TAG_FATAL`: not an Exception, so no
     /// `rescue` takes it and every `ensure` runs. `message` is the exception it carries.
     cFatal: Value = Value.absent,
@@ -673,6 +674,7 @@ pub const Runtime = struct {
         self.cThrowData = try self.classBoot(Value.qnil, self.cObject);
         self.cClassBreak = try self.classBoot(Value.qnil, self.cObject);
         self.cClassNext = try self.classBoot(Value.qnil, self.cObject);
+        self.cClassReturn = try self.classBoot(Value.qnil, self.cObject);
         self.cFatal = try self.classBoot(Value.qnil, self.cObject);
         self.cThreadKill = try self.classBoot(Value.qnil, self.cObject);
         self.eFatal = try self.classBoot(try self.newString("fatal"), self.cException);
@@ -735,7 +737,7 @@ pub const Runtime = struct {
         }
 
         self.mRubyVM = try self.defineModule("RubyVM");
-        self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cBasicObject);
+        self.cFrozenCore = try self.defineClassUnder(self.mRubyVM, "FrozenCore", self.cObject);
         self.frozen_core = try RObject.init(self, self.cFrozenCore);
         self.frozen_core.freeze();
         try self.undefAllocFunc(self.cFrozenCore);
@@ -1463,7 +1465,7 @@ pub const Runtime = struct {
     /// Filter an exception value the way Ruby's `$!` sees it (internal control-flow
     /// markers hidden, fatal errors unwrapped).
     pub fn visibleErrinfo(self: *Runtime, exc: Value) Value {
-        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext)) return .qnil;
+        if (exc.isHeapObject() and (exc.classOf() == self.cThrowData or exc.classOf() == self.cThreadKill or exc.classOf() == self.cClassBreak or exc.classOf() == self.cClassNext or exc.classOf() == self.cClassReturn)) return .qnil;
         return self.unwrapFatal(exc);
     }
 
@@ -1826,45 +1828,41 @@ pub const Runtime = struct {
     }
 
     pub fn crefConstGet(self: *const Runtime, cref: Value, id: SymbolId) ?ConstHit {
-        _ = self;
         const innermost = cref.cast(RCRef).lexical();
 
+        // The top-level scope is searched through the ancestors below, not
+        // lexically, unless the code reopened `Object` itself.
         var scope: ?*RCRef = innermost;
         while (scope) |s| : (scope = s.outer()) {
+            if (s.outer() == null and s.crefClass() == self.cObject) break;
             if (constHitIn(s.crefClass(), id)) |hit| return hit;
         }
 
-        var klass = innermost.crefClass().cast(RClass).getSuper();
-        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
-        }
-
+        const klass = innermost.crefClass();
+        if (self.ancestorConstGet(klass, id)) |hit| return hit;
+        if (klass.isModule()) return self.ancestorConstGet(self.cObject, id);
         return null;
     }
 
     pub fn crefConstDefined(self: *const Runtime, cref: Value, id: SymbolId) bool {
-        _ = self;
-        const innermost = cref.cast(RCRef).lexical();
-
-        var scope: ?*RCRef = innermost;
-        while (scope) |s| : (scope = s.outer()) {
-            if (s.crefClass().cast(RClass).constDefined(id)) return true;
-        }
-
-        var klass = innermost.crefClass().cast(RClass).getSuper();
-        while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
-            if (klass.resolveIClass().cast(RClass).constDefined(id)) return true;
-        }
-
-        return false;
+        return self.crefConstGet(cref, id) != null;
     }
 
+    /// `owner::Name`, which reaches ancestors but not a top-level constant through
+    /// `Object` unless `owner` is `Object`.
     pub fn scopedConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
+        const hit = self.ancestorConstGet(owner, id) orelse return null;
+        if (hit.owner == self.cObject and owner != self.cObject) return null;
+        return hit;
+    }
+
+    /// `id` in `owner` or any of its ancestors, `Object` included.
+    pub fn ancestorConstGet(self: *const Runtime, owner: Value, id: SymbolId) ?ConstHit {
         _ = self;
         if (constHitIn(owner.resolveIClass(), id)) |hit| return hit;
 
         // `.super`, not `superclassOf`: that one skips iclasses, which would walk
-        // straight past every module `owner` includes. `crefConstGet` walks it this way.
+        // straight past every module `owner` includes.
         var klass = owner.cast(RClass).getSuper();
         while (klass.isHeapObject()) : (klass = klass.cast(RClass).getSuper()) {
             if (constHitIn(klass.resolveIClass(), id)) |hit| return hit;
@@ -1986,8 +1984,11 @@ pub const Runtime = struct {
         try self.constSet(try cref.cast(RCRef).lexical().definitionTarget(self), id, val);
     }
 
-    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val: Value) Error!void {
-        const target = if (owner.isCref())
+    pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val_in: Value, caller_pc: ?usize) Error!void {
+        const scope = self.newScope();
+        defer scope.release();
+        const val = scope.holdRef(val_in);
+        const target = scope.holdRef(if (owner.isCref())
             try owner.cast(RCRef).lexical().definitionTarget(self)
         else if (owner.isClass() or owner.isModule())
             owner
@@ -1995,10 +1996,22 @@ pub const Runtime = struct {
             return self.raisef(self.eTypeError, "assigning ::{s}: expected a class/module, got {s}", .{
                 self.shared.symbols.nameOf(id),
                 self.nameOfClassOf(owner),
-            });
-        if (target.isFrozen()) return self.raiseFrozen(target);
-        try self.checkConstRebindable(target, id);
-        try self.constSet(target, id, val);
+            }));
+        if (target.get().isFrozen()) return self.raiseFrozen(target.get());
+        try self.checkConstRebindable(target.get(), id);
+        if (!self.booting) if (target.get().cast(RClass).constLookupEntry(id)) |entry| if (entry.value != Value.absent) {
+            var buf: [128]u8 = undefined;
+            const message = if (target.get() == self.cObject)
+                try std.fmt.allocPrint(self.mem, "already initialized constant {s}", .{self.id2name(id)})
+            else
+                try std.fmt.allocPrint(self.mem, "already initialized constant {s}::{s}", .{ target.get().cast(RClass).class2name(&buf), self.id2name(id) });
+            defer self.mem.free(message);
+            const saved_pc = self.ec().pc;
+            if (caller_pc) |pc| self.ec().pc = pc;
+            defer self.ec().pc = saved_pc;
+            try self.warnAtCaller(message);
+        };
+        try self.constSet(target.get(), id, val.get());
     }
 
     fn checkConstRebindable(self: *Runtime, target: Value, id: SymbolId) Error!void {
@@ -2487,6 +2500,18 @@ pub const Runtime = struct {
         );
     }
 
+    /// `class base::Name` or `module base::Name` where `base` is neither.
+    fn raiseNotClassOrModule(self: *Runtime, base_in: Value) Error {
+        const scope = self.newScope();
+        defer scope.release();
+        const base = scope.holdRef(base_in);
+        const inspected = try self.callRuby(base.get(), "inspect", &.{});
+        const desc = if (inspected.isString()) inspected.cast(RString).slice() else self.nameOfClassOf(base.get());
+        const msg = try std.fmt.allocPrint(self.mem, "{s} is not a class/module", .{desc});
+        defer self.mem.free(msg);
+        return self.raiseWith(self.eTypeError, msg);
+    }
+
     pub fn defineModuleISeq(self: *Runtime, cbase: Value, id: SymbolId, outer_cref: Value, iseq: Value) !Value {
         const scope = self.newScope();
         defer scope.release();
@@ -2496,10 +2521,8 @@ pub const Runtime = struct {
         const outer = scope.holdRef(outer_cref);
         const seq = scope.holdRef(iseq);
 
-        // CRuby names the offending value here ("5 is not a class/module"), which needs
-        // an `inspect` this runtime does not have yet.
         if (!base.get().isClass() and !base.get().isModule()) {
-            return self.raiseWith(self.eTypeError, "the enclosing scope is not a class or module");
+            return self.raiseNotClassOrModule(base.get());
         }
 
         if (is_scoped) {
@@ -2545,7 +2568,7 @@ pub const Runtime = struct {
         const seq = scope.holdRef(iseq);
 
         if (!base.get().isClass() and !base.get().isModule()) {
-            return self.raiseWith(self.eTypeError, "the enclosing scope is not a class or module");
+            return self.raiseNotClassOrModule(base.get());
         }
         if (sup.get() != Value.qnil and !sup.get().isClass()) {
             return self.raisef(
@@ -2580,7 +2603,7 @@ pub const Runtime = struct {
             }
             break :reopen scope.holdRef(existing);
         } else create: {
-            if (sup.get() != Value.qnil) try sup.get().cast(RClass).checkInheritable(self);
+            if (sup.get() != Value.qnil) try RClass.checkSuperclass(self, sup.get());
             const classpath = try self.classPathUnder(base.get(), self.shared.symbols.nameOf(id));
             const created = scope.holdRef(try self.classBoot(
                 classpath,
@@ -2949,14 +2972,14 @@ pub const Runtime = struct {
     /// A method-name argument to `private`/`public`/`protected`: a Symbol or a String.
     pub fn nameArgToId(self: *Runtime, v: Value) !SymbolId {
         if (v.isSymbol()) return v.toSymbolId();
-        if (v.isString()) return self.internDynamic(v.cast(RString).slice());
+        if (v.isString()) return self.internDynamicWithEncoding(v.cast(RString).slice(), v.encodingIndex());
         const scope = self.newScope();
         defer scope.release();
         const obj = scope.holdRef(v);
         const id_to_str = try self.intern("to_str");
         if (try object.RObject.checkRespondTo(self, obj.get(), Value.fromSymbolId(id_to_str))) {
             const res = try self.dispatch(id_to_str, obj.get(), &.{});
-            if (res.isString()) return self.internDynamic(res.cast(RString).slice());
+            if (res.isString()) return self.internDynamicWithEncoding(res.cast(RString).slice(), res.encodingIndex());
             const obj_cls = self.nameOfClassOf(obj.get());
             const res_cls = self.nameOfClassOf(res);
             return self.raisef(self.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, res_cls });
@@ -4014,13 +4037,6 @@ pub const Runtime = struct {
         const category = Value.fromSymbolId(try self.intern("performance"));
         if (!(try self.callRuby(self.mWarning, "[]", &.{category})).isTruthy()) return;
 
-        const infos = try interp.resolveStack(self.mem, self.ec());
-        defer self.mem.free(infos);
-        const at: ?interp.FrameInfo = for (infos) |info| {
-            const p = info.path orelse continue;
-            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
-        } else null;
-
         var buf: [128]u8 = undefined;
         const message = try std.fmt.allocPrint(
             self.mem,
@@ -4029,6 +4045,17 @@ pub const Runtime = struct {
             .{ cls.get().cast(RClass).class2name(&buf), shape.max_variations },
         );
         defer self.mem.free(message);
+        try self.warnAtCaller(message);
+    }
+
+    /// `warn`, located at the nearest frame outside the builtins.
+    pub fn warnAtCaller(self: *Runtime, message: []const u8) Error!void {
+        const infos = try interp.resolveStack(self.mem, self.ec());
+        defer self.mem.free(infos);
+        const at: ?interp.FrameInfo = for (infos) |info| {
+            const p = info.path orelse continue;
+            if (!std.mem.startsWith(u8, self.id2name(p), "<internal:")) break info;
+        } else null;
         const path = if (at) |a| self.id2name(a.path.?) else null;
         const line: ?i32 = if (at) |a| if (a.line) |l| @intCast(l) else null else null;
         try self.warn(path, line, message);
@@ -4062,8 +4089,13 @@ pub const Runtime = struct {
     }
 
     pub fn warn(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8) Error!void {
+        return self.warnLevel(path, line, message, false);
+    }
+
+    /// `verbose_only` warnings need `$VERBOSE` true; the rest just not nil.
+    pub fn warnLevel(self: *Runtime, path: ?[]const u8, line: ?i32, message: []const u8, verbose_only: bool) Error!void {
         const verbose = self.globalGet(.@"$VERBOSE");
-        if (verbose == Value.qnil) return;
+        if (verbose == Value.qnil or (verbose_only and verbose != Value.qtrue)) return;
 
         const formatted = if (path) |p|
             if (line) |l|
@@ -4100,9 +4132,9 @@ pub const Runtime = struct {
     /// `NoMethodError` worded as CRuby words it, `prefix` naming the kind of miss. The
     /// receiver half is CRuby's `%3$s%4$s` (`rb_make_no_method_exception`): named by what
     /// it is where that reads better than naming its class.
-    fn raiseNoMethodAs(self: *Runtime, comptime prefix: []const u8, recv: Value, id: SymbolId) Error {
+    fn raiseNoMethodAs(self: *Runtime, comptime class_field: []const u8, comptime prefix: []const u8, recv: Value, id: SymbolId) Error {
         const name = self.shared.symbols.nameOf(id);
-        const e = self.eNoMethodError;
+        const e = @field(self, class_field);
         var buf: [128]u8 = undefined;
         if (recv == Value.qnil) return self.raisef(e, prefix ++ " '{s}' for nil", .{name});
         if (recv == Value.qtrue) return self.raisef(e, prefix ++ " '{s}' for true", .{name});
@@ -4140,12 +4172,17 @@ pub const Runtime = struct {
     }
 
     pub fn raiseNoMethod(self: *Runtime, recv: Value, id: SymbolId) Error {
-        return self.raiseNoMethodAs("undefined method", recv, id);
+        return self.raiseNoMethodAs("eNoMethodError", "undefined method", recv, id);
+    }
+
+    /// A bare name, `foo`, that is neither a local nor a method.
+    pub fn raiseUndefinedName(self: *Runtime, recv: Value, id: SymbolId) Error {
+        return self.raiseNoMethodAs("eNameError", "undefined local variable or method", recv, id);
     }
 
     /// `super` found no method above the running entry (`../ruby/vm_eval.c:995`).
     pub fn raiseNoSuperMethod(self: *Runtime, recv: Value, id: SymbolId) Error {
-        return self.raiseNoMethodAs("super: no superclass method", recv, id);
+        return self.raiseNoMethodAs("eNoMethodError", "super: no superclass method", recv, id);
     }
 
     /// `super` in a class body, a module body, or `eval` — the frame's entry carries
@@ -4252,6 +4289,32 @@ pub const Runtime = struct {
             if (ids.len == 1) "" else "s",
             KeywordList{ .rt = self, .ids = ids },
         });
+    }
+
+    /// `raiseUnknownKeywords` for a `**` Hash, whose undeclared keys may be any
+    /// object and are shown by `inspect`.
+    pub fn raiseUnknownKeywordsIn(self: *Runtime, kw_hash: Value, declared: []const SymbolId) Error {
+        const scope = self.newScope();
+        defer scope.release();
+        const held = scope.hold(RHash, kw_hash);
+        const inspect_id = try self.intern("inspect");
+        const keys = scope.hold(RArray, try RArray.init(self, held.ptr().size(), self.cArray));
+        var it = held.ptr().iterator();
+        while (it.next() catch unreachable) |pair| {
+            keys.ptr().pushPresized(self.heap, pair.key);
+        }
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(self.mem);
+        var count: usize = 0;
+        for (0..keys.ptr().len()) |i| {
+            const key = keys.ptr().get(@intCast(i)) catch unreachable;
+            if (key.isSymbol() and std.mem.indexOfScalar(SymbolId, declared, key.toSymbolId()) != null) continue;
+            const shown = try self.funcall(key, inspect_id, &.{});
+            if (count > 0) try out.appendSlice(self.mem, ", ");
+            try out.appendSlice(self.mem, if (shown.isString()) shown.cast(RString).slice() else "?");
+            count += 1;
+        }
+        return self.raisef(self.eArgumentError, "unknown keyword{s}: {s}", .{ if (count == 1) "" else "s", out.items });
     }
 
     /// Use this for anything user facing that wants to look at the class

@@ -43,6 +43,7 @@ const RStruct = @import("struct.zig").RStruct;
 const ShapeWord = @import("shape.zig").ShapeWord;
 const ShapeId = @import("shape.zig").ShapeId;
 const SymbolId = @import("symbol.zig").SymbolId;
+const SymbolKind = @import("symbol.zig").SymbolKind;
 const handle = @import("handle.zig");
 const FieldLayout = @import("shape.zig").FieldLayout;
 const RThread = @import("thread.zig").RThread;
@@ -1238,6 +1239,15 @@ pub const RObject = struct {
     }
 
     pub fn objInstanceVariables(rt: *Runtime, recv: Value) Error!Value {
+        return varNames(rt, recv, .instance);
+    }
+
+    /// `Primitive.rb_mod_cvars(mod)`: the class variables `mod` itself holds.
+    pub fn modClassVariablesAt(rt: *Runtime, recv: Value) Error!Value {
+        return varNames(rt, recv, .class);
+    }
+
+    fn varNames(rt: *Runtime, recv: Value, comptime kind: SymbolKind) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const obj = scope.holdRef(recv);
@@ -1250,7 +1260,7 @@ pub const RObject = struct {
             defer names.deinit(rt.mem);
             var entries = obj.get().header().complexTable().iterator();
             while (entries.next()) |e| {
-                if (Value.isInstanceVarName(rt, e.key) and e.value.* != Value.qundef) try names.append(rt.mem, e.key);
+                if (e.key.kind() == kind and e.value.* != Value.qundef) try names.append(rt.mem, e.key);
             }
             for (names.items) |n| try out.ptr().push(rt, Value.fromSymbolId(n));
             return out.get();
@@ -1268,7 +1278,7 @@ pub const RObject = struct {
         var n: usize = 0;
         const fields = obj.get().header().fieldsBase();
         for (0..count) |i| {
-            if (!Value.isInstanceVarName(rt, names[i]) or fields[i] == Value.qundef) continue;
+            if (names[i].kind() != kind or fields[i] == Value.qundef) continue;
             live[n] = names[i];
             n += 1;
         }

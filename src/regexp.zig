@@ -523,6 +523,14 @@ pub const RRegexp = struct {
         return sub;
     }
 
+    /// A `/.../n` pattern read as a non-binary string's own encoding.
+    fn historicalBinary(self: *const RRegexp, subject: Value) bool {
+        const o = self.options();
+        if (!o.encoding_none or o.fixed_encoding) return false;
+        const cr = subject.coderange();
+        return cr != .seven_bit and cr != .broken and subject.encodingIndex() != .ascii_8bit;
+    }
+
     fn encError(self: *const RRegexp, rt: *Runtime, subject: Value) Error {
         return rt.raisef(rt.eCompatibilityError, "incompatible encoding regexp match ({s} regexp with {s} string)", .{
             self.encIndex().name(),
@@ -545,7 +553,20 @@ pub const RRegexp = struct {
         return searchHeldFrom(rt, re, subject, due, 0, at, how, region);
     }
 
+    fn warnHistoricalBinary(rt: *Runtime, re: handle.Ref, subject: handle.Ref) Error!void {
+        if (re.get().cast(RRegexp).historicalBinary(subject.get())) {
+            const msg = try std.fmt.allocPrint(rt.mem, "historical binary regexp match /.../n against {s} string", .{subject.get().encodingIndex().name()});
+            defer rt.mem.free(msg);
+            try rt.warnAtCaller(msg);
+        }
+    }
+
     fn searchHeldFrom(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
+        try warnHistoricalBinary(rt, re, subject);
+        return searchHeldFromRaw(rt, re, subject, due, start, at, how, region);
+    }
+
+    fn searchHeldFromRaw(rt: *Runtime, re: handle.Ref, subject: handle.Ref, due: u64, start: usize, at: usize, how: How, region: ?*c.OnigRegion) Error!c.OnigPosition {
         while (true) {
             const r = re.get().cast(RRegexp);
             const reg = try r.prepare(rt, subject.get());
@@ -754,10 +775,11 @@ pub const RRegexp = struct {
         c.onig_region_init(&region);
         defer c.onig_region_free(&region, 0);
 
-        const gpos = @min(from, subject.cast(RString).slice().len);
+        try warnHistoricalBinary(rt, re_h, sub_h);
+        const gpos = @min(from, sub_h.get().cast(RString).slice().len);
         var off = gpos;
         while (true) {
-            const pos = try searchHeld(rt, re_h, sub_h, due, off, .{ .gpos = gpos }, &region);
+            const pos = try searchHeldFromRaw(rt, re_h, sub_h, due, 0, off, .{ .gpos = gpos }, &region);
             // Re-read: the search can run an interrupt that moves the string.
             const bytes = sub_h.get().cast(RString).slice();
             const w = encoding.chars.Walker.init(sub_h.get().encodingIndex(), sub_h.get().coderange());
@@ -1145,6 +1167,7 @@ pub fn subst(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     const scope = rt.newScope();
     defer scope.release();
     const args = [_]handle.Ref{ scope.holdRef(recv), scope.holdRef(pattern), scope.holdRef(repl) };
+    if (isRegexp(args[1].get())) try RRegexp.warnHistoricalBinary(rt, args[1], args[0]);
     while (true) {
         if (try substOnce(rt, args[0].get(), args[1].get(), args[2].get(), global)) |v| return v;
         try rt.checkInterrupts();
@@ -1307,6 +1330,7 @@ pub fn scan(rt: *Runtime, recv: Value, pattern: Value) Error!Value {
     defer scope.release();
     const recv_h = scope.holdRef(recv);
     const pattern_h = scope.holdRef(pattern);
+    if (isRegexp(pattern_h.get())) try RRegexp.warnHistoricalBinary(rt, pattern_h, recv_h);
     while (true) {
         if (try scanOnce(rt, recv_h.get(), pattern_h.get())) |v| return v;
         try rt.checkInterrupts();
@@ -1392,6 +1416,7 @@ pub fn split(rt: *Runtime, recv_in: Value, pattern_in: Value, limit: i64) Error!
     if (isAwkPattern(pattern_in)) {
         try awkSplit(rt, &found, recv_in.cast(RString).slice(), limit);
     } else {
+        if (isRegexp(pattern_h.get())) try RRegexp.warnHistoricalBinary(rt, pattern_h, recv_h);
         while (!try patternSplit(rt, &found, recv_h.get(), pattern_h.get(), limit)) {
             found.clearRetainingCapacity();
             try rt.checkInterrupts();

@@ -1,2 +1,0 @@
-fails:MatchData#byteoffset returns correct beginning and ending byte-based offset for multi-byte strings
-fails:MatchData#byteoffset returns [nil, nil] if a capturing group is optional and doesn't match for multi-byte string

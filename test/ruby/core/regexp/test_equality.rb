@@ -10,5 +10,16 @@ class TestRegexpEquality < ZRuby::TestCase
     assert_equal 1, { a => 1 }[b]
     refute_equal a, Regexp.new("(.)", Regexp::IGNORECASE)
     refute_equal a, Regexp.new("(..)")
+    refute_equal Regexp.new("a", Regexp::FIXEDENCODING), Regexp.new("a".b, Regexp::FIXEDENCODING)
+    assert_equal Regexp.new("a", Regexp::FIXEDENCODING), Regexp.new("a", Regexp::FIXEDENCODING)
+  end
+
+  def test_rindex_historical_binary_warns_once
+    pat = /historical binary regexp match \/\.\.\.\/n against UTF-8 string/
+    assert_warning(pat) { assert_nil ("é" * 10).rindex(/x/n) }
+    assert_warning(pat) { assert_equal "é", "é".sub(/x/n, "") }
+    assert_warning(pat) { assert_equal "é", "é".gsub(/x/n, "") }
+    assert_warning(pat) { assert_equal [], "é".scan(/x/n) }
+    assert_warning(pat) { assert_equal ["é"], "é".split(/x/n) }
   end
 end

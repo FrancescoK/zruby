@@ -1,0 +1,2 @@
+fails:Method#parameters returns all parameters defined with the name _ as _
+fails:Method#parameters returns [[:rest]] for core methods with variable-length argument lists

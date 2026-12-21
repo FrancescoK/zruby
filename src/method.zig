@@ -742,6 +742,7 @@ pub const RMethod = struct {
         } else if (arity.no_keywords) {
             try pushParam(rt, out.get(), sym_nokey, null);
         }
+        if (arity.no_block) try pushParam(rt, out.get(), Value.fromSymbolId(try rt.intern("noblock")), null);
         if (arity.has_block) try pushParam(rt, out.get(), sym_block, localName(rt, seq.get(), local_idx));
     }
 

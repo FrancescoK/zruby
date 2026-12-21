@@ -1,1 +1,0 @@
-fails:The alias keyword on top level defines the alias on Object

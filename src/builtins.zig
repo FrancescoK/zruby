@@ -640,7 +640,7 @@ test "a call on self binds only to a final method every receiver there finds" {
         \\  def call_anc = anc
         \\end
         \\def early = later
-        \\r = begin; early; rescue NoMethodError; :missing; end
+        \\r = begin; early; rescue NameError; :missing; end
         \\# @final
         \\#: () -> Integer
         \\def later = 5
@@ -648,10 +648,10 @@ test "a call on self binds only to a final method every receiver there finds" {
         \\  def method_missing(name, *args) = name
         \\  def go = nope
         \\end
-        \\[a, via_plain, D.new.g, (begin; C.new.g; rescue NoMethodError; :nomethod; end),
+        \\[a, via_plain, D.new.g, (begin; C.new.g; rescue NameError; :undefined; end),
         \\ B.new.call_anc, B.new.call_anc, r, early, early, M.new.go].inspect
     );
-    try testing.expectEqualStrings("[1, 2, 1, :nomethod, 7, 7, :missing, 5, 5, :nope]", got.cast(RString).slice());
+    try testing.expectEqualStrings("[1, 2, 1, :undefined, 7, 7, :missing, 5, 5, :nope]", got.cast(RString).slice());
 }
 
 test "a call site only skips argument binding for a callee whose parameters are exactly its arguments" {
@@ -1239,7 +1239,7 @@ test "undef and undef_method stop lookup even when a superclass defines the meth
         \\  undef_method :baz, "qux"
         \\end
         \\b = B.new
-        \\top_gone = begin; top_foo; false; rescue NoMethodError; true; end
+        \\top_gone = begin; top_foo; false; rescue NameError; true; end
         \\a_ok = A.new.foo == 1 && A.new.bar == 2 && A.new.baz == 3 && A.new.qux == 4
         \\b_foo = begin; b.foo; false; rescue NoMethodError; true; end
         \\b_bar = begin; b.bar; false; rescue NoMethodError; true; end
@@ -3473,11 +3473,11 @@ test "a failure the VM used to report as a Zig error is a rescuable exception" {
 
     // Top-level `self` is `main`, and CRuby names an object that has a singleton by
     // itself rather than by its class — so not "an instance of Object".
-    try testing.expectEqualStrings("undefined method 'nope' for main", try rescuedMessage(vm,
+    try testing.expectEqualStrings("NameError: undefined local variable or method 'nope' for main", try rescuedMessage(vm,
         \\begin
         \\  nope
-        \\rescue NoMethodError => e
-        \\  e.message
+        \\rescue Exception => e
+        \\  "#{e.class}: #{e.message}"
         \\end
     ));
 
@@ -3520,7 +3520,7 @@ test "a failure the VM used to report as a Zig error is a rescuable exception" {
     // NoMethodError is a NameError, so the wider clause claims it too.
     try testing.expectEqualStrings("undefined method 'gone' for main", try rescuedMessage(vm,
         \\begin
-        \\  gone
+        \\  gone()
         \\rescue NameError => e
         \\  e.message
         \\end

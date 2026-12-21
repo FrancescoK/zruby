@@ -487,15 +487,13 @@ fn hasInstanceVars(rt: *const Runtime, v: Value) bool {
     if (h.shape().complex) {
         var entries = h.complexTable().iterator();
         while (entries.next()) |e| {
-            const name = rt.shared.symbols.nameOf(e.key);
-            if (name.len > 1 and name[0] == '@' and name[1] != '@' and e.value.* != Value.qundef) return true;
+            if (e.key.kind() == .instance and e.value.* != Value.qundef) return true;
         }
         return false;
     }
     var it = rt.shared.shapes.fields(h.shape().id);
     while (it.next()) |f| {
-        const name = rt.shared.symbols.nameOf(f.name);
-        if (name.len > 1 and name[0] == '@' and name[1] != '@' and h.fieldsBase()[f.slot] != Value.qundef) return true;
+        if (f.name.kind() == .instance and h.fieldsBase()[f.slot] != Value.qundef) return true;
     }
     return false;
 }
