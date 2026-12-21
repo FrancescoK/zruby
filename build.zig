@@ -461,6 +461,32 @@ pub fn addOnigmoSource(b: *std.Build, mod: *std.Build.Module) void {
     }
 }
 
+/// libyaml, and the two files of psych's extension that don't use Ruby: the
+/// parser and emitter APIs. `src/psych.zig` is the Ruby side of the binding.
+pub fn addPsychSource(b: *std.Build, mod: *std.Build.Module) void {
+    const libyaml = b.dependency("libyaml", .{});
+    const psych = b.dependency("psych", .{});
+    mod.addIncludePath(libyaml.path("include"));
+    mod.addCSourceFiles(.{
+        .root = libyaml.path("src"),
+        // loader.c and dumper.c are libyaml's document API, which psych doesn't use.
+        .files = &.{ "api.c", "emitter.c", "parser.c", "reader.c", "scanner.c", "writer.c" },
+        .flags = &libyaml_cflags,
+    });
+    mod.addCSourceFiles(.{
+        .root = psych.path("ext/psych"),
+        .files = &.{ "psych_parser.c", "psych_emitter.c" },
+    });
+}
+
+/// What libyaml's configure would put in config.h.
+const libyaml_cflags = [_][]const u8{
+    "-DYAML_VERSION_MAJOR=0",
+    "-DYAML_VERSION_MINOR=2",
+    "-DYAML_VERSION_PATCH=5",
+    "-DYAML_VERSION_STRING=\"0.2.5\"",
+};
+
 /// Every `.c` directly in `dir`, in name order so the link inputs do not
 /// shuffle between configures.
 fn addOnigmoDir(b: *std.Build, mod: *std.Build.Module, dir: []const u8) void {
@@ -635,6 +661,7 @@ fn builtinsDataSource(
     builtins_mod.addIncludePath(b.path("prism/include"));
     addPrismSource(b, builtins_mod, prism_src);
     addOnigmoSource(b, builtins_mod);
+    addPsychSource(b, builtins_mod);
     addRbsSource(b, builtins_mod);
     builtins_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
 
@@ -674,12 +701,10 @@ fn builtinsDataSource(
         ruby_version ++ "/bundled_gems.rb",
         ruby_version ++ "/monitor.rb",
         ruby_version ++ "/weakref.rb",
-        ruby_version ++ "/yaml.rb",
     }) |p| run.addArgs(&.{ "--exclude", p });
     for ([_][]const u8{
         ruby_version ++ "/bundler/",
         ruby_version ++ "/ruby/",
-        ruby_version ++ "/yaml/",
     }) |pfx| run.addArgs(&.{ "--exclude-prefix", pfx });
     // Extract embedded C-API headers lazily when mkmf loads so ZRuby works as a single binary.
     run.addArgs(&.{
@@ -693,6 +718,11 @@ fn builtinsDataSource(
     run.addDirectoryArg(b.path("lib"));
     run.addArgs(&.{ "--embed-dir", ruby_version });
     run.addDirectoryArg(b.path("test/cruby/lib"));
+    // psych's Ruby, from the same commit as the C in `addPsychSource`. The C
+    // extension's parts that touch Ruby are `src/psych.zig`.
+    run.addArgs(&.{ "--exclude", ruby_version ++ "/psych_jars.rb" });
+    run.addArgs(&.{ "--embed-dir", ruby_version });
+    run.addDirectoryArg(b.dependency("psych", .{}).path("lib"));
     run.addArgs(&.{ "--embed", ruby_version ++ "/expect.rb" });
     run.addFileArg(b.path("test/cruby/ext/pty/lib/expect.rb"));
     run.addArg("--embed-headers");
@@ -958,6 +988,7 @@ pub fn build(b: *std.Build) void {
     exe_mod.addIncludePath(b.path("prism/include"));
     addPrismSource(b, exe_mod, prism_src);
     addOnigmoSource(b, exe_mod);
+    addPsychSource(b, exe_mod);
     addRbsSource(b, exe_mod);
     exe_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
 
@@ -1071,6 +1102,7 @@ pub fn build(b: *std.Build) void {
     exe_test_mod.addIncludePath(b.path("prism/include"));
     addPrismSource(b, exe_test_mod, prism_src);
     addOnigmoSource(b, exe_test_mod);
+    addPsychSource(b, exe_test_mod);
     addRbsSource(b, exe_test_mod);
     exe_test_mod.addCSourceFile(.{ .file = b.path("src/capi/c_bridge.c") });
 

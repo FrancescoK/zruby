@@ -23,6 +23,7 @@ module RubyVM
       "fcntl" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.rb" => Primitive.rb_lazy_builtin_index(:fcntl),
       "fcntl.so" => Primitive.rb_lazy_builtin_index(:fcntl),
+      "psych.so" => Primitive.rb_lazy_builtin_index(:"zruby/psych"),
     }.freeze
 
     # @frozen
