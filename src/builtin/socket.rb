@@ -74,23 +74,21 @@ class BasicSocket < IO
   # @frozen
   #: () -> bool
   def sync
-    @sync.nil? ? true : @sync
+    sync = Primitive.rb_getiv(self, :sync)
+    sync.nil? ? true : sync
   end
 
   # @frozen
   #: () -> bool
   def do_not_reverse_lookup
-    if @do_not_reverse_lookup.nil?
-      BasicSocket.do_not_reverse_lookup
-    else
-      @do_not_reverse_lookup
-    end
+    val = Primitive.rb_getiv(self, :do_not_reverse_lookup)
+    val.nil? ? BasicSocket.do_not_reverse_lookup : val
   end
 
   # @frozen
   #: (bool) -> bool
   def do_not_reverse_lookup= val
-    @do_not_reverse_lookup = !!val
+    Primitive.rb_setiv(self, :do_not_reverse_lookup, !!val)
   end
 
   # @frozen

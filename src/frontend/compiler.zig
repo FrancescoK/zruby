@@ -5540,7 +5540,8 @@ pub const Compiler = struct {
 
     /// `Primitive.rb_getiv(obj, :name)` and `Primitive.rb_setiv(obj, :name, v)` with a
     /// Symbol literal name are plain ivar reads and writes. Null for any other name,
-    /// which takes the native call.
+    /// which takes the native call. A name without an `@` is a field Ruby code
+    /// can't see.
     fn compilePrimitiveIvar(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t, name: []const u8) !?*Insn {
         const write = std.mem.eql(u8, name, "rb_setiv");
         const argnode = node.*.arguments orelse return null;

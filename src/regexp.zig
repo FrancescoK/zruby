@@ -809,6 +809,7 @@ pub const RRegexp = struct {
         try rt.undefAllocFunc(rt.cRegexp);
         try rt.defineFrozenMethod(rt.cRegexp, "source", reSource);
         try rt.defineFrozenMethod(rt.cRegexp, "to_s", reToS);
+        try rt.defineFrozenMethod(rt.cRegexp, "inspect", reInspect);
         try rt.defineFrozenMethod(rt.cRegexp, "options", reOptions);
         try rt.defineFrozenMethod(rt.cRegexp, "named_captures", reNamedCaptures);
         try rt.defineFrozenMethod(rt.cRegexp, "match?", reMatchP);
@@ -1702,6 +1703,25 @@ fn reToS(rt: *Runtime, recv: Value) Error!Value {
     try out.append(rt.mem, ':');
     try appendEscapedPattern(rt.mem, &out, src, enc_idx, cr);
     try out.append(rt.mem, ')');
+
+    return rt.newStringIn(out.items, enc_idx);
+}
+
+fn reInspect(rt: *Runtime, recv: Value) Error!Value {
+    const re = try castRegexp(rt, recv);
+    const enc_idx = re.src.encodingIndex();
+    const opts = re.options();
+
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(rt.mem);
+
+    try out.append(rt.mem, '/');
+    try appendEscapedPattern(rt.mem, &out, re.src.cast(RString).slice(), enc_idx, re.src.coderange());
+    try out.append(rt.mem, '/');
+    if (opts.multiline) try out.append(rt.mem, 'm');
+    if (opts.ignorecase) try out.append(rt.mem, 'i');
+    if (opts.extended) try out.append(rt.mem, 'x');
+    if (opts.encoding_none) try out.append(rt.mem, 'n');
 
     return rt.newStringIn(out.items, enc_idx);
 }

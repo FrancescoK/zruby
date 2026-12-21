@@ -45,7 +45,7 @@ class IO
     begin
       Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
       path_opt = opts[:path]
-      @path = Primitive.coerce_to(path_opt, :str).dup.freeze unless path_opt.nil?
+      Primitive.rb_setiv(self, :path, Primitive.coerce_to(path_opt, :str).dup.freeze) unless path_opt.nil?
     rescue Exception
       Primitive.rb_builtin_io_set_autoclose(self, false)
       raise
@@ -902,14 +902,14 @@ class IO
   # @frozen
   #: () -> Numeric?
   def timeout
-    @timeout
+    Primitive.rb_getiv(self, :timeout)
   end
 
   # @frozen
   #: (Numeric?) -> Numeric?
   def timeout= duration
     Primitive.rb_builtin_io_set_timeout(self, duration)
-    @timeout = duration
+    Primitive.rb_setiv(self, :timeout, duration)
   end
 
   # @frozen
@@ -1025,10 +1025,11 @@ class IO
   # @frozen
   #: () -> String
   def inspect
+    path = Primitive.rb_getiv(self, :path)
     state = if closed?
-      @path ? "#{@path} (closed)" : "(closed)"
+      path ? "#{path} (closed)" : "(closed)"
     else
-      @path || "fd #{fileno}"
+      path || "fd #{fileno}"
     end
     "#<#{self.class}:#{state}>"
   end
@@ -1075,7 +1076,7 @@ class IO
   # @frozen
   #: () -> String?
   def path
-    @path&.dup || Primitive.rb_builtin_io_stdio_name(self)
+    Primitive.rb_getiv(self, :path)&.dup || Primitive.rb_builtin_io_stdio_name(self)
   end
   alias to_path path
 
@@ -1141,8 +1142,10 @@ class IO
   def dup
     copy = Primitive.rb_builtin_io_dup self
     copy.sync = sync
-    copy.instance_variable_set(:@path, @path) if @path
-    copy.instance_variable_set(:@timeout, @timeout) if @timeout
+    path = Primitive.rb_getiv(self, :path)
+    Primitive.rb_setiv(copy, :path, path) if path
+    timeout = Primitive.rb_getiv(self, :timeout)
+    Primitive.rb_setiv(copy, :timeout, timeout) if timeout
     copy
   end
 
@@ -1157,16 +1160,16 @@ class IO
         raise TypeError, "can't convert #{orig_cls} to IO (#{orig_cls}#to_io gives #{other.class})" unless IO === other
       end
       Primitive.rb_io_reopen(self, other, true)
-      @sync = other.sync
-      @path = other.path
+      Primitive.rb_setiv(self, :sync, other.sync)
+      Primitive.rb_setiv(self, :path, other.path)
       return self
     end
     path = File.path(other)
     file = File.open(path, mode || Primitive.rb_io_access_mode(self))
     begin
       Primitive.rb_io_reopen(self, file, false)
-      @sync = file.sync
-      @path = path
+      Primitive.rb_setiv(self, :sync, file.sync)
+      Primitive.rb_setiv(self, :path, path)
     ensure
       file.close
     end
@@ -1178,14 +1181,14 @@ class IO
   def sync= val
     raise IOError, "closed stream" if closed?
     Primitive.rb_builtin_io_set_sync(self, val)
-    @sync = !!val
+    Primitive.rb_setiv(self, :sync, !!val)
   end
 
   # @frozen
   #: () -> bool
   def sync
     raise IOError, "closed stream" if closed?
-    @sync || false
+    Primitive.rb_getiv(self, :sync) || false
   end
 
   # @frozen

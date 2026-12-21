@@ -26,7 +26,7 @@ class File < IO
       begin
         Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
         path_opt = opts[:path]
-        @path = Primitive.coerce_to(path_opt, :str).dup.freeze unless path_opt.nil?
+        Primitive.rb_setiv(self, :path, Primitive.coerce_to(path_opt, :str).dup.freeze) unless path_opt.nil?
       rescue Exception
         Primitive.rb_builtin_io_set_autoclose(self, false)
         raise
@@ -41,7 +41,7 @@ class File < IO
       flags = opts[:flags].nil? ? 0 : Primitive.coerce_to(opts[:flags], :long)
       Primitive.rb_builtin_file_open(path, mode, flags, perm, self)
       Primitive.rb_builtin_io_apply_open_opts(self, mode, opts)
-      @path = path.dup.freeze
+      Primitive.rb_setiv(self, :path, path.dup.freeze)
     end
     self
   end
@@ -593,7 +593,7 @@ class File < IO
   # @frozen
   #: () -> String?
   def path
-    @path&.dup
+    Primitive.rb_getiv(self, :path)&.dup
   end
 
   alias to_path path
@@ -608,7 +608,7 @@ class File < IO
   #: () -> File::Stat
   def lstat
     raise IOError, "closed stream" if closed?
-    File.lstat(@path)
+    File.lstat(Primitive.rb_getiv(self, :path))
   end
 
   # @frozen
