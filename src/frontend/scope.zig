@@ -744,7 +744,7 @@ pub const Scope = struct {
             eb.insns.append(&val.node);
             eb.insns.append(&set.node);
         }
-        try self.writeVariable(v, eb, val);
+        try self.bindVariable(v, eb, val);
 
         // Any landing pad already past `reloadLocalsInPad` needs a def for this
         // slot too so later reads walking back through the pad find one.
