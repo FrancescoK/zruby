@@ -1226,4 +1226,3 @@ test "ZRuby::OpenSSL::X509::Certificate and Store parse and verify certificates"
     );
     try testing.expectEqualStrings("[\"/DC=org/DC=zruby/CN=ZRuby Test CA\", 2, [true, 0, \"ok\"], [false, 10]]", v.cast(RString).slice());
 }
-

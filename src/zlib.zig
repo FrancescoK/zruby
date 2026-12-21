@@ -193,7 +193,7 @@ const Deflate = struct {
     level: i32 = -1,
     wbits: i32 = MAX_WBITS,
     mem_level: i32 = 8,
-    strategy: i32 = @intFromEnum(Strategy.default),
+    strategy: i32 = @backingInt(Strategy.default),
     container: Container = .zlib,
     adler: u32 = 1,
     crc: u32 = 0,
@@ -356,7 +356,7 @@ const Deflate = struct {
 
         if (self.level == 0) {
             self.state = .{ .raw = try flate.Compress.Raw.init(&dummy_w, self.window_buf, .raw) };
-        } else if (self.strategy == @intFromEnum(Strategy.huffman_only)) {
+        } else if (self.strategy == @backingInt(Strategy.huffman_only)) {
             self.state = .{ .huff = try flate.Compress.Huffman.init(&dummy_w, self.window_buf, .raw) };
         } else {
             self.state = .{ .comp = try flate.Compress.init(&dummy_w, self.window_buf, .raw, optionsForLevel(self.level)) };
@@ -1150,7 +1150,7 @@ pub fn primZstreamDataType(rt: *Runtime, self: Value) Error!Value {
     const dt = switch (s) {
         inline else => |p| p.data_type,
     };
-    return Value.fromInt(@intFromEnum(dt));
+    return Value.fromInt(@backingInt(dt));
 }
 
 pub fn primZstreamAdler(rt: *Runtime, self: Value) Error!Value {

@@ -83,12 +83,12 @@ pub fn raise(rt: *Runtime, e: E, func: ?[]const u8, heap_detail: ?[]const u8) Er
     defer if (detail) |d| rt.mem.free(d);
     const scope = rt.newScope();
     defer scope.release();
-    const cls = scope.holdRef((try classFor(rt, @intFromEnum(e))) orelse rt.eSystemCallError);
+    const cls = scope.holdRef((try classFor(rt, @backingInt(e))) orelse rt.eSystemCallError);
     const msg = scope.holdRef(if (detail) |d| try rt.newString(d) else Value.qnil);
     const fname = scope.holdRef(if (func) |f| try rt.newString(f) else Value.qnil);
     const new = try rt.intern("new");
     const exc = if (cls.get() == rt.eSystemCallError)
-        try rt.funcall(cls.get(), new, &.{ msg.get(), Value.fromInt(@intFromEnum(e)), fname.get() })
+        try rt.funcall(cls.get(), new, &.{ msg.get(), Value.fromInt(@backingInt(e)), fname.get() })
     else
         try rt.funcall(cls.get(), new, &.{ msg.get(), fname.get() });
     return rt.raiseException(exc);

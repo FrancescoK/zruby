@@ -335,26 +335,26 @@ pub fn builtinIoWrite(rt: *Runtime, recv: Value, str: Value) Error!Value {
     // Only UTF-8 text is transcoded; binary bytes are written as they are.
     if (rio0.ext_enc != null and encoding.Enc.of(rio0.ext_enc.?) == null and src_enc == .utf_8) {
         const ext_enc = rio0.ext_enc.?;
-            const write_mask = transcode.CRLF_NEWLINE_DECORATOR | transcode.CR_NEWLINE_DECORATOR |
-                transcode.INVALID_MASK | transcode.UNDEF_MASK | transcode.XML_TEXT_DECORATOR |
-                transcode.XML_ATTR_CONTENT_DECORATOR | transcode.XML_ATTR_QUOTE_DECORATOR;
-            var ecflags = rio0.ecflags & write_mask;
-            if (rio0.binmode) ecflags &= ~transcode.NEWLINE_DECORATOR_MASK;
-            const ecopts_v = rio0.ecopts;
-            const ec_opts: encoding.REncoding.EcOpts = if (!ecopts_v.isNil())
-                try encoding.REncoding.prepareOptions(rt, scope, scope.holdRef(ecopts_v), ecflags)
-            else
-                .{ .flags = ecflags };
-            const converted = try encoding.REncoding.convertBytes(
-                rt,
-                str_h.ptr().slice(),
-                src_enc.name(),
-                encoding.name(ext_enc),
-                ec_opts.flags & (write_mask | transcode.XML_ATTR_QUOTE_DECORATOR),
-                ec_opts,
-            );
-            defer rt.mem.free(converted);
-            str_h.set(try rt.newStringIn(converted, .ascii_8bit));
+        const write_mask = transcode.CRLF_NEWLINE_DECORATOR | transcode.CR_NEWLINE_DECORATOR |
+            transcode.INVALID_MASK | transcode.UNDEF_MASK | transcode.XML_TEXT_DECORATOR |
+            transcode.XML_ATTR_CONTENT_DECORATOR | transcode.XML_ATTR_QUOTE_DECORATOR;
+        var ecflags = rio0.ecflags & write_mask;
+        if (rio0.binmode) ecflags &= ~transcode.NEWLINE_DECORATOR_MASK;
+        const ecopts_v = rio0.ecopts;
+        const ec_opts: encoding.REncoding.EcOpts = if (!ecopts_v.isNil())
+            try encoding.REncoding.prepareOptions(rt, scope, scope.holdRef(ecopts_v), ecflags)
+        else
+            .{ .flags = ecflags };
+        const converted = try encoding.REncoding.convertBytes(
+            rt,
+            str_h.ptr().slice(),
+            src_enc.name(),
+            encoding.name(ext_enc),
+            ec_opts.flags & (write_mask | transcode.XML_ATTR_QUOTE_DECORATOR),
+            ec_opts,
+        );
+        defer rt.mem.free(converted);
+        str_h.set(try rt.newStringIn(converted, .ascii_8bit));
     } else if (!rio0.binmode and (rio0.ecflags & (transcode.CRLF_NEWLINE_DECORATOR | transcode.CR_NEWLINE_DECORATOR)) != 0) {
         const raw = str_h.ptr().slice();
         if (std.mem.indexOfScalar(u8, raw, '\n') != null) {
@@ -1904,8 +1904,8 @@ pub fn builtinIoAdvise(rt: *Runtime, recv: Value, advice_v: Value, offset_v: Val
         else
             return Value.qnil;
         const rv = LinuxAdvise.posix_fadvise(rio.fd, offset_v.toInt(), len_v.toInt(), advice);
-        if (rv != 0 and rv != @intFromEnum(std.posix.E.NOSYS)) {
-            return errno.raise(rt, @enumFromInt(rv), "posix_fadvise", null);
+        if (rv != 0 and rv != @backingInt(std.posix.E.NOSYS)) {
+            return errno.raise(rt, @fromBackingInt(@intCast(rv)), "posix_fadvise", null);
         }
     }
     return Value.qnil;
@@ -1941,7 +1941,7 @@ const IoctlJob = struct {
                     continue;
                 },
                 else => |e| {
-                    self.err = @enumFromInt(@intFromEnum(e));
+                    self.err = @fromBackingInt(@intCast(@backingInt(e)));
                     return;
                 },
             }
@@ -2764,9 +2764,9 @@ pub fn builtinFileStat(rt: *Runtime, path_arg: Value, follow: Value, raise_on_er
     }
 
     const fields = .{
-        st.dev,       st.ino,        st.mode,       st.nlink,      st.uid,        st.gid,
-        st.rdev,      st.size,       st.blksize,    st.blocks,     st.atime.sec,  st.atime.nsec,
-        st.mtime.sec, st.mtime.nsec, st.ctime.sec,  st.ctime.nsec,
+        st.dev,       st.ino,        st.mode,      st.nlink,      st.uid,       st.gid,
+        st.rdev,      st.size,       st.blksize,   st.blocks,     st.atime.sec, st.atime.nsec,
+        st.mtime.sec, st.mtime.nsec, st.ctime.sec, st.ctime.nsec,
     };
     const arr = scope.holdRef(try RArray.init(rt, fields.len + 2, rt.cArray));
     inline for (fields) |f| {
@@ -3587,12 +3587,11 @@ pub fn builtinIoFcntl(rt: *Runtime, recv: Value, cmd_arg: Value, arg: Value) Err
 pub fn builtinFileOflags(rt: *Runtime) Error!Value {
     const O = std.c.O;
     const flags = [_]O{
-        .{ .ACCMODE = .RDONLY }, .{ .ACCMODE = .WRONLY }, .{ .ACCMODE = .RDWR },
-        .{ .APPEND = true },     .{ .CREAT = true },      .{ .EXCL = true },
-        .{ .NONBLOCK = true },   .{ .TRUNC = true },      .{ .NOCTTY = true },
+        .{ .ACCMODE = .RDONLY },                              .{ .ACCMODE = .WRONLY }, .{ .ACCMODE = .RDWR },
+        .{ .APPEND = true },                                  .{ .CREAT = true },      .{ .EXCL = true },
+        .{ .NONBLOCK = true },                                .{ .TRUNC = true },      .{ .NOCTTY = true },
         // Linux's `O_SYNC` carries the `O_DSYNC` bit too.
-        .{ .SYNC = true, .DSYNC = builtin.os.tag == .linux },
-        .{ .DSYNC = true },      .{ .NOFOLLOW = true },
+        .{ .SYNC = true, .DSYNC = builtin.os.tag == .linux }, .{ .DSYNC = true },      .{ .NOFOLLOW = true },
     };
     const ary = try rt.newArray(flags.len);
     const a = ary.cast(RArray);

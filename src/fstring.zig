@@ -79,7 +79,7 @@ pub const FstringTable = struct {
 };
 
 fn hashOf(bytes: []const u8, enc: encoding.Enc) u64 {
-    return object.mix64(object.memHash(bytes) ^ @intFromEnum(enc));
+    return object.mix64(object.memHash(bytes) ^ @backingInt(enc));
 }
 
 fn current(rt: *Runtime) ?*FstringTable {

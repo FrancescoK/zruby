@@ -529,7 +529,6 @@ fn qpencode(rt: *Runtime, out: *std.ArrayList(u8), bytes: []const u8, width: usi
     if (n > 0) try out.appendSlice(rt.mem, "=\n");
 }
 
-
 fn readBits(bytes: []const u8, size: u8, endian: std.builtin.Endian) u64 {
     var buf: [8]u8 = @splat(0);
     if (endian == .little) {
@@ -857,7 +856,6 @@ fn decodeUu(rt: *Runtime, out: *std.ArrayList(u8), bytes: []const u8, start: usi
     }
     return s;
 }
-
 
 const testing = std.testing;
 const Process = @import("process.zig").Process;

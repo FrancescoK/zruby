@@ -1987,7 +1987,8 @@ test "a literal reaches the runtime as UTF-8 whatever the magic comment names" {
     const vm = try Process.init(mem);
     defer vm.deinit(mem);
 
-    try testing.expectEqual(Value.qtrue, try vm.evalString(mem,
+    try testing.expectEqual(Value.qtrue, try vm.evalString(
+        mem,
         "# encoding: iso-8859-1\ns = \"caf\xe9\"\ns.encoding.name == \"UTF-8\" && s == \"caf\\u00e9\"",
     ));
 

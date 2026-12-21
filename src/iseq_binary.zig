@@ -338,7 +338,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
             for (iseq.consts, serialized_c) |c, *sc| {
                 switch (c) {
                     .imm => |v| sc.* = .{ .tag = 0, .val_or_len = v.raw() },
-                    .str => |x| sc.* = .{ .tag = 1, .extra1 = @intCast(@intFromEnum(x.enc)), .str_or_offset = try lit_pool.put(alloc, x.bytes) },
+                    .str => |x| sc.* = .{ .tag = 1, .extra1 = @intCast(@backingInt(x.enc)), .str_or_offset = try lit_pool.put(alloc, x.bytes) },
                     .big => |x| {
                         const digits_off = try payload.writeSlice(u64, x.digits);
                         sc.* = .{
@@ -349,10 +349,10 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                         };
                     },
                     .float => |d| sc.* = .{ .tag = 3, .val_or_len = @bitCast(d) },
-                    .encoding => |e| sc.* = .{ .tag = 4, .extra1 = @intCast(@intFromEnum(e)) },
+                    .encoding => |e| sc.* = .{ .tag = 4, .extra1 = @intCast(@backingInt(e)) },
                     .regexp => |x| sc.* = .{
                         .tag = 5,
-                        .extra1 = @intCast(@intFromEnum(x.enc)),
+                        .extra1 = @intCast(@backingInt(x.enc)),
                         .extra2 = @as(u8, @bitCast(x.options)),
                         .str_or_offset = try lit_pool.put(alloc, x.bytes),
                     },
@@ -414,7 +414,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 },
                 .trusted = iseq.meta.trusted,
                 .sealed = iseq.meta.sealed,
-                .lock = @intFromEnum(iseq.meta.lock),
+                .lock = @backingInt(iseq.meta.lock),
                 .locals_escape = iseq.meta.locals_escape,
                 .backref_slot = iseq.meta.backref_slot,
                 .backref_depth = iseq.meta.backref_depth,
@@ -684,17 +684,17 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 const sc = sc_ptr[c_idx];
                 list[c_idx] = switch (sc.tag) {
                     0 => .{ .imm = Value.fromRaw(sc.val_or_len) },
-                    1 => .{ .str = .{ .bytes = strings[sc.str_or_offset], .enc = @enumFromInt(sc.extra1) } },
+                    1 => .{ .str = .{ .bytes = strings[sc.str_or_offset], .enc = @fromBackingInt(@intCast(sc.extra1)) } },
                     2 => blk_big: {
                         const digits_len = sc.val_or_len;
                         const dptr: [*]const u64 = @ptrCast(@alignCast(payload.ptr + sc.str_or_offset));
                         break :blk_big .{ .big = .{ .digits = dptr[0..digits_len], .negative = sc.extra1 != 0 } };
                     },
                     3 => .{ .float = @bitCast(sc.val_or_len) },
-                    4 => .{ .encoding = @enumFromInt(sc.extra1) },
+                    4 => .{ .encoding = @fromBackingInt(@intCast(sc.extra1)) },
                     5 => .{ .regexp = .{
                         .bytes = strings[sc.str_or_offset],
-                        .enc = @enumFromInt(sc.extra1),
+                        .enc = @fromBackingInt(@intCast(sc.extra1)),
                         .options = @bitCast(@as(u8, @truncate(sc.extra2))),
                     } },
                     6 => .{ .class = try resolveSymName(sym_strings, sc.str_or_offset) },
@@ -745,7 +745,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 },
                 .trusted = m.trusted,
                 .sealed = m.sealed,
-                .lock = @enumFromInt(m.lock),
+                .lock = @fromBackingInt(@intCast(m.lock)),
                 .locals_escape = m.locals_escape,
                 .backref_slot = m.backref_slot,
                 .backref_depth = m.backref_depth,
@@ -859,7 +859,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                         if (fstring_enc[idx] == sc.extra1) {
                             break :blk_str fstring_cache.ptr().get(idx);
                         }
-                        const s = try fstring.internBytes(rt, strings[idx], @enumFromInt(sc.extra1));
+                        const s = try fstring.internBytes(rt, strings[idx], @fromBackingInt(@intCast(sc.extra1)));
                         if (fstring_enc[idx] == 0xff) {
                             fstring_enc[idx] = sc.extra1;
                             rt.heap.writeRef(fstring_cache.get(), &fstring_cache.ptr().slice()[idx], s);
@@ -873,10 +873,10 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
                         break :blk_big try RBignum.fromDigits(rt, dptr[0..digits_len], sc.extra1 != 0);
                     },
                     3 => try RFloat.init(rt, @bitCast(sc.val_or_len)),
-                    4 => encoding.REncoding.of(rt, @enumFromInt(sc.extra1)),
+                    4 => encoding.REncoding.of(rt, @fromBackingInt(@intCast(sc.extra1))),
                     5 => blk_re: {
                         if (sc.str_or_offset >= strings.len) return error.CorruptBytecode;
-                        const pat = try rt.newFrozenStringIn(strings[sc.str_or_offset], @enumFromInt(sc.extra1));
+                        const pat = try rt.newFrozenStringIn(strings[sc.str_or_offset], @fromBackingInt(@intCast(sc.extra1)));
                         break :blk_re try RRegexp.init(rt, pat, @bitCast(@as(u8, @truncate(sc.extra2))));
                     },
                     6, 7 => Value.fromSymbolId(try resolveSymId(sym_lut, sc.str_or_offset)),
@@ -988,7 +988,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             .leaf_val = Value.fromRaw(m.leaf_val),
             .trusted = m.trusted,
             .sealed = m.sealed,
-            .lock = @enumFromInt(m.lock),
+            .lock = @fromBackingInt(@intCast(m.lock)),
             .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
         };
 

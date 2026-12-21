@@ -183,7 +183,7 @@ const AddrInfoJob = struct {
     service: ?[*:0]const u8 = null,
     hints: std.c.addrinfo,
     res: ?*std.c.addrinfo = null,
-    err: std.c.EAI = @enumFromInt(0),
+    err: std.c.EAI = @fromBackingInt(@intCast(0)),
     ran: bool = false,
 
     fn create(node: ?[*:0]const u8, service: ?[*:0]const u8, hints: std.c.addrinfo) Error!*AddrInfoJob {
@@ -230,7 +230,7 @@ fn resolveAddrInfo(
         try rt.checkInterruptsBlocking();
         if (!job.ran) continue;
 
-        if (@intFromEnum(job.err) != 0) {
+        if (@backingInt(job.err) != 0) {
             const msg = std.mem.span(std.c.gai_strerror(job.err));
             return raiseResolutionError(rt, job.err, msg);
         }
@@ -373,7 +373,7 @@ pub fn builtinSocketGetnameinfo(rt: *Runtime, sa_val: Value, flags_val: Value) E
     if (flags.NUMERICHOST and flags.NUMERICSERV) {
         var job: NameInfoJob = .init(sa, len, flags);
         NameInfoJob.run(&job.job);
-        if (@intFromEnum(job.err) != 0) {
+        if (@backingInt(job.err) != 0) {
             return raiseResolutionError(rt, job.err, std.mem.span(std.c.gai_strerror(job.err)));
         }
         const h = std.mem.sliceTo(&job.host, 0);
@@ -393,7 +393,7 @@ pub fn builtinSocketGetnameinfo(rt: *Runtime, sa_val: Value, flags_val: Value) E
             defer NameInfoJob.destroy(&job.job);
             try rt.checkInterruptsBlocking();
             if (!job.ran) continue;
-            if (@intFromEnum(job.err) != 0) {
+            if (@backingInt(job.err) != 0) {
                 return raiseResolutionError(rt, job.err, std.mem.span(std.c.gai_strerror(job.err)));
             }
             const h = std.mem.sliceTo(&job.host, 0);
@@ -534,7 +534,7 @@ fn raiseResolutionError(rt: *Runtime, err: std.c.EAI, msg: []const u8) Error {
     const err_id = try rt.intern("SocketError");
     const cls = scope.holdRef(res_cls orelse rt.cObject.cast(RClass).constGet(err_id) orelse rt.eStandardError);
     const s = scope.holdRef(try rt.newString(msg));
-    const code = Value.fromInt(@intCast(@intFromEnum(err)));
+    const code = Value.fromInt(@intCast(@backingInt(err)));
     const new_id = try rt.intern("new");
     const exc = try rt.funcall(cls.get(), new_id, &.{ s.get(), code });
     return rt.raiseException(exc);
@@ -550,7 +550,7 @@ const NameInfoJob = struct {
     host: [1025]u8 = undefined,
     serv: [32]u8 = undefined,
     flags: std.c.NI,
-    err: std.c.EAI = @enumFromInt(0),
+    err: std.c.EAI = @fromBackingInt(@intCast(0)),
     ran: bool = false,
 
     fn init(sa: *const std.c.sockaddr, len: std.c.socklen_t, flags: std.c.NI) NameInfoJob {
@@ -602,7 +602,7 @@ fn formatIpAddrArray(
 
     var num_job: NameInfoJob = .init(sa, len, .{ .NUMERICHOST = true, .NUMERICSERV = true });
     NameInfoJob.run(&num_job.job);
-    if (@intFromEnum(num_job.err) != 0) {
+    if (@backingInt(num_job.err) != 0) {
         return raiseSocketError(rt, std.mem.span(std.c.gai_strerror(num_job.err)));
     }
     const ip_slice = std.mem.sliceTo(&num_job.host, 0);
@@ -622,7 +622,7 @@ fn formatIpAddrArray(
             defer NameInfoJob.destroy(&job.job);
             try rt.checkInterruptsBlocking();
             if (!job.ran) continue;
-            if (@intFromEnum(job.err) == 0) {
+            if (@backingInt(job.err) == 0) {
                 const h = std.mem.sliceTo(&job.host, 0);
                 @memcpy(host_buf[0..h.len], h);
                 host_slice = host_buf[0..h.len];
@@ -733,7 +733,7 @@ fn connectFd(
                     return errno.raise(rt, errno.last(), "getsockopt(2)", null);
                 }
                 if (so_err != 0) {
-                    return errno.raise(rt, @enumFromInt(so_err), "connect(2)", null);
+                    return errno.raise(rt, @fromBackingInt(@intCast(so_err)), "connect(2)", null);
                 }
                 // Re-call connect(2): on Linux this transitions SS_CONNECTING -> SS_CONNECTED
                 // (returning 0), on BSD it returns EISCONN (accepted because `started` is true),
@@ -1730,7 +1730,7 @@ pub fn builtinSocketUnpackSockaddrIn(rt: *Runtime, addr_val: Value) Error!Value 
 
     var job: NameInfoJob = .init(sa, @intCast(bytes.len), .{ .NUMERICHOST = true, .NUMERICSERV = true });
     NameInfoJob.run(&job.job);
-    if (@intFromEnum(job.err) != 0) {
+    if (@backingInt(job.err) != 0) {
         return raiseSocketError(rt, std.mem.span(std.c.gai_strerror(job.err)));
     }
     const ip_slice = std.mem.sliceTo(&job.host, 0);

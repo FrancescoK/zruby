@@ -2813,7 +2813,7 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 // Through `intoHandler`: a pattern Onigmo rejects is a `RegexpError`
                 // a `rescue` around the literal can catch.
-                const enc: ?encoding.Enc = if (x.enc == 0) null else @enumFromInt(x.enc - 1);
+                const enc: ?encoding.Enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1));
                 regs[x.dst] = buildRegexp(self.rt, regs[x.src], x.options, enc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     continue :vm v.step(publish, pc);
@@ -5502,7 +5502,7 @@ const Pools = struct {
                 .rhs = try p.reg(x.rhs),
             }),
             .dup => |x| @bitCast(Dup{ .op = .dup, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .layout = x.layout }),
-            .toregexp => |x| @bitCast(ToRegexp{ .op = .toregexp, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .options = x.options, .enc = if (x.enc) |e| @as(u8, @intFromEnum(e)) + 1 else 0 }),
+            .toregexp => |x| @bitCast(ToRegexp{ .op = .toregexp, .dst = try p.reg(x.dst), .src = try p.reg(x.src), .options = x.options, .enc = if (x.enc) |e| @as(u8, @backingInt(e)) + 1 else 0 }),
             .ldrsym => |x| @bitCast(Sym{
                 .op = .ldrsym,
                 .dst = try p.reg(x.dst),
@@ -6460,7 +6460,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .ldrimm => |x| .{ .ldrimm = .{ .dst = x.dst, .val = try immediateAt(iseq, x.k) } },
         .ldri => |x| .{ .ldrimm = .{ .dst = x.dst, .val = .{ .imm = x.value() } } },
         .dup => |x| .{ .dup = .{ .dst = x.dst, .src = x.src, .layout = x.layout } },
-        .toregexp => |x| .{ .toregexp = .{ .dst = x.dst, .src = x.src, .options = x.options, .enc = if (x.enc == 0) null else @enumFromInt(x.enc - 1) } },
+        .toregexp => |x| .{ .toregexp = .{ .dst = x.dst, .src = x.src, .options = x.options, .enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1)) } },
         .anytostring => |x| .{ .anytostring = .{ .dst = x.dst, .recv = x.recv, .str = x.str } },
         .concatstring => |x| .{ .concatstring = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs } },
         .ldrsym => |x| .{ .ldrsym = .{ .dst = x.dst, .name = try symbolAt(rt, iseq, x.sym) } },

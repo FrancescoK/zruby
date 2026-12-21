@@ -10,6 +10,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fmt:
+    name: zig fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.18.0-dev.1813+f034c7617
+      - run: zig fmt --check build.zig build.zig.zon src tool
+
   test:
     name: test (${{ matrix.os == 'macos-latest' && 'macOS ' || '' }}${{ matrix.build }})
     runs-on: ${{ matrix.os }}

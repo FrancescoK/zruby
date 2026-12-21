@@ -109,13 +109,13 @@ pub fn builtinModifyTermios(rt: *Runtime, bytes_val: Value, op_val: Value, a: Va
             t.lflag.IEXTEN = false;
             t.cflag.CSIZE = .CS8;
             t.cflag.PARENB = false;
-            t.cc[@intFromEnum(std.posix.V.MIN)] = 1;
-            t.cc[@intFromEnum(std.posix.V.TIME)] = 0;
+            t.cc[@backingInt(std.posix.V.MIN)] = 1;
+            t.cc[@backingInt(std.posix.V.TIME)] = 0;
 
             const vmin = a.toInt();
-            if (vmin >= 0) t.cc[@intFromEnum(std.posix.V.MIN)] = @intCast(@min(vmin, 255));
+            if (vmin >= 0) t.cc[@backingInt(std.posix.V.MIN)] = @intCast(@min(vmin, 255));
             const vtime = b.toInt();
-            if (vtime >= 0) t.cc[@intFromEnum(std.posix.V.TIME)] = @intCast(@min(vtime, 255));
+            if (vtime >= 0) t.cc[@backingInt(std.posix.V.TIME)] = @intCast(@min(vtime, 255));
             if (c.isTruthy()) {
                 t.iflag.BRKINT = true;
                 t.lflag.ISIG = true;
@@ -150,14 +150,14 @@ pub fn builtinModifyTermios(rt: *Runtime, bytes_val: Value, op_val: Value, a: Va
             return termiosToString(rt, &t);
         },
         3 => return Value.fromBool(t.lflag.ECHO),
-        4 => return Value.fromInt(t.cc[@intFromEnum(std.posix.V.MIN)]),
+        4 => return Value.fromInt(t.cc[@backingInt(std.posix.V.MIN)]),
         5 => {
-            t.cc[@intFromEnum(std.posix.V.MIN)] = @intCast(@min(@max(a.toInt(), 0), 255));
+            t.cc[@backingInt(std.posix.V.MIN)] = @intCast(@min(@max(a.toInt(), 0), 255));
             return termiosToString(rt, &t);
         },
-        6 => return Value.fromInt(t.cc[@intFromEnum(std.posix.V.TIME)]),
+        6 => return Value.fromInt(t.cc[@backingInt(std.posix.V.TIME)]),
         7 => {
-            t.cc[@intFromEnum(std.posix.V.TIME)] = @intCast(@min(@max(a.toInt(), 0), 255));
+            t.cc[@backingInt(std.posix.V.TIME)] = @intCast(@min(@max(a.toInt(), 0), 255));
             return termiosToString(rt, &t);
         },
         else => return rt.raiseWith(rt.eArgumentError, "invalid console mode op"),

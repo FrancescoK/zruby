@@ -1175,7 +1175,7 @@ pub const Compiler = struct {
             const target_insn = recv_op orelse try scope.pushLoadNil();
             const sym = try scope.pushLoadSymbol(method_name);
             const is_sing = if (recv_op != null) try scope.pushLoadTrue() else try scope.pushLoadFalse();
-            const lock_insn = try scope.pushLoadi(@intFromEnum(m_lock));
+            const lock_insn = try scope.pushLoadi(@backingInt(m_lock));
             const ret_atoms = if (m_ret) |r| try scope.pushLoadi(@intCast(r.atoms.toBits())) else try scope.pushLoadNil();
             const ret_path = if (m_ret) |r|
                 (if (r.class) |p| try scope.pushLoadString(p, .utf_8) else try scope.pushLoadNil())
@@ -8657,7 +8657,6 @@ test "numbered parameters bind _1.._9 in blocks and lambdas" {
         \\[[[[:req, :_1]], [[:req, :_1], [:req, :_2]], [[:opt, :_1]], [[:opt, :_1], [:opt, :_2]], [[:req, :_1]], [[:opt, :_1]]], [1, 2, 9], ["a", ["a", nil], ["a", "b"], [1, 2], 30], [1, 2, 3, 4, 5, 6, 7, 8, 9], [:b9], [:_1, :_2], [true, true, false], [10, 20], ["numbered parameter '_1' is not a local variable", "numbered parameter '_1' is not a local variable", "numbered parameter '_1' is not a local variable", "implicit parameter '_3' is not defined for binding", "'a' is not an implicit parameter", "1 is not a symbol nor a string"], [true, true, true, true, true, true], 99, "local-variable"]
     , v.cast(RString).slice());
 }
-
 
 test "it binds a block's one implicit parameter" {
     const Process = @import("../process.zig").Process;
