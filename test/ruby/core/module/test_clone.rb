@@ -20,6 +20,9 @@ class TestModuleClone < ZRuby::TestCase
     end
   end
 
+  module RefinedHost
+  end
+
   class Base
     def self.base_class_method
       :base
@@ -197,8 +200,7 @@ class TestModuleClone < ZRuby::TestCase
   end
 
   def test_refinement_dup_and_clone_preserve_target_and_defined_at
-    mod = Module.new
-    ref = mod.module_eval do
+    ref = RefinedHost.module_eval do
       refine Integer do
         def / other
           :refined
@@ -208,7 +210,7 @@ class TestModuleClone < ZRuby::TestCase
 
     duped = ref.dup
     cloned = ref.clone
-    expected = "#<refinement:Integer@#{mod.inspect}>"
+    expected = "#<refinement:Integer@#{RefinedHost.inspect}>"
 
     assert_equal Refinement, duped.class
     assert_equal Integer, duped.target
@@ -220,6 +222,17 @@ class TestModuleClone < ZRuby::TestCase
     assert_equal Integer, cloned.target
     assert_equal expected, cloned.inspect
     assert_equal expected, cloned.to_s
+
+    anon_ref = Module.new.module_eval do
+      refine Integer do
+        def / other
+          :refined
+        end
+      end
+    end
+    anon_pattern = /\A#<refinement:Integer@#<Module:0x[0-9a-f]+>>\z/
+    assert_match anon_pattern, anon_ref.dup.inspect
+    assert_match anon_pattern, anon_ref.clone.inspect
   end
 
 end
