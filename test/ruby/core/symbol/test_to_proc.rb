@@ -24,6 +24,14 @@ class TestSymbolToProc < ZRuby::TestCase
     def respond_to_missing? name, include_private = false
       name == :ghost || super
     end
+
+    protected def prot_arg x
+      x
+    end
+
+    private def priv_arg x
+      x
+    end
   end
 
   module RefMod
@@ -130,6 +138,14 @@ class TestSymbolToProc < ZRuby::TestCase
     assert_equal 4, [10, 4, 2].reduce(&sym2)
     assert_equal "cba", sym1.to_proc.call("abc")
     assert_equal 7, sym2.to_proc.call(10, 3)
+  end
+
+  def test_fast_paths_reject_private_and_protected_methods
+    box = Box.new(1)
+    assert_raise(NoMethodError) { [box, 1].reduce(&:priv_arg) }
+    assert_raise(NoMethodError) { [box, 1].reduce(&:prot_arg) }
+    assert_raise(NoMethodError) { :priv_arg.to_proc.call(box, 1) }
+    assert_raise(NoMethodError) { :prot_arg.to_proc.call(box, 1) }
   end
 
   def test_ractor_runs_symbol_to_proc_fast_paths
