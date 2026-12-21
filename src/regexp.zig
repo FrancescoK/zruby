@@ -1167,6 +1167,7 @@ pub fn subst(rt: *Runtime, recv: Value, pattern: Value, repl: Value, global: boo
     const scope = rt.newScope();
     defer scope.release();
     const args = [_]handle.Ref{ scope.holdRef(recv), scope.holdRef(pattern), scope.holdRef(repl) };
+    if (isRegexp(args[1].get())) try RRegexp.warnHistoricalBinary(rt, args[1], args[0]);
     while (true) {
         if (try substOnce(rt, args[0].get(), args[1].get(), args[2].get(), global)) |v| return v;
         try rt.checkInterrupts();
@@ -1329,6 +1330,7 @@ pub fn scan(rt: *Runtime, recv: Value, pattern: Value) Error!Value {
     defer scope.release();
     const recv_h = scope.holdRef(recv);
     const pattern_h = scope.holdRef(pattern);
+    if (isRegexp(pattern_h.get())) try RRegexp.warnHistoricalBinary(rt, pattern_h, recv_h);
     while (true) {
         if (try scanOnce(rt, recv_h.get(), pattern_h.get())) |v| return v;
         try rt.checkInterrupts();
@@ -1414,6 +1416,7 @@ pub fn split(rt: *Runtime, recv_in: Value, pattern_in: Value, limit: i64) Error!
     if (isAwkPattern(pattern_in)) {
         try awkSplit(rt, &found, recv_in.cast(RString).slice(), limit);
     } else {
+        if (isRegexp(pattern_h.get())) try RRegexp.warnHistoricalBinary(rt, pattern_h, recv_h);
         while (!try patternSplit(rt, &found, recv_h.get(), pattern_h.get(), limit)) {
             found.clearRetainingCapacity();
             try rt.checkInterrupts();

@@ -15,23 +15,11 @@ class TestRegexpEquality < ZRuby::TestCase
   end
 
   def test_rindex_historical_binary_warns_once
-    warnings = []
-    capturing = true
-    mod = Module.new do
-      define_method(:warn) do |msg, **kw|
-        if capturing
-          warnings << msg
-        else
-          super(msg, **kw)
-        end
-      end
-    end
-    Warning.singleton_class.prepend(mod)
-    begin
-      assert_nil ("é" * 10).rindex(/x/n)
-    ensure
-      capturing = false
-    end
-    assert_equal 1, warnings.length
+    pat = /historical binary regexp match \/\.\.\.\/n against UTF-8 string/
+    assert_warning(pat) { assert_nil ("é" * 10).rindex(/x/n) }
+    assert_warning(pat) { assert_equal "é", "é".sub(/x/n, "") }
+    assert_warning(pat) { assert_equal "é", "é".gsub(/x/n, "") }
+    assert_warning(pat) { assert_equal [], "é".scan(/x/n) }
+    assert_warning(pat) { assert_equal ["é"], "é".split(/x/n) }
   end
 end

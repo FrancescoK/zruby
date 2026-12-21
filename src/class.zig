@@ -892,15 +892,19 @@ pub const RClass = extern struct {
     }
 
     fn autoloadName(rt: *Runtime, name: Value) Error!SymbolId {
-        const id = if (name.isSymbol())
-            name.toSymbolId()
-        else if (name.isString())
-            try rt.intern(name.cast(RString).slice())
-        else
-            return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
-        const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
-        return id;
+        if (name.isSymbol()) {
+            const id = name.toSymbolId();
+            const str = rt.shared.symbols.nameOf(id);
+            if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{str});
+            return id;
+        }
+        if (name.isString()) {
+            const bytes = name.cast(RString).slice();
+            const enc = name.encodingIndex();
+            if (!isConstName(bytes, enc)) return rt.raisef(rt.eNameError, "autoload must be constant name: {s}", .{bytes});
+            return rt.internWithEncoding(bytes, enc);
+        }
+        return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(name)});
     }
 
     pub fn primitiveModDup(rt: *Runtime, self: Value) Error!Value {
@@ -1181,10 +1185,7 @@ pub const RClass = extern struct {
         const scope = rt.newScope();
         defer scope.release();
         const mod = scope.holdRef(recv);
-        const id = try rt.nameArgToId(name);
-        if (!isConstName(rt.id2name(id), rt.symbolEncoding(id))) {
-            return rt.raisef(rt.eNameError, "'{s}' is not allowed as a constant variable name", .{rt.id2name(id)});
-        }
+        const id = try constNameArg(rt, name, "'{s}' is not allowed as a constant variable name");
         try rt.checkConstOwner(mod.get());
         const entry = mod.get().cast(RClass).constLookupEntry(id) orelse {
             var buf: [128]u8 = undefined;
@@ -1938,15 +1939,42 @@ pub const RClass = extern struct {
         return mod.get();
     }
 
+    fn constNameArg(rt: *Runtime, v: Value, comptime fmt: []const u8) Error!SymbolId {
+        if (v.isSymbol()) {
+            const id = v.toSymbolId();
+            const str = rt.shared.symbols.nameOf(id);
+            if (!isConstName(str, rt.symbolEncoding(id))) return rt.raisef(rt.eNameError, fmt, .{str});
+            return id;
+        }
+        const scope = rt.newScope();
+        defer scope.release();
+        const s = scope.holdRef(v);
+        if (!s.get().isString()) {
+            const id_to_str = try rt.intern("to_str");
+            if (try object.RObject.checkRespondTo(rt, s.get(), Value.fromSymbolId(id_to_str))) {
+                const res = try rt.dispatch(id_to_str, s.get(), &.{});
+                if (!res.isString()) {
+                    const obj_cls = rt.nameOfClassOf(s.get());
+                    return rt.raisef(rt.eTypeError, "can't convert {s} into String ({s}#to_str gives {s})", .{ obj_cls, obj_cls, rt.nameOfClassOf(res) });
+                }
+                s.set(res);
+            } else {
+                return rt.raisef(rt.eTypeError, "{s} is not a symbol nor a string", .{rt.nameOfClassOf(s.get())});
+            }
+        }
+        const bytes = s.get().cast(RString).slice();
+        const enc = s.get().encodingIndex();
+        if (!isConstName(bytes, enc)) return rt.raisef(rt.eNameError, fmt, .{bytes});
+        return rt.internDynamicWithEncoding(bytes, enc);
+    }
+
     fn modConstSet(rt: *Runtime, recv: Value, name: Value, value: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         // Held across the intern, which can allocate.
         const mod = scope.holdRef(recv);
         const val = scope.holdRef(value);
-        const id = try rt.nameArgToId(name);
-        const str = rt.shared.symbols.nameOf(id);
-        if (!isConstName(str, rt.symbolEncoding(id))) return wrongConstName(rt, str);
+        const id = try constNameArg(rt, name, "wrong constant name {s}");
         try rt.constAssign(mod.get(), id, val.get(), null);
         return val.get();
     }

@@ -10,7 +10,6 @@ const RString = @import("string.zig").RString;
 const bignum = @import("bignum.zig");
 const RNumeric = @import("numeric.zig").RNumeric;
 const RArray = @import("array.zig").RArray;
-const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RBlock = @import("method.zig").RBlock;
 const CallInfo = @import("iseq.zig").CallInfo;
 const runtime = @import("runtime.zig");
@@ -1422,23 +1421,17 @@ pub fn primKwsplatMerge(rt: *Runtime, dst_arg: Value, src_arg: Value) Error!Valu
     const src = scope.hold(RHash, src_arg);
 
     // Any other key may allocate or run Ruby on insert (`hash`/`eql?`), which a live
-    // table walk cannot survive, so snapshot the pairs into an ArrayBuffer first.
+    // table walk cannot survive, so copy `dst` without re-hashing and walk `src`
+    // through the modification-checked entry cursor.
     if (!dst.ptr().allSymbolKeys() or !src.ptr().allSymbolKeys()) {
-        const total = dst.ptr().size() + src.ptr().size();
-        const pairs = scope.hold(ArrayBuffer, try ArrayBuffer.init(rt, total * 2));
-        for ([_]*RHash{ dst.ptr(), src.ptr() }) |from| {
-            var it = from.iterator();
-            while (it.next() catch unreachable) |pair| {
-                pairs.ptr().push(rt.heap, pair.key);
-                pairs.ptr().push(rt.heap, pair.value);
-            }
-        }
-        const out = scope.hold(RHash, try RHash.init(rt, total, rt.cHash));
+        const out = scope.hold(RHash, try RHash.copy(rt, dst.get(), rt.cHash));
+        const bound = src.ptr().entryBound();
+        const rev = src.ptr().rebuilds();
         var i: usize = 0;
-        while (i < pairs.ptr().len) : (i += 2) {
-            const k = pairs.ptr().get(i);
-            const v = pairs.ptr().get(i + 1);
-            try out.ptr().put(rt, k, v);
+        while (src.ptr().nextLiveEntry(i, bound, rev) catch return RHash.raiseModified(rt)) |at| {
+            i = at + 1;
+            const e = src.ptr().entryAt(at).?;
+            try out.ptr().put(rt, e.key, e.value);
         }
         return out.get();
     }
