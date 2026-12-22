@@ -2133,7 +2133,13 @@ pub const Runtime = struct {
     /// Every reference the caller handed in is held: the def allocation can move the
     /// class, the entry allocation can move the def, and the table insert can move
     /// the entry.
-    pub fn defineEntry(self: *Runtime, class: Value, id: SymbolId, spec: DefSpec, visibility: RMethod.Visibility) !void {
+    pub fn defineEntry(self: *Runtime, class: Value, id: SymbolId, spec: DefSpec, requested: RMethod.Visibility) !void {
+        const visibility: RMethod.Visibility = if (spec == .zsuper or class.cast(RClass).attached != Value.absent)
+            requested
+        else switch (id) {
+            .initialize, .initialize_copy, .initialize_clone, .initialize_dup, .@"respond_to_missing?" => .private,
+            else => requested,
+        };
         // A visibility change keeps the body, and natives are only defined from Zig.
         switch (spec) {
             .zsuper, .native, .cext, .frame_special => {},
@@ -2456,10 +2462,7 @@ pub const Runtime = struct {
 
         if (target.isFrozen()) return self.raiseFrozen(target);
 
-        const visibility = if (id == .initialize)
-            .private
-        else
-            cref.cast(RCRef).visibility;
+        const visibility = cref.cast(RCRef).visibility;
 
         const is_mod_func = cref.cast(RCRef).is_module_func;
         if (is_mod_func) {

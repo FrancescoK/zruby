@@ -83,6 +83,9 @@ pub const SymbolId = enum(u32) {
     class_eval,
     ruby2_keywords,
     initialize_clone,
+    initialize_copy,
+    initialize_dup,
+    @"respond_to_missing?",
 
     // Implicit `it` parameter
     it,
@@ -99,7 +102,7 @@ pub const SymbolId = enum(u32) {
     // Virtual globals (no slot in `shared.global_variables`)
     // Last, so only the first needs a value: it carries the global kind, and the
     // rest count up from it. The number is how many names come before.
-    @"$!" = global_kind_bits | 24,
+    @"$!" = global_kind_bits | 27,
     @"$@",
     @"$~",
     @"$&",
