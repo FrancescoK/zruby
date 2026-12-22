@@ -331,7 +331,7 @@ module Enumerable
       n = Primitive.coerce_to(n, :long)
       ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
       return [] if n == 0
-      sorted = block_given? ? sort_items { |a, b| yield a, b } : sort_items
+      sorted = block_given? ? __sort_items { |a, b| yield a, b } : __sort_items
       return sorted.reverse.first(n)
     end
     best = nil
@@ -369,7 +369,7 @@ module Enumerable
       n = Primitive.coerce_to(n, :long)
       ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
       return [] if n == 0
-      sorted = block_given? ? sort_items { |a, b| yield a, b } : sort_items
+      sorted = block_given? ? __sort_items { |a, b| yield a, b } : __sort_items
       return sorted.first(n)
     end
     best = nil
@@ -438,7 +438,7 @@ module Enumerable
   #: (?Integer?) ?{ (untyped) -> untyped } -> (untyped | Enumerator)
   def min_by n = nil
     return to_enum(:min_by, n) { enum_size } unless block_given?
-    return sort_items_by { |x| yield x }.first(n) unless n.nil?
+    return __sort_items_by { |x| yield x }.first(n) unless n.nil?
     best = nil
     best_key = nil
     seen = false
@@ -458,7 +458,7 @@ module Enumerable
   #: (?Integer?) ?{ (untyped) -> untyped } -> (untyped | Enumerator)
   def max_by n = nil
     return to_enum(:max_by, n) { enum_size } unless block_given?
-    return sort_items_by { |x| yield x }.reverse.first(n) unless n.nil?
+    return __sort_items_by { |x| yield x }.reverse.first(n) unless n.nil?
     best = nil
     best_key = nil
     seen = false
@@ -510,13 +510,13 @@ module Enumerable
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
   def sort_by &block
     return to_enum(:sort_by) { enum_size } unless block_given?
-    sort_items_by(&block)
+    __sort_items_by(&block)
   end
 
   # @frozen
   #: () ?{ (untyped, untyped) -> Integer } -> Array
   def sort &block
-    sort_items(&block)
+    __sort_items(&block)
   end
 
   # @frozen
@@ -642,7 +642,7 @@ module Enumerable
   # `sort` for the methods here that sort, so a class's own `sort` doesn't change them.
   # @frozen
   #: () ?{ (untyped, untyped) -> untyped } -> Array
-  def sort_items &block
+  def __sort_items &block
     vals = []
     each do |item, argc|
       Primitive.pack_args
@@ -654,7 +654,7 @@ module Enumerable
   # The same for `sort_by`.
   # @frozen
   #: () { (untyped) -> untyped } -> Array
-  def sort_items_by
+  def __sort_items_by
     if Primitive.rb_builtin_is_array(self) && Primitive.rb_builtin_method_p(self, ::Array, :each)
       a_keys = []
       a_vals = []
