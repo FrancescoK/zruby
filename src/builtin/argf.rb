@@ -4,34 +4,40 @@ argf_class = Class.new do
   include Enumerable
 
   # @frozen
+  #: (*untyped) -> void
   def initialize *argv
     __init_state argv, false
   end
 
   # @frozen
+  #: () -> Array[untyped]
   def argv
     @argv
   end
 
   # @frozen
+  #: () -> String
   def to_s
     "ARGF"
   end
   alias inspect to_s
 
   # @frozen
+  #: () -> untyped
   def file
     __next_argv
     @file || $stdin
   end
 
   # @frozen
+  #: () -> untyped
   def to_io
     __next_argv
     @file || $stdin
   end
 
   # @frozen
+  #: () -> String
   def filename
     __next_argv
     @filename || +"-"
@@ -39,6 +45,7 @@ argf_class = Class.new do
   alias path filename
 
   # @frozen
+  #: () -> Integer
   def fileno
     f = __require_open_stream("no stream")
     f.fileno
@@ -46,11 +53,13 @@ argf_class = Class.new do
   alias to_i fileno
 
   # @frozen
+  #: () -> Integer
   def lineno
     @lineno
   end
 
   # @frozen
+  #: (untyped) -> untyped
   def lineno= n
     val = Primitive.coerce_to(n, :long)
     @lineno = val
@@ -59,6 +68,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> Integer
   def pos
     f = __require_open_stream("no stream to tell")
     f.pos
@@ -66,18 +76,21 @@ argf_class = Class.new do
   alias tell pos
 
   # @frozen
+  #: (untyped) -> untyped
   def pos= offset
     f = __require_open_stream("no stream to set position")
     f.pos = offset
   end
 
   # @frozen
+  #: (untyped, ?untyped) -> Integer
   def seek amount, whence = IO::SEEK_SET
     f = __require_open_stream("no stream to seek")
     f.seek amount, whence
   end
 
   # @frozen
+  #: () -> Integer
   def rewind
     f = __require_open_stream("no stream to rewind")
     @lineno -= f.lineno
@@ -85,12 +98,14 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> self
   def skip
     __advance_to_next if @init_p && @next_p == 0
     self
   end
 
   # @frozen
+  #: () -> self
   def close
     __next_argv if !@init_p && !@argv.empty?
     if @init_p && @next_p == 0 && @file
@@ -102,6 +117,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> bool
   def closed?
     __next_argv if @init_p || !@argv.empty?
     return false unless @file
@@ -109,6 +125,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> bool
   def eof?
     __next_argv
     raise IOError, "closed stream" unless @file
@@ -117,6 +134,7 @@ argf_class = Class.new do
   alias eof eof?
 
   # @frozen
+  #: () -> self
   def binmode
     @binmode = true
     @ext_enc = Encoding::BINARY
@@ -128,6 +146,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> bool
   def binmode?
     return true if @binmode
     return @file.binmode? if @file && !@file.closed?
@@ -135,6 +154,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (*untyped, **untyped) -> self
   def set_encoding *args, **opts
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 1..2)" if args.empty? || args.size > 2
     ext, int = __parse_encoding_args(args)
@@ -150,6 +170,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> Encoding?
   def external_encoding
     return @file.external_encoding if @file && !@file.closed?
     return @ext_enc if @ext_enc
@@ -157,6 +178,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> Encoding?
   def internal_encoding
     return @file.internal_encoding if @file && !@file.closed?
     return @int_enc if @enc_args || @binmode
@@ -164,11 +186,13 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> String?
   def inplace_mode
     @global ? $-i : @inplace_mode
   end
 
   # @frozen
+  #: (untyped) -> untyped
   def inplace_mode= ext
     val = ext ? Primitive.coerce_to(ext, :str) : nil
     if @global
@@ -180,37 +204,44 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> IO
   def to_write_io
     raise IOError, "not opened for writing" unless @inplace_out
     @inplace_out
   end
 
   # @frozen
+  #: (*untyped) -> Integer
   def write *args
     to_write_io.write(*args)
   end
 
   # @frozen
+  #: (*untyped) -> nil
   def puts *args
     to_write_io.puts(*args)
   end
 
   # @frozen
+  #: (*untyped) -> nil
   def print *args
     to_write_io.print(*args)
   end
 
   # @frozen
+  #: (*untyped) -> nil
   def printf *args
     to_write_io.printf(*args)
   end
 
   # @frozen
+  #: (untyped) -> untyped
   def putc obj
     to_write_io.putc obj
   end
 
   # @frozen
+  #: (*untyped, **untyped) -> String?
   def gets *args, **opts
     while __next_argv
       line = opts.empty? ? @file.gets(*args) : @file.gets(*args, **opts)
@@ -226,6 +257,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (*untyped, **untyped) -> String
   def readline *args, **opts
     line = opts.empty? ? gets(*args) : gets(*args, **opts)
     raise EOFError, "end of file reached" if line.nil?
@@ -233,6 +265,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (*untyped, **untyped) -> Array[String]
   def readlines *args, **opts
     lines = []
     while (line = opts.empty? ? gets(*args) : gets(*args, **opts))
@@ -243,6 +276,7 @@ argf_class = Class.new do
   alias to_a readlines
 
   # @frozen
+  #: () -> String?
   def getc
     while __next_argv
       c = @file.getc
@@ -256,6 +290,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> String
   def readchar
     c = getc
     raise EOFError, "end of file reached" if c.nil?
@@ -263,6 +298,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> Integer?
   def getbyte
     while __next_argv
       b = @file.getbyte
@@ -276,6 +312,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> Integer
   def readbyte
     b = getbyte
     raise EOFError, "end of file reached" if b.nil?
@@ -283,6 +320,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (?untyped, ?untyped) -> String?
   def read length = nil, outbuf = nil
     len = nil
     unless length.nil?
@@ -330,6 +368,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (untyped, ?untyped) -> String
   def readpartial maxlen, outbuf = nil
     len = Primitive.coerce_to(maxlen, :long)
     raise ArgumentError, "negative length #{len} given" if len < 0
@@ -349,6 +388,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (untyped, ?untyped, ?exception: bool) -> (String | Symbol | nil)
   def read_nonblock maxlen, outbuf = nil, exception: true
     unless true.equal?(exception) || false.equal?(exception)
       raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
@@ -380,6 +420,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (*untyped, **untyped) ?{ (String) -> void } -> untyped
   def each_line *args, **opts
     return enum_for(__callee__, *args, **opts) unless block_given?
     while (line = opts.empty? ? gets(*args) : gets(*args, **opts))
@@ -390,6 +431,7 @@ argf_class = Class.new do
   alias each each_line
 
   # @frozen
+  #: () ?{ (Integer) -> void } -> untyped
   def each_byte
     return enum_for(:each_byte) unless block_given?
     while (b = getbyte)
@@ -399,6 +441,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () ?{ (String) -> void } -> untyped
   def each_char
     return enum_for(:each_char) unless block_given?
     while (c = getc)
@@ -408,6 +451,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () ?{ (Integer) -> void } -> untyped
   def each_codepoint
     return enum_for(:each_codepoint) unless block_given?
     while (c = getc)
@@ -417,6 +461,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (untyped, bool) -> nil
   def __init_state argv, global
     @argv = argv
     @global = global
@@ -435,11 +480,13 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (untyped) -> bool
   def __stdin_io? io
     io.equal?($stdin) || io.equal?(STDIN)
   end
 
   # @frozen
+  #: (String) -> untyped
   def __require_open_stream msg
     raise ArgumentError, msg unless __next_argv
     raise ArgumentError, msg if @file.closed?
@@ -447,6 +494,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (Array[untyped]) -> Array[untyped]
   def __parse_encoding_args args
     first = args[0]
     if args.size == 1
@@ -482,6 +530,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> nil
   def __finish_inplace
     if @inplace_out
       @inplace_out.close unless @inplace_out.closed?
@@ -494,6 +543,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> untyped
   def __advance_to_next
     @file.close if @file && !__stdin_io?(@file) && !@file.closed?
     __finish_inplace
@@ -501,6 +551,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (untyped) -> untyped
   def __apply_stream_modes io
     io.binmode if @binmode
     if @enc_args
@@ -510,6 +561,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> untyped
   def __open_stdin
     @filename = +"-"
     @file = $stdin
@@ -518,6 +570,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: (String) -> untyped
   def __open_file fn
     mode_str = @binmode ? "rb" : "r"
     ext = inplace_mode
@@ -551,6 +604,7 @@ argf_class = Class.new do
   end
 
   # @frozen
+  #: () -> bool
   def __next_argv
     return true if @next_p == 0
 
@@ -594,6 +648,7 @@ end
 
 class << argf_class
   # @frozen
+  #: () -> String
   def to_s
     "ARGF.class"
   end
