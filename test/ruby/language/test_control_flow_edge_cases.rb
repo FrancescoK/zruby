@@ -107,4 +107,43 @@ _H
       RUBY
     end
   end
+
+  def yield_chain n
+    return proc { yield } if n == 0
+    yield_chain(n - 1) { yield + 1 }
+  end
+
+  def test_proc_over_a_deep_chain_of_yielded_blocks
+    assert_equal 1000, yield_chain(1000) { 0 }.call
+  end
+
+  def gather_rest *a
+    a.size
+  end
+
+  # ZRuby caps how many arguments a call can take, where CRuby takes any number.
+  def test_splat_wider_than_a_call_raises_system_stack_error
+    assert_equal 30_000, gather_rest(*Array.new(30_000, 1))
+    wide = begin
+      gather_rest(*Array.new(70_000, 1))
+    rescue SystemStackError
+      :too_wide
+    end
+    assert [70_000, :too_wide].include?(wide)
+  end
+
+  def test_return_and_break_out_of_a_ractor_body_raise_local_jump_error
+    r = Ractor.new { 3.times { return 1 } }
+    err = assert_raise(Ractor::RemoteError) { r.value }
+    assert_instance_of LocalJumpError, err.cause
+    assert_equal "unexpected return", err.cause.message
+
+    r = Ractor.new { return 1 }
+    err = assert_raise(Ractor::RemoteError) { r.value }
+    assert_instance_of LocalJumpError, err.cause
+
+    r = Ractor.new { proc { break 1 }.call }
+    err = assert_raise(Ractor::RemoteError) { r.value }
+    assert_equal "break from proc-closure", err.cause.message
+  end
 end

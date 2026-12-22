@@ -565,6 +565,7 @@ pub const VM = struct {
     }
 
     fn liveEnvBase(self: *VM, env: Value, from_fp: usize) ?usize {
+        if (!env.isHeapObject()) return null;
         var f = from_fp;
         while (true) {
             if (self.ec.stack[f + frame_env] == env) return f + frame_header_len;
@@ -1150,6 +1151,7 @@ pub const VM = struct {
                 if (total < lead + post) {
                     return vm.rt.raiseArityAtLeast(total, lead + post);
                 }
+                if (total + 1 > FrameCall.max_argc) return vm.overflow();
                 const Src = struct {
                     vm: *VM,
                     prefix: usize,
@@ -2128,16 +2130,31 @@ pub const VM = struct {
 
     /// A block that outlives its frame takes every env it reaches with it: the outer
     /// levels it reads through, and the creator's block a `yield` inside it calls.
+    /// Yielded blocks chain as deep as the recursion that made them, so they wait in
+    /// an Array rather than on the handle stack. A proc was walked when it was made.
     fn escapeBlockEnvs(self: *VM, blk_in: Value) RtError!void {
         const scope = self.rt.newScope();
         defer scope.release();
         const blk = scope.holdRef(blk_in);
-        try self.escapeChain(blk.get());
-        while (blk.get().isLayout(.block)) {
-            const yielded = blk.get().cast(RBlock).block;
-            if (yielded.isLayout(.block)) try self.escapeBlockEnvs(yielded);
-            const next = self.outerLevel(blk.get()) orelse return;
-            blk.set(next.code);
+        const pending = scope.hold(RArray, .qnil);
+        while (true) {
+            try self.escapeChain(blk.get());
+            while (blk.get().isLayout(.block)) {
+                const yielded = blk.get().cast(RBlock).block;
+                if (yielded.isLayout(.block) and !yielded.cast(RBlock).isProc()) {
+                    // `yielded` is re-read from `blk` after the Array's allocation.
+                    if (pending.get().isNil()) {
+                        pending.set(try RArray.init(self.rt, 4, self.rt.cArray));
+                        try pending.ptr().push(self.rt, blk.get().cast(RBlock).block);
+                    } else try pending.ptr().push(self.rt, yielded);
+                }
+                const next = self.outerLevel(blk.get()) orelse break;
+                blk.set(next.code);
+            }
+            if (pending.get().isNil()) return;
+            const top = pending.ptr().pop();
+            if (top.isNil()) return;
+            blk.set(top);
         }
     }
 
@@ -4065,6 +4082,10 @@ pub const VM = struct {
                         if (ep.isFixnum()) {
                             env = @intCast(ep.toInt());
                             running = self.ec.stack[env.? - frame_header_len + frame_method];
+                        } else if (!ep.isHeapObject()) {
+                            // An isolated block (a Ractor body) has no frame to return to.
+                            env = null;
+                            break;
                         } else if (self.liveEnvBase(ep, fp)) |b| {
                             // A block turned into a value has its env on the heap; the
                             // frame still running it points there too.
