@@ -4529,7 +4529,14 @@ fn compileScopeOptions(allocator: std.mem.Allocator, file: []const u8, code: []c
     cc.builtin_table = opts.builtin_table;
     cc.is_builtin = opts.is_builtin;
     cc.sealed = opts.sealed;
-    return try cc.compile(&scope_node, null);
+    return cc.compile(&scope_node, null) catch |err| {
+        // The build tools compile `lib/` through here, with no runtime to raise in:
+        // stderr is the only place a message can go. Tests assert on the error.
+        if (!@import("builtin").is_test) {
+            if (cc.errorMessage(err)) |msg| std.debug.print("{s}\n", .{msg});
+        }
+        return err;
+    };
 }
 
 // Build a call-arg list the way compiler.zig does: the ArrayList is handed to

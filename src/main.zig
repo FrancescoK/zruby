@@ -413,7 +413,7 @@ fn runCompile(io: std.Io, gpa: std.mem.Allocator, environ: std.process.Environ, 
 fn compileCFGOrExit(io: std.Io, proc: *Process, alloc: std.mem.Allocator, src: []const u8, path: []const u8, record_passes: bool) !*Function {
     var message: ?[]const u8 = null;
     return proc.compileCFGReporting(alloc, src, path, &message, record_passes) catch |err| switch (err) {
-        error.SyntaxError, error.TypeError => {
+        error.SyntaxError, error.TypeError, error.NotImplementedError => {
             var ebuf: [512]u8 = undefined;
             var efw = std.Io.File.stderr().writerStreaming(io, &ebuf);
             efw.interface.print("{s}\n", .{message orelse @errorName(err)}) catch {};

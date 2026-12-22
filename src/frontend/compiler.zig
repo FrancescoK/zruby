@@ -61,14 +61,14 @@ pub const Compiler = struct {
     origins: *source.OriginTable,
 
     origins_owned: bool = true,
-    /// Suppresses stderr output in `notImplemented` while speculatively compiling
-    /// a constant `eval` that can fall back to runtime `eval`.
-    quiet_unimplemented: bool = false,
     /// Set with `error.SyntaxError`, in `allocator`.
     syntax_error: ?[]const u8 = null,
     /// Set with `error.TypeError`, in `allocator`.
     type_error: ?[]const u8 = null,
     raw_type_error: ?type_lattice.TypeError = null,
+    /// Set with `error.NotImplementedError`, in `allocator`, by `reportNotImplemented`.
+    /// Owned here: `takeErrorMessage` hands it out.
+    not_implemented: ?[]const u8 = null,
 
     warnings: std.ArrayList(Warning) = .empty,
 
@@ -164,6 +164,7 @@ pub const Compiler = struct {
         }, &message, &warnings) catch |err| switch (err) {
             error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, message.?),
             error.TypeError => return rt.raiseWith(rt.eTypeError, message.?),
+            error.NotImplementedError => return rt.raiseWith(rt.eNotImplementedError, message orelse "unimplemented"),
             else => |e| return e,
         };
 
@@ -257,8 +258,7 @@ pub const Compiler = struct {
         cc.command_line_loop = opts.command_line.loop or opts.command_line.print;
 
         const res = cc.compile(&scope_node, null) catch |err| {
-            if (err == error.SyntaxError) message.* = cc.syntax_error;
-            if (err == error.TypeError) message.* = cc.type_error;
+            message.* = cc.takeErrorMessage(err);
             return err;
         };
         if (warnings_out) |out| {
@@ -336,6 +336,7 @@ pub const Compiler = struct {
         const cfg = cc.compile(&scope_node, parent orelse fallback) catch |err| switch (err) {
             error.SyntaxError => return rt.raiseWith(rt.eSyntaxError, cc.syntax_error.?),
             error.TypeError => return rt.raiseWith(rt.eTypeError, cc.type_error.?),
+            error.NotImplementedError => return rt.raiseWith(rt.eNotImplementedError, cc.not_implemented orelse "unimplemented"),
             else => |e| return e,
         };
         defer cfg.deinit();
@@ -352,6 +353,29 @@ pub const Compiler = struct {
             cc.origins.sources.file(cc.file).path, prism.lineAt(cc.parser, node.*.location.start), message,
         });
         return error.SyntaxError;
+    }
+
+    /// `prism.pmNewScopeNode`, reporting a node it has no scope for.
+    fn newScopeNode(cc: *Compiler, node: *const c.pm_node_t) error{NotImplementedError}!prism.pm_scope_node_t {
+        return prism.pmNewScopeNode(node) catch cc.notImplemented(node, "no scope for this node");
+    }
+
+    /// The message `compile` left for `err`, if it left one.
+    pub fn errorMessage(cc: *const Compiler, err: anyerror) ?[]const u8 {
+        return switch (err) {
+            error.SyntaxError => cc.syntax_error,
+            error.TypeError => cc.type_error,
+            error.NotImplementedError => cc.not_implemented,
+            else => null,
+        };
+    }
+
+    /// `errorMessage`, outliving the compiler: it stays in `allocator`.
+    pub fn takeErrorMessage(cc: *Compiler, err: anyerror) ?[]const u8 {
+        defer if (err == error.NotImplementedError) {
+            cc.not_implemented = null;
+        };
+        return cc.errorMessage(err);
     }
 
     pub fn init(allocator: std.mem.Allocator, parser: *prism.Prism, path: []const u8) !*Compiler {
@@ -412,6 +436,7 @@ pub const Compiler = struct {
         }
         self.warnings.deinit(allocator);
         if (self.raw_type_error) |e| allocator.free(e.message);
+        if (self.not_implemented) |m| allocator.free(m);
         allocator.destroy(self);
     }
 
@@ -477,7 +502,6 @@ pub const Compiler = struct {
     }
 
     fn compileNode(cc: *Compiler, scope: *Scope, node: *const c.pm_node_t) error{ NotImplementedError, OutOfMemory, SyntaxError, TypeError, UninitializedEnvSlot }!*Insn {
-        // std.debug.print("--> compiling type {s} {} op: {any}\n", .{c.pm_node_type(node.*.type), op});
         const saved_origin = scope.current_origin;
         defer scope.current_origin = saved_origin;
         if (scope.origins != null) scope.current_origin = try cc.originOf(node);
@@ -595,12 +619,8 @@ pub const Compiler = struct {
             c.PM_PRE_EXECUTION_NODE => try scope.pushLoadNil(),
             c.PM_X_STRING_NODE => try cc.compileXStringNode(scope, @ptrCast(@alignCast(node))),
             c.PM_YIELD_NODE => try cc.compileYieldNode(scope, @ptrCast(@alignCast(node))),
-            else => {
-                std.debug.print("unknown type {s}\n", .{c.pm_node_type(node.*.type)});
-                return cc.notImplemented(node, null);
-            },
+            else => return cc.notImplemented(node, null),
         };
-        // std.debug.print("<-- compiling type {s}\n", .{c.pm_node_type(node.*.type)});
         return opnd;
     }
 
@@ -1128,7 +1148,7 @@ pub const Compiler = struct {
             null;
 
         const method_name = cc.stringFromId(node.*.name);
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const method_scope = try cc.compileScopeNode(scope, &scope_node);
 
         var type_arena: std.heap.ArenaAllocator = .init(cc.allocator);
@@ -1234,7 +1254,7 @@ pub const Compiler = struct {
                 } else 0;
                 if (requireds > std.math.maxInt(u8)) return cc.notImplemented(blk_node, "more than 255 required block parameters");
 
-                const scope_node = try prism.pmNewScopeNode(@ptrCast(blk_node));
+                const scope_node = try cc.newScopeNode(@ptrCast(blk_node));
                 const block_scope = try cc.compileScopeNode(scope, &scope_node);
                 const block_cfg = try block_scope.cfg(cc.allocator);
 
@@ -1261,7 +1281,7 @@ pub const Compiler = struct {
     fn compileForNode(cc: *Compiler, scope: *Scope, node: *const c.pm_for_node_t) !*Insn {
         const recv = try cc.compileNode(scope, node.*.collection);
 
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const for_scope = try cc.compileScopeNode(scope, &scope_node);
         const for_cfg = try for_scope.cfg(cc.allocator);
 
@@ -1277,7 +1297,7 @@ pub const Compiler = struct {
     }
 
     fn compilePostExecutionNode(cc: *Compiler, scope: *Scope, node: *const c.pm_post_execution_node_t) !*Insn {
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const post_scope = try cc.compileScopeNode(scope, &scope_node);
         const post_cfg = try post_scope.cfg(cc.allocator);
 
@@ -1296,7 +1316,7 @@ pub const Compiler = struct {
     }
 
     fn compileLambdaNode(cc: *Compiler, scope: *Scope, node: *const c.pm_lambda_node_t) !*Insn {
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const lambda_scope = try cc.compileScopeNode(scope, &scope_node);
         const lambda_cfg = try lambda_scope.cfg(cc.allocator);
 
@@ -1627,7 +1647,7 @@ pub const Compiler = struct {
 
         fn read(self: ParamReader, v: Var, name: []const u8) !*Insn {
             if (self.depth == 0) return self.scope.readVariable(v, self.scope.currentBlock());
-            const slot = self.method.localSlotNamed(name) orelse return noLocalSlot(name, self.depth);
+            const slot = self.method.localSlotNamed(name) orelse return self.cc.noLocalSlot(name, self.depth);
             return self.cc.readSlotAt(self.scope, slot, self.depth);
         }
     };
@@ -1725,12 +1745,10 @@ pub const Compiler = struct {
         const saved_parser = cc.parser;
         const saved_file = cc.file;
         const saved_names = cc.names;
-        const saved_quiet = cc.quiet_unimplemented;
         const saved_warnings = cc.warnings.items.len;
         cc.parser = parser.parser;
         cc.file = try cc.origins.sources.addFile(cc.allocator, label, code);
         cc.names = .empty;
-        cc.quiet_unimplemented = true;
         const eval_cfg = blk: {
             defer {
                 var it = cc.names.valueIterator();
@@ -1739,7 +1757,6 @@ pub const Compiler = struct {
                 cc.parser = saved_parser;
                 cc.file = saved_file;
                 cc.names = saved_names;
-                cc.quiet_unimplemented = saved_quiet;
             }
             var scope_node = try prism.pmNewScopeNode(root);
             const eval_scope = cc.compileScopeNode(scope, &scope_node) catch |err| switch (err) {
@@ -1751,6 +1768,8 @@ pub const Compiler = struct {
                         cc.allocator.free(w.message);
                     }
                     cc.warnings.shrinkRetainingCapacity(saved_warnings);
+                    if (cc.not_implemented) |m| cc.allocator.free(m);
+                    cc.not_implemented = null;
                     return null;
                 },
                 else => |e| return e,
@@ -2688,7 +2707,7 @@ pub const Compiler = struct {
         cc.enclosing_type_constraints = type_params.constraints;
         cc.enclosing_ivar_decls = try cc.collectIvarDecls(ivar_arena.allocator(), node.*.body);
 
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const class_scope = try cc.compileScopeNode(scope, &scope_node);
         // How the body tells the runtime its class is final.
         if (final) class_scope.lock = .final;
@@ -5489,7 +5508,7 @@ pub const Compiler = struct {
         }
 
         if (primitive.Inlined.lookup(name)) |inl| {
-            try cc.checkPrimitiveArity(name, params.items.len, inl.arity());
+            try cc.checkPrimitiveArity(@ptrCast(node), name, params.items.len, inl.arity());
             return switch (inl) {
                 .rb_builtin_is_string => try scope.pushIsType(params.items[0], .string),
                 .rb_builtin_is_array => try scope.pushIsType(params.items[0], .array),
@@ -5501,11 +5520,9 @@ pub const Compiler = struct {
             };
         }
 
-        const index = primitive.indexOf(tbl, name) orelse {
-            std.debug.print("unknown Primitive.{s}\n", .{name});
-            return error.NotImplementedError;
-        };
-        try cc.checkPrimitiveArity(name, params.items.len, tbl[index].arity);
+        const index = primitive.indexOf(tbl, name) orelse
+            return cc.reportNotImplemented(@ptrCast(node), "unknown `Primitive.{s}`", .{name});
+        try cc.checkPrimitiveArity(@ptrCast(node), name, params.items.len, tbl[index].arity);
 
         return try scope.pushInvokeBuiltin(index, name, params.items);
     }
@@ -5517,7 +5534,7 @@ pub const Compiler = struct {
             const args = argnode.*.arguments.nodes[0..argnode.*.arguments.size];
             for (args) |arg| try params.append(cc.allocator, try cc.compileNode(scope, arg));
         }
-        try cc.checkPrimitiveArity("yield_pair", params.items.len, 2);
+        try cc.checkPrimitiveArity(@ptrCast(node), "yield_pair", params.items.len, 2);
 
         const blk = try scope.pushCheckBlock(try scope.pushLoadBlock());
         const blk_self = try scope.pushBlockSelf(blk);
@@ -5527,7 +5544,7 @@ pub const Compiler = struct {
     /// `Primitive.pack_args` in a `|value, argc|` block: marks how the block binds,
     /// and runs nothing.
     fn compilePrimitivePackArgs(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
-        try cc.checkPrimitiveArity("pack_args", if (node.*.arguments) |a| a.*.arguments.size else 0, 0);
+        try cc.checkPrimitiveArity(@ptrCast(node), "pack_args", if (node.*.arguments) |a| a.*.arguments.size else 0, 0);
         const a = scope.arity;
         if (!scope.is_block or scope.is_lambda or a.required != 2 or a.optional != 0 or a.post != 0 or
             a.has_rest or a.keywords() != 0 or a.kw_rest)
@@ -5622,24 +5639,21 @@ pub const Compiler = struct {
     fn compilePrimitiveCoerceTo(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
         const argnode = node.*.arguments orelse return cc.notImplemented(@ptrCast(node), "`Primitive.coerce_to` without arguments");
         const args = argnode.*.arguments.nodes[0..argnode.*.arguments.size];
-        try cc.checkPrimitiveArity("coerce_to", args.len, 2);
+        try cc.checkPrimitiveArity(@ptrCast(node), "coerce_to", args.len, 2);
 
         if (c.PM_NODE_TYPE(args[1]) != c.PM_SYMBOL_NODE) return cc.notImplemented(args[1], "`Primitive.coerce_to` with a tag that is not a Symbol literal");
         const tag = prism.Prism.unwrapSymbol(@ptrCast(@alignCast(args[1])));
-        const t = coerceTag(tag) orelse {
-            std.debug.print("unknown Primitive.coerce_to tag :{s}\n", .{tag});
-            return error.NotImplementedError;
-        };
+        const t = coerceTag(tag) orelse
+            return cc.reportNotImplemented(args[1], "unknown `Primitive.coerce_to` tag :{s}", .{tag});
 
         const in = try cc.compileNode(scope, args[0]);
         if (t.helper) |helper| return cc.coerceVia(scope, in, t.atom, helper);
         return try scope.pushCheckType(in, .initOne(t.atom));
     }
 
-    fn checkPrimitiveArity(_: *Compiler, name: []const u8, given: usize, want: u8) !void {
+    fn checkPrimitiveArity(cc: *Compiler, node: *const c.pm_node_t, name: []const u8, given: usize, want: u8) error{NotImplementedError}!void {
         if (given == want) return;
-        std.debug.print("Primitive.{s} expects {d} args, got {d}\n", .{ name, want, given });
-        return error.NotImplementedError;
+        return cc.reportNotImplemented(node, "`Primitive.{s}` expects {d} args, got {d}", .{ name, want, given });
     }
 
     fn compileParenthesesNode(cc: *Compiler, scope: *Scope, node: *const c.pm_parentheses_node_t) !*Insn {
@@ -6299,10 +6313,8 @@ pub const Compiler = struct {
     /// A local the env has no slot for. No node to point at: the lookup is by name,
     /// and failing it means the compiler lost track of a capture, not that Ruby
     /// asked for something unsupported.
-    fn noLocalSlot(name: []const u8, depth: u16) error{NotImplementedError} {
-        if (@import("builtin").is_test) return error.NotImplementedError;
-        std.debug.print("unimplemented: local `{s}` at depth {d} has no env slot\n", .{ name, depth });
-        return error.NotImplementedError;
+    fn noLocalSlot(cc: *Compiler, name: []const u8, depth: u16) error{NotImplementedError} {
+        return cc.reportNotImplemented(null, "local `{s}` at depth {d} has no env slot", .{ name, depth });
     }
 
     /// A local depth as the scopes count it, from Prism's, which doesn't count the
@@ -6332,15 +6344,15 @@ pub const Compiler = struct {
     }
 
     fn slotAt(cc: *Compiler, scope: *Scope, id: c.pm_constant_id_t, depth: u16) !u16 {
-        const owner = scope.ancestor(depth) orelse return noLocalSlot(cc.stringFromId(id), depth);
+        const owner = scope.ancestor(depth) orelse return cc.noLocalSlot(cc.stringFromId(id), depth);
         // An eval's enclosing scopes came from another parse, whose ids aren't ours.
         const slot = if (owner.parser == cc.parser) owner.localSlot(id) else owner.localSlotNamed(cc.stringFromId(id));
-        return slot orelse noLocalSlot(cc.stringFromId(id), depth);
+        return slot orelse cc.noLocalSlot(cc.stringFromId(id), depth);
     }
 
     /// This scope's own `Var` for the local Prism calls `id`.
     fn localVar(cc: *Compiler, scope: *Scope, id: c.pm_constant_id_t) !Var {
-        return scope.localVar(id) orelse noLocalSlot(cc.stringFromId(id), 0);
+        return scope.localVar(id) orelse cc.noLocalSlot(cc.stringFromId(id), 0);
     }
 
     /// `depth` counts scopes, `for` bodies included.
@@ -7103,7 +7115,7 @@ pub const Compiler = struct {
         defer ivar_arena.deinit();
         cc.enclosing_ivar_decls = try cc.collectIvarDecls(ivar_arena.allocator(), node.*.body);
 
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try cc.newScopeNode(@ptrCast(node));
         const module_scope = try cc.compileScopeNode(scope, &scope_node);
         const body_cfg = try module_scope.cfg(cc.allocator);
 
@@ -7116,20 +7128,26 @@ pub const Compiler = struct {
     /// alone doesn't, which is most guards: a `def` whose parameter mix is not
     /// supported is still just a `PM_PARAMETERS_NODE`.
     fn notImplemented(self: *Compiler, node: *const c.pm_node_t, reason: ?[]const u8) error{NotImplementedError} {
-        // Tests assert on the error. Printing would put it on the test step's stderr,
-        // which the build runner reports under a "failed command" header even when
-        // every test passes.
-        if (@import("builtin").is_test or self.quiet_unimplemented) return error.NotImplementedError;
-
-        const src = self.origins.sources.file(self.file);
-        const lc = src.lineColumn(node.location.start);
         const kind = c.pm_node_type(node.*.type);
+        if (reason) |r| return self.reportNotImplemented(node, "{s} ({s})", .{ r, kind });
+        return self.reportNotImplemented(node, "node {s}", .{kind});
+    }
 
-        if (reason) |r| {
-            std.debug.print("{s}:{d}:{d}: unimplemented: {s} ({s})\n", .{ src.path, lc.line, lc.column, r, kind });
-        } else {
-            std.debug.print("{s}:{d}:{d}: unimplemented node {s}\n", .{ src.path, lc.line, lc.column, kind });
-        }
+    /// Every construct the compiler can't lower goes through here. The message
+    /// lands in `not_implemented`, as `path:line:column: unimplemented: ...`, or
+    /// `path: unimplemented: ...` without a `node` to place it, and the caller
+    /// decides what to do with it: the runtime raises it as a `NotImplementedError`,
+    /// the build tools and `zruby compile` print it. Nothing here prints, so a test
+    /// that expects the error keeps the build runner's stderr clean.
+    fn reportNotImplemented(self: *Compiler, node: ?*const c.pm_node_t, comptime fmt: []const u8, args: anytype) error{NotImplementedError} {
+        if (self.not_implemented) |old| self.allocator.free(old);
+        const path = self.origins.sources.file(self.file).path;
+        const message = if (node) |n| blk: {
+            const lc = self.origins.sources.file(self.file).lineColumn(n.location.start);
+            break :blk std.fmt.allocPrint(self.allocator, "{s}:{d}:{d}: unimplemented: " ++ fmt, .{ path, lc.line, lc.column } ++ args);
+        } else std.fmt.allocPrint(self.allocator, "{s}: unimplemented: " ++ fmt, .{path} ++ args);
+        // Out of memory, the error still says what went wrong, if not where.
+        self.not_implemented = message catch null;
         return error.NotImplementedError;
     }
 
@@ -7628,7 +7646,7 @@ pub const Compiler = struct {
         defer self.enclosing_type_params = saved_type_params;
         self.enclosing_type_params = &.{};
 
-        const scope_node = try prism.pmNewScopeNode(@ptrCast(node));
+        const scope_node = try self.newScopeNode(@ptrCast(node));
         const class_scope = try self.compileScopeNode(scope, &scope_node);
         const body_cfg = try class_scope.cfg(self.allocator);
 
@@ -9047,4 +9065,26 @@ test "Kernel#__method__ and __callee__ return the enclosing method name" {
         "[[nil, nil], [nil, nil], [:orig, :orig], [:orig, :aliased], [[:in_block, :in_block]], [:in_eval, :in_eval], [:in_send, :in_send], [:make_binding, :make_binding], [:dm, :dm], [:dm, :dm2]]",
         v.cast(RString).slice(),
     );
+}
+
+/// Compiles `code` with the `Primitive` escape hatch open, as `lib/` is, and
+/// expects the compiler to give up on it with `want` as its message.
+fn expectNotImplemented(code: []const u8, want: []const u8) !void {
+    const parser = try prism.Prism.init(testing.allocator, code, null);
+    defer parser.deinit();
+    const root = parser.parse();
+
+    var scope_node = try prism.pmNewScopeNode(root);
+    const cc = try Compiler.init(testing.allocator, parser, "(test)");
+    defer cc.deinit(testing.allocator);
+    cc.builtin_table = &primitive.table;
+    cc.is_builtin = true;
+    try testing.expectError(error.NotImplementedError, cc.compile(&scope_node, null));
+    try testing.expectEqualStrings(want, cc.errorMessage(error.NotImplementedError).?);
+}
+
+test "a construct the compiler can't lower is reported at its location" {
+    try expectNotImplemented("x = 1\nPrimitive.no_such_primitive(x)\n", "(test):2:0: unimplemented: unknown `Primitive.no_such_primitive`");
+    try expectNotImplemented("Primitive.coerce_to(1)\n", "(test):1:0: unimplemented: `Primitive.coerce_to` expects 2 args, got 1");
+    try expectNotImplemented("Primitive.coerce_to(1, :nope)\n", "(test):1:23: unimplemented: unknown `Primitive.coerce_to` tag :nope");
 }

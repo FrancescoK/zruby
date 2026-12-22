@@ -69,10 +69,8 @@ fn scope_node_init(node: *const c.pm_node_t, scope: *pm_scope_node_t, prev: ?*pm
             scope.*.parameters = null;
             scope.*.body = @ptrCast(cast.*.statements);
         },
-        else => {
-            std.debug.print("unknown type {s}\n", .{c.pm_node_type(node.*.type)});
-            return error.NotImplementedError;
-        },
+        // The compiler names the node: `Compiler.newScopeNode`.
+        else => return error.NotImplementedError,
     }
 }
 
