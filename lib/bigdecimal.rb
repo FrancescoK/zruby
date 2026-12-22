@@ -437,7 +437,34 @@ class BigDecimal < Numeric
       end
     end
 
-    def self.coerce_operand x, self_bd
+    def self.coerce_prec self_bd, prec = 0
+      if prec > 0
+        prec > 2 * DOUBLE_FIG ? prec : 2 * DOUBLE_FIG
+      else
+        [self_bd.n_significant_digits, DOUBLE_FIG].max + DOUBLE_FIG
+      end
+    end
+
+    def self.rational_coerce_prec_for_addsub self_bd, r, prec
+      base = coerce_prec(self_bd, prec)
+      return base if prec == 0 || !self_bd.finite? || self_bd.zero?
+
+      num_bits = r.numerator.abs.bit_length
+      return base if num_bits == 0
+      den_bits = r.denominator.bit_length
+
+      log10_2 = 0.30102999566398120
+      r_exp_min = ((num_bits - den_bits - 1) * log10_2).floor + 1
+      r_exp_max = ((num_bits - den_bits + 1) * log10_2).floor + 1
+      a_exp = self_bd.exponent
+      return base if r_exp_max < a_exp - 1 || r_exp_min > a_exp + 1
+
+      den_digits = (den_bits * log10_2).ceil
+      cancel_prec = r_exp_max + self_bd.scale + den_digits + prec + 9
+      cancel_prec > base ? cancel_prec : base
+    end
+
+    def self.coerce_operand x, self_bd, prec = 0, addsub: false
       case x
       when BigDecimal
         x
@@ -446,8 +473,8 @@ class BigDecimal < Numeric
       when Float
         from_float(x, 0, false, true)
       when Rational
-        prec = [self_bd.n_significant_digits, DOUBLE_FIG].max + DOUBLE_FIG
-        from_rational(x, prec, true, true)
+        r_prec = addsub ? rational_coerce_prec_for_addsub(self_bd, x, prec) : coerce_prec(self_bd, prec)
+        from_rational(x, r_prec, true, true)
       else
         nil
       end
@@ -670,8 +697,7 @@ class BigDecimal < Numeric
   def hash
     case @sign
     when SIGN_NaN then [BigDecimal, SIGN_NaN].hash
-    when SIGN_POSITIVE_ZERO then [BigDecimal, SIGN_POSITIVE_ZERO].hash
-    when SIGN_NEGATIVE_ZERO then [BigDecimal, SIGN_NEGATIVE_ZERO].hash
+    when SIGN_POSITIVE_ZERO, SIGN_NEGATIVE_ZERO then [BigDecimal, SIGN_POSITIVE_ZERO].hash
     when SIGN_POSITIVE_INFINITE then [BigDecimal, SIGN_POSITIVE_INFINITE].hash
     when SIGN_NEGATIVE_INFINITE then [BigDecimal, SIGN_NEGATIVE_INFINITE].hash
     else [BigDecimal, @sign, @digits, @exp].hash
@@ -781,7 +807,7 @@ class BigDecimal < Numeric
 
   def add other, prec
     p = Internal.coerce_validate_prec(prec, :add, accept_zero: true)
-    b = coerce_explicit_arg(other)
+    b = coerce_explicit_arg(other, p, addsub: true)
     add_impl(b, p)
   end
 
@@ -793,7 +819,7 @@ class BigDecimal < Numeric
 
   def sub other, prec
     p = Internal.coerce_validate_prec(prec, :sub, accept_zero: true)
-    b = coerce_explicit_arg(other)
+    b = coerce_explicit_arg(other, p, addsub: true)
     add_impl(-b, p)
   end
 
@@ -805,7 +831,7 @@ class BigDecimal < Numeric
 
   def mult other, prec
     p = Internal.coerce_validate_prec(prec, :mult, accept_zero: true)
-    b = coerce_explicit_arg(other)
+    b = coerce_explicit_arg(other, p)
     mult_impl(b, p)
   end
 
@@ -817,9 +843,12 @@ class BigDecimal < Numeric
 
   def quo other, prec = 0
     p = Internal.coerce_validate_prec(prec, :quo, accept_zero: true)
-    b = Internal.coerce_operand(other, self)
+    b = Internal.coerce_operand(other, self, p)
     return quo_impl(b, p) if b
-    coerce_bin(other, :quo)
+    if p > 0
+      raise TypeError, "#{other.class} can't be coerced into BigDecimal"
+    end
+    coerce_bin(other, :/)
   end
 
   def / other
@@ -837,10 +866,7 @@ class BigDecimal < Numeric
       return floor_div_int(b)
     end
     p = Internal.coerce_validate_prec(prec, :div, accept_zero: true)
-    b = Internal.coerce_operand(other, self)
-    unless b
-      raise TypeError, "#{other.class} can't be coerced into BigDecimal"
-    end
+    b = coerce_explicit_arg(other, p)
     quo_impl(b, p)
   end
 
@@ -1212,8 +1238,8 @@ class BigDecimal < Numeric
 
   private
 
-  def coerce_explicit_arg other
-    Internal.coerce_operand(other, self) || raise(TypeError, "#{other.class} can't be coerced into BigDecimal")
+  def coerce_explicit_arg other, prec = 0, addsub: false
+    Internal.coerce_operand(other, self, prec, addsub: addsub) || raise(TypeError, "#{other.class} can't be coerced into BigDecimal")
   end
 
   def coerce_bin other, op
