@@ -327,7 +327,13 @@ module Enumerable
   # @frozen
   #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
   def max n = nil
-    raise NotImplementedError, "Enumerable#max(n)" unless n.nil?
+    unless n.nil?
+      n = Primitive.coerce_to(n, :long)
+      ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
+      return [] if n == 0
+      sorted = block_given? ? sort { |a, b| yield a, b } : sort
+      return sorted.reverse.first(n)
+    end
     best = nil
     seen = false
     if block_given?
@@ -359,7 +365,13 @@ module Enumerable
   # @frozen
   #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
   def min n = nil
-    raise NotImplementedError, "Enumerable#min(n)" unless n.nil?
+    unless n.nil?
+      n = Primitive.coerce_to(n, :long)
+      ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
+      return [] if n == 0
+      sorted = block_given? ? sort { |a, b| yield a, b } : sort
+      return sorted.first(n)
+    end
     best = nil
     seen = false
     if block_given?
@@ -460,6 +472,38 @@ module Enumerable
       end
     end
     best
+  end
+
+  # @frozen
+  #: () ?{ (untyped) -> untyped } -> ([untyped, untyped] | Enumerator)
+  def minmax_by
+    return to_enum(:minmax_by) { enum_size } unless block_given?
+    lo = nil
+    hi = nil
+    lo_key = nil
+    hi_key = nil
+    seen = false
+    each do |item, argc|
+      Primitive.pack_args
+      key = yield(item)
+      if seen
+        if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(key <=> lo_key, key, lo_key), key, lo_key) < 0
+          lo = item
+          lo_key = key
+        end
+        if Primitive.rb_cmpint(Primitive.rb_ensure_cmp(key <=> hi_key, key, hi_key), key, hi_key) > 0
+          hi = item
+          hi_key = key
+        end
+      else
+        lo = item
+        hi = item
+        lo_key = key
+        hi_key = key
+        seen = true
+      end
+    end
+    [lo, hi]
   end
 
   # @frozen
