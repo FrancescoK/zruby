@@ -89,11 +89,11 @@ module Enumerable
   end
 
   # @frozen
-  #: () ?{ (untyped) -> boolish } -> untyped
-  def find
-    return to_enum(:find) unless block_given?
+  #: (?untyped) ?{ (untyped) -> boolish } -> untyped
+  def find ifnone = nil
+    return ifnone.nil? ? to_enum(:find) : to_enum(:find, ifnone) unless block_given?
     each { |item, argc| Primitive.pack_args; return item if yield item }
-    nil
+    ifnone.nil? ? nil : ifnone.call
   end
 
   # @frozen
