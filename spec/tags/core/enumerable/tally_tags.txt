@@ -1,4 +1,3 @@
-fails:Enumerable#tally counts values as gathered array when yielded with multiple arguments
 fails:Enumerable#tally with a hash returns a hash with counts according to the value
 fails:Enumerable#tally with a hash returns the given hash
 fails:Enumerable#tally with a hash calls #to_hash to convert argument to Hash implicitly if passed not a Hash

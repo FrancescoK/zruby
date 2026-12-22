@@ -72,3 +72,5 @@ jobs:
         run: zig build btest $FLAGS
       - if: env.SPEC == 'true'
         run: zig build spec-ci $FLAGS
+      - if: env.SPEC == 'true'
+        run: zig build spec-stale $FLAGS

@@ -69,6 +69,8 @@ jobs:
         run: zig build btest ${{ matrix.flags }}
       - if: matrix.spec
         run: zig build spec-ci ${{ matrix.flags }}
+      - if: matrix.spec
+        run: zig build spec-stale ${{ matrix.flags }}
       - name: Report result to GitHub
         if: always()
         continue-on-error: true
