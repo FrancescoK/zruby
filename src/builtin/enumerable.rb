@@ -438,7 +438,7 @@ module Enumerable
   #: (?Integer?) ?{ (untyped) -> untyped } -> (untyped | Enumerator)
   def min_by n = nil
     return to_enum(:min_by, n) { enum_size } unless block_given?
-    return sort_by { |x| yield x }.first(n) unless n.nil?
+    return sort_items_by { |x| yield x }.first(n) unless n.nil?
     best = nil
     best_key = nil
     seen = false
@@ -458,7 +458,7 @@ module Enumerable
   #: (?Integer?) ?{ (untyped) -> untyped } -> (untyped | Enumerator)
   def max_by n = nil
     return to_enum(:max_by, n) { enum_size } unless block_given?
-    return sort_by { |x| yield x }.reverse.first(n) unless n.nil?
+    return sort_items_by { |x| yield x }.reverse.first(n) unless n.nil?
     best = nil
     best_key = nil
     seen = false
@@ -508,28 +508,9 @@ module Enumerable
 
   # @frozen
   #: () ?{ (untyped) -> untyped } -> (Array | Enumerator)
-  def sort_by
+  def sort_by &block
     return to_enum(:sort_by) { enum_size } unless block_given?
-    if Primitive.rb_builtin_is_array(self) && Primitive.rb_builtin_method_p(self, ::Array, :each)
-      a_keys = []
-      a_vals = []
-      i = 0
-      while i < length
-        item = self[i]
-        a_keys << yield(item)
-        a_vals << item
-        i = i.saturating_succ
-      end
-      return Primitive.rb_ary_sort_by(a_keys, a_vals)
-    end
-    keys = []
-    vals = []
-    each do |item, argc|
-      Primitive.pack_args
-      keys << yield(item)
-      vals << item
-    end
-    Primitive.rb_ary_sort_by(keys, vals)
+    sort_items_by(&block)
   end
 
   # @frozen
@@ -668,6 +649,32 @@ module Enumerable
       vals << item
     end
     Primitive.rb_ary_sort(vals, block)
+  end
+
+  # The same for `sort_by`.
+  # @frozen
+  #: () { (untyped) -> untyped } -> Array
+  def sort_items_by
+    if Primitive.rb_builtin_is_array(self) && Primitive.rb_builtin_method_p(self, ::Array, :each)
+      a_keys = []
+      a_vals = []
+      i = 0
+      while i < length
+        item = self[i]
+        a_keys << yield(item)
+        a_vals << item
+        i = i.saturating_succ
+      end
+      return Primitive.rb_ary_sort_by(a_keys, a_vals)
+    end
+    keys = []
+    vals = []
+    each do |item, argc|
+      Primitive.pack_args
+      keys << yield(item)
+      vals << item
+    end
+    Primitive.rb_ary_sort_by(keys, vals)
   end
 end
 

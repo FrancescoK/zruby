@@ -64,6 +64,15 @@ class TestEnumerableMinMax < ZRuby::TestCase
     end
   end
 
+  def test_min_by_and_max_by_n_ignore_an_overridden_sort_by
+    [Class.new(Each), Class.new(Array)].each do |klass|
+      klass.define_method(:sort_by) { |*| raise "called sort_by" }
+      items = klass < Array ? klass[3, 1, 2] : klass.new(3, 1, 2)
+      assert_equal [1, 2], items.min_by(2) { |x| x }
+      assert_equal [3, 2], items.max_by(2) { |x| x }
+    end
+  end
+
   def test_n_is_converted_and_checked
     assert_equal [1, 2], Each.new(3, 1, 2).min(2.9)
     assert_equal "negative size (-1)", assert_raise(ArgumentError) { Each.new(1).min(-1) }.message
