@@ -1,1 +1,0 @@
-fails:The rescue keyword can capture the raised exception in a class variable

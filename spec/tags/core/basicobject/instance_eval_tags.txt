@@ -1,5 +1,4 @@
 fails:BasicObject#instance_eval raises TypeError for frozen objects when tries to set receiver's instance variables
-fails:BasicObject#instance_eval raises a TypeError when defining methods on numerics
 fails:BasicObject#instance_eval evaluates string with given filename and negative linenumber
 fails:BasicObject#instance_eval converts string argument with #to_str method
 fails:BasicObject#instance_eval raises ArgumentError if returned value is not String

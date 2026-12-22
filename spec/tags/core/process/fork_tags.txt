@@ -1,2 +1,0 @@
-fails:Process.fork returns nil for the child process
-fails:Process.fork marks threads from the parent as killed
