@@ -139,6 +139,16 @@ $ zig build spec -Doptimize=ReleaseSafe -- spec/ruby/language/and_spec.rb
 $ zig build spec-ci -Doptimize=ReleaseSafe
 ```
 
+`spec-ci` skips the examples tagged in `spec/tags`.
+When a change makes an example tagged `fails` pass, its tag has to go, and CI checks that with:
+
+```
+$ zig build spec-stale -Doptimize=ReleaseSafe
+```
+
+`zig build spec-stale -- --delete` deletes the stale tags for you.
+Tags with a reason, like `fails(reason):`, are left alone.
+
 ## Running Code
 
 `zruby` runs code like `ruby` does:

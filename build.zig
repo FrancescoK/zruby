@@ -1069,6 +1069,17 @@ pub fn build(b: *std.Build) void {
     const spec_ci_step = b.step("spec-ci", "Run tagged ruby/spec CI suite against zruby");
     spec_ci_step.dependOn(&spec_ci_cmd.step);
 
+    // spec-ci skips tagged examples, so this is what notices when one tagged `fails`
+    // starts passing. See tool/stale_tags/main.rb. `zig build spec-stale -- --delete`
+    // deletes the stale tags. Like btest, it runs zig-out/bin/zruby.
+    const spec_stale_cmd = b.addSystemCommand(&.{"ruby"});
+    spec_stale_cmd.addFileArg(b.path("tool/stale_tags/main.rb"));
+    spec_stale_cmd.addPassthruArgs();
+    spec_stale_cmd.stdio = .inherit;
+    spec_stale_cmd.step.dependOn(b.getInstallStep());
+    const spec_stale_step = b.step("spec-stale", "Fail if an example tagged `fails` passes");
+    spec_stale_step.dependOn(&spec_stale_cmd.step);
+
     // zruby's own Ruby-level tests, test/ruby/**/test_*.rb on test/ruby/helper.rb.
     // Each file is its own step, so the build runner runs them in parallel and
     // caches a pass until zruby or the file changes.
