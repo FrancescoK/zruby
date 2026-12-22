@@ -33,6 +33,17 @@ class TestEnumerableFind < ZRuby::TestCase
     assert_nil Each.new(1).find { false }
   end
 
+  def test_ifnone_is_only_skipped_for_nil_itself
+    nilish = Class.new do
+      def nil? = true
+      def call = :none
+    end
+    assert_equal :none, Each.new(1).find(nilish.new) { false }
+
+    basic = Class.new(BasicObject) { def call = :none }
+    assert_equal :none, Each.new(1).find(basic.new) { false }
+  end
+
   def test_ifnone_without_call
     assert_raise(NoMethodError) { Each.new(1).find(:none) { false } }
   end
@@ -40,5 +51,6 @@ class TestEnumerableFind < ZRuby::TestCase
   def test_enumerator_keeps_ifnone
     assert_equal :none, Each.new(1).find(-> { :none }).each { false }
     assert Each.new(1).find.inspect.end_with?(":find>")
+    assert Each.new(1).find(nil).inspect.end_with?(":find(nil)>")
   end
 end
