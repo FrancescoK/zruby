@@ -53,6 +53,17 @@ class TestEnumerableMinMax < ZRuby::TestCase
     assert_equal [[3, 1], [2, 3]], Pairs.new.max(2)
   end
 
+  def test_n_ignores_an_overridden_sort
+    [Class.new(Each), Class.new(Array)].each do |klass|
+      klass.define_method(:sort) { |*| raise "called sort" }
+      items = klass < Array ? klass[3, 1, 2] : klass.new(3, 1, 2)
+      assert_equal [1, 2], items.min(2)
+      assert_equal [3, 2], items.max(2)
+      assert_equal [3, 2], items.min(2) { |a, b| b <=> a }
+      assert_equal [1, 2], items.max(2) { |a, b| b <=> a }
+    end
+  end
+
   def test_n_is_converted_and_checked
     assert_equal [1, 2], Each.new(3, 1, 2).min(2.9)
     assert_equal "negative size (-1)", assert_raise(ArgumentError) { Each.new(1).min(-1) }.message

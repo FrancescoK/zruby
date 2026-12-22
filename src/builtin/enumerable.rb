@@ -331,7 +331,7 @@ module Enumerable
       n = Primitive.coerce_to(n, :long)
       ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
       return [] if n == 0
-      sorted = block_given? ? sort { |a, b| yield a, b } : sort
+      sorted = block_given? ? sort_items { |a, b| yield a, b } : sort_items
       return sorted.reverse.first(n)
     end
     best = nil
@@ -369,7 +369,7 @@ module Enumerable
       n = Primitive.coerce_to(n, :long)
       ::Kernel.raise ArgumentError, "negative size (#{n})" if n < 0
       return [] if n == 0
-      sorted = block_given? ? sort { |a, b| yield a, b } : sort
+      sorted = block_given? ? sort_items { |a, b| yield a, b } : sort_items
       return sorted.first(n)
     end
     best = nil
@@ -535,12 +535,7 @@ module Enumerable
   # @frozen
   #: () ?{ (untyped, untyped) -> Integer } -> Array
   def sort &block
-    vals = []
-    each do |item, argc|
-      Primitive.pack_args
-      vals << item
-    end
-    Primitive.rb_ary_sort(vals, block)
+    sort_items(&block)
   end
 
   # @frozen
@@ -661,6 +656,18 @@ module Enumerable
   #: () -> Integer?
   def enum_size
     respond_to?(:size) ? size : nil
+  end
+
+  # `sort` for the methods here that sort, so a class's own `sort` doesn't change them.
+  # @frozen
+  #: () ?{ (untyped, untyped) -> untyped } -> Array
+  def sort_items &block
+    vals = []
+    each do |item, argc|
+      Primitive.pack_args
+      vals << item
+    end
+    Primitive.rb_ary_sort(vals, block)
   end
 end
 
