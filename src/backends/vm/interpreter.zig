@@ -7794,6 +7794,19 @@ fn evalSource(mem: std.mem.Allocator, src: []const u8) !Value {
     return try vm.evalString(mem, src);
 }
 
+/// Expects the compiler to refuse `src` with a `NotImplementedError` that says `want`.
+fn expectRefused(mem: std.mem.Allocator, src: []const u8, want: []const u8) !void {
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const e = try vm.expectRaises(mem, vm.eNotImplementedError(), src);
+    const message = e.getMessage().?.slice();
+    testing.expect(std.mem.indexOf(u8, message, want) != null) catch |err| {
+        std.debug.print("message: {s}\n", .{message});
+        return err;
+    };
+}
+
 test "eval returns the value a leave carries" {
     const mem = testing.allocator;
     const vm = try Process.init(mem);
@@ -11631,9 +11644,10 @@ test "an optional tail leaves the caller's locals alone" {
 test "a rest after more parameters than the argument registers hold is refused" {
     const mem = testing.allocator;
 
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "def q a, b, c, d, e, f, g, h, *r; r; end"));
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "def q(a, b, c, d, e, f, g, h, ...) = p(...)"));
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "proc { |a, b, c, d, e, f, g, h, *r| r }"));
+    const reason = "unimplemented: a `*rest` or `...` after more parameters than the argument registers hold";
+    try expectRefused(mem, "def q a, b, c, d, e, f, g, h, *r; r; end", reason);
+    try expectRefused(mem, "def q(a, b, c, d, e, f, g, h, ...) = p(...)", reason);
+    try expectRefused(mem, "proc { |a, b, c, d, e, f, g, h, *r| r }", reason);
     try testing.expectEqual(Value.fromInt(8), try evalSource(mem, "def q a, b, c, d, e, f, g, *r; r[0]; end; q(1, 2, 3, 4, 5, 6, 7, 8)"));
 }
 
@@ -11646,7 +11660,7 @@ test "a method declaring more than 64 keywords is refused" {
         for (1..65) |i| s = s ++ std.fmt.comptimePrint(", k{d}: {d}", .{ i, i });
         break :blk s;
     };
-    try testing.expectError(error.NotImplementedError, evalSource(mem, "def t(" ++ params ++ ") = k64"));
+    try expectRefused(mem, "def t(" ++ params ++ ") = k64", "unimplemented: more than 64 keyword parameters");
     try testing.expectEqual(Value.fromInt(7), try evalSource(mem, "def t(" ++ params[0 .. params.len - ", k64: 64".len] ++ ") = k63\nt(k63: 7)"));
 }
 
