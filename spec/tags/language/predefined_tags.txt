@@ -1,0 +1,30 @@
+incompatible(utf8-only):Predefined global $& sets the encoding to the encoding of the source String
+incompatible(utf8-only):Predefined global $` sets the encoding to the encoding of the source String
+incompatible(utf8-only):Predefined global $` sets an empty result to the encoding of the source String
+incompatible(utf8-only):Predefined global $' sets the encoding to the encoding of the source String
+incompatible(utf8-only):Predefined global $' sets an empty result to the encoding of the source String
+incompatible(utf8-only):Predefined global $+ sets the encoding to the encoding of the source String
+incompatible(utf8-only):Predefined globals $1..N sets the encoding to the encoding of the source String
+fails:Predefined global $! remains nil after a failed core class "checked" coercion against a class that defines method_missing
+fails:Predefined global $! should be set to the value of $! before the begin after a rescue which returns
+fails:Predefined global $! in bodies without ensure should be cleared when an exception is rescued even when a non-local return is present
+fails:Predefined global $/ makes a new frozen String from the assigned String
+fails:Predefined global $/ makes a new frozen String if it's not frozen
+fails:Predefined global $/ warns if assigned non-nil
+fails:Predefined global $-0 makes a new frozen String from the assigned String
+fails:Predefined global $-0 makes a new frozen String if it's not frozen
+fails:Predefined global $-0 warns if assigned non-nil
+fails:Predefined global $\ warns if assigned non-nil
+fails:Predefined global $, warns if assigned non-nil
+fails:Predefined global $; warns if assigned non-nil
+incompatible(no-dollar-underscore):Predefined global $_ is set to the last line read by e.g. StringIO#gets
+incompatible(no-dollar-underscore):Predefined global $_ is set at the method-scoped level rather than block-scoped
+incompatible(no-dollar-underscore):Predefined global $_ is Thread-local
+incompatible(no-dollar-underscore):Predefined global $_ can be assigned any value
+fails:Execution variable $: default $LOAD_PATH entries until sitelibdir included have @gem_prelude_index set
+fails:Global variable $0 actually sets the program name
+fails:$LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .rb file
+fails:$LOAD_PATH.resolve_feature_path returns what will be loaded without actual loading, .so file
+fails:$LOAD_PATH.resolve_feature_path return nil if feature cannot be found
+fails:Predefined global $= warns when accessed
+fails:Predefined global $= warns when assigned
