@@ -183,6 +183,7 @@ pub const Compiler = struct {
 
     pub fn compileISeq(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !vm_interp.EncodedISeq {
         var message: ?[]const u8 = null;
+        defer if (message) |m| alloc.free(m);
         return compileISeqReportingInternal(alloc, code, path, opts, &message, null);
     }
 
@@ -210,10 +211,12 @@ pub const Compiler = struct {
 
     pub fn compileCFG(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options) !*Function {
         var message: ?[]const u8 = null;
+        defer if (message) |m| alloc.free(m);
         return compileCFGReporting(alloc, code, path, opts, &message);
     }
 
-    /// `compileCFG`, leaving the text of an `error.SyntaxError` in `message`, in `alloc`.
+    /// `compileCFG`, leaving the text of an `error.SyntaxError`, `error.TypeError` or
+    /// `error.NotImplementedError` in `message`, in `alloc`. The caller frees it.
     pub fn compileCFGReporting(alloc: std.mem.Allocator, code: []const u8, path: []const u8, opts: Options, message: *?[]const u8) !*Function {
         return compileCFGReportingInternal(alloc, code, path, opts, message, null);
     }
@@ -9087,4 +9090,16 @@ test "a construct the compiler can't lower is reported at its location" {
     try expectNotImplemented("x = 1\nPrimitive.no_such_primitive(x)\n", "(test):2:0: unimplemented: unknown `Primitive.no_such_primitive`");
     try expectNotImplemented("Primitive.coerce_to(1)\n", "(test):1:0: unimplemented: `Primitive.coerce_to` expects 2 args, got 1");
     try expectNotImplemented("Primitive.coerce_to(1, :nope)\n", "(test):1:23: unimplemented: unknown `Primitive.coerce_to` tag :nope");
+}
+
+test "compileCFG and compileISeq free the message they don't report" {
+    // One per error that carries a message. The testing allocator fails on a leak.
+    const cases = .{
+        .{ "def q(a, b, c, d, e, f, g, h, *r) = r", error.NotImplementedError },
+        .{ "def", error.SyntaxError },
+    };
+    inline for (cases) |case| {
+        try testing.expectError(case[1], Compiler.compileCFG(testing.allocator, case[0], "(test)", .{}));
+        try testing.expectError(case[1], Compiler.compileISeq(testing.allocator, case[0], "(test)", .{}));
+    }
 }
