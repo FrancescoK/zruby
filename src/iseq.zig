@@ -25,6 +25,7 @@ const method_mod = @import("method.zig");
 const RMethodObj = method_mod.RMethodObj;
 const RMethod = method_mod.RMethod;
 const RMethodDef = method_mod.RMethodDef;
+const MethodSite = @import("coverage.zig").MethodSite;
 
 pub const CatchKind = enum(u4) { rescue, ensure };
 
@@ -274,6 +275,7 @@ pub const Meta = struct {
     /// guards are gone. `bottom` when nothing is.
     self_types: object.TypeSet = .bottom,
     ivar_cache_len: u32 = 0,
+    method_site: ?*const MethodSite = null,
 };
 
 /// A compiled instruction sequence.
@@ -315,6 +317,8 @@ pub const RISeq = extern struct {
     sealed: bool,
     lock: Lock,
     leaf: Leaf,
+    /// Where this code is, if `Coverage` counts calls to the methods made from it.
+    method_site: ?*const MethodSite,
     /// Set once an `END` block's body is registered.
     end_registered: bool = false,
 
@@ -456,6 +460,7 @@ pub const RISeq = extern struct {
             .sealed = meta.sealed,
             .lock = meta.lock,
             .self_types = meta.self_types.toBits(),
+            .method_site = meta.method_site,
             .insn_len = words.len,
         };
         @memcpy(obj.insns(), words);

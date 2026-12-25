@@ -1,5 +1,9 @@
 //! The counters behind `Coverage`. Code compiled while it is set up carries the address of
 //! a counter for each line and branch, so a file compiled at any other time pays nothing.
+//!
+//! Code can't know which method it is the body of, since `define_method`, `alias` and `dup`
+//! can make several from it, so for methods it carries where it is. Each entry in a method
+//! table then has a counter of its own.
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
@@ -9,7 +13,11 @@ const Value = @import("value.zig").Value;
 const RString = @import("string.zig").RString;
 const RArray = @import("array.zig").RArray;
 const RHash = @import("hash.zig").RHash;
+const RISeq = @import("iseq.zig").RISeq;
+const SymbolId = @import("symbol.zig").SymbolId;
+const RMethod = @import("method.zig").RMethod;
 const branch_coverage = @import("frontend/branch_coverage.zig");
+const Location = branch_coverage.Location;
 
 pub const Counter = std.atomic.Value(i64);
 
@@ -26,7 +34,22 @@ const Branch = struct {
     const Key = struct { source: u64, node_id: u32, line: i32 };
 };
 
-pub const Modes = struct { lines: bool = false, branches: bool = false };
+/// Where a `def` or a block is. There is only one for each place, so they compare by address.
+pub const MethodSite = struct { path: SymbolId, location: Location };
+
+/// A method, and how often it was called.
+pub const Method = struct {
+    site: *const MethodSite,
+    /// The class or module, which this keeps alive.
+    owner: Value,
+    /// What it was first defined as, which an alias keeps.
+    name: SymbolId,
+    /// The `Coverage.run` this belongs to.
+    run: u32,
+    calls: Counter = .init(0),
+};
+
+pub const Modes = struct { lines: bool = false, branches: bool = false, methods: bool = false };
 
 pub const File = struct {
     path: []const u8,
@@ -85,11 +108,33 @@ pub const Coverage = struct {
     /// Files no longer reported on. Compiled code still points at their counters.
     retired: std.ArrayList(*File) = .empty,
 
+    /// Whether to count calls, and whether to list the methods being defined. Like
+    /// `counting`, read outside the lock.
+    counting_methods: std.atomic.Value(bool) = .init(false),
+    listing_methods: std.atomic.Value(bool) = .init(false),
+    /// Goes up with each `setup`, which leaves methods pointing at counters from the last.
+    run: std.atomic.Value(u32) = .init(0),
+    method_sites: std.AutoHashMapUnmanaged(MethodSite, *const MethodSite) = .empty,
+    /// The methods defined since `setup`, then those that were only called.
+    defined_methods: std.ArrayList(*Method) = .empty,
+    called_methods: std.ArrayList(*Method) = .empty,
+    /// Has every `MethodSite` and `Method`, which code and methods point at from then on.
+    method_arena: std.heap.ArenaAllocator.State = .{},
+
     pub fn deinit(self: *Coverage, mem: std.mem.Allocator) void {
         for (self.files.values()) |file| file.destroy(mem);
         self.files.deinit(mem);
         for (self.retired.items) |file| file.destroy(mem);
         self.retired.deinit(mem);
+        self.method_sites.deinit(mem);
+        self.defined_methods.deinit(mem);
+        self.called_methods.deinit(mem);
+        self.method_arena.promote(mem).deinit();
+    }
+
+    pub fn forEachRoot(self: *Coverage, ctx: anytype, comptime visit: fn (@TypeOf(ctx), *Value) void) void {
+        for (self.defined_methods.items) |method| visit(ctx, &method.owner);
+        for (self.called_methods.items) |method| visit(ctx, &method.owner);
     }
 
     /// The counters for a file about to be compiled, or null if it isn't to be counted.
@@ -139,14 +184,75 @@ pub const Coverage = struct {
         entry.value_ptr.* = branch;
         return counters;
     }
+
+    /// The site for code at `location`, or null if it starts before the file does.
+    pub fn methodSite(self: *Coverage, rt: *Runtime, path: SymbolId, location: Location) !?*const MethodSite {
+        if (location.first_line < 1) return null;
+        self.lock.lockUncancelable(rt.io);
+        defer self.lock.unlock(rt.io);
+        const site: MethodSite = .{ .path = path, .location = location };
+        const entry = try self.method_sites.getOrPut(rt.mem, site);
+        if (!entry.found_existing) {
+            errdefer self.method_sites.removeByPtr(entry.key_ptr);
+            entry.value_ptr.* = try self.keep(rt, site);
+        }
+        return entry.value_ptr.*;
+    }
+
+    /// Lists a new entry, so that it is reported even if it is never called.
+    pub fn methodDefined(self: *Coverage, rt: *Runtime, method: *RMethod) error{OutOfMemory}!void {
+        const site = siteOf(method) orelse return;
+        if (method.module_alias or !self.listing_methods.load(.acquire)) return;
+        _ = try self.recordOf(rt, method, site, &self.defined_methods);
+    }
+
+    fn siteOf(method: *const RMethod) ?*const MethodSite {
+        if (!method.iseq.isHeapObject()) return null;
+        return method.iseq.cast(RISeq).method_site;
+    }
+
+    /// The counter for `method`, added to `list` if it has none since `setup`.
+    fn recordOf(self: *Coverage, rt: *Runtime, method: *RMethod, site: *const MethodSite, list: *std.ArrayList(*Method)) error{OutOfMemory}!*Method {
+        if (self.currentRecord(method)) |record| return record;
+        self.lock.lockUncancelable(rt.io);
+        defer self.lock.unlock(rt.io);
+        // Another Ractor may have been first.
+        if (self.currentRecord(method)) |record| return record;
+        try list.ensureUnusedCapacity(rt.mem, 1);
+        const record = try self.keep(rt, Method{
+            .site = site,
+            .owner = if (method.module_alias) method.body().original_owner else method.owner,
+            .name = method.body().original_id,
+            .run = self.run.load(.monotonic),
+        });
+        list.appendAssumeCapacity(record);
+        @atomicStore(?*Method, &method.calls, record, .release);
+        return record;
+    }
+
+    fn currentRecord(self: *const Coverage, method: *const RMethod) ?*Method {
+        const record = @atomicLoad(?*Method, &method.calls, .acquire) orelse return null;
+        return if (record.run == self.run.load(.monotonic)) record else null;
+    }
+
+    /// A copy of `value` that lasts as long as this does. The lock must be held.
+    fn keep(self: *Coverage, rt: *Runtime, value: anytype) error{OutOfMemory}!*@TypeOf(value) {
+        var arena = self.method_arena.promote(rt.mem);
+        defer self.method_arena = arena.state;
+        const copy = try arena.allocator().create(@TypeOf(value));
+        copy.* = value;
+        return copy;
+    }
 };
 
-/// `Primitive.rb_coverage_setup(lines, branches, evals)`
-pub fn builtinSetup(rt: *Runtime, lines: Value, branches: Value, evals: Value) Error!Value {
+/// `Primitive.rb_coverage_setup(lines, branches, methods, evals)`
+pub fn builtinSetup(rt: *Runtime, lines: Value, branches: Value, methods: Value, evals: Value) Error!Value {
     const cov = &rt.shared.coverage;
     cov.lock.lockUncancelable(rt.io);
     defer cov.lock.unlock(rt.io);
-    cov.modes = .{ .lines = lines.isTruthy(), .branches = branches.isTruthy() };
+    cov.modes = .{ .lines = lines.isTruthy(), .branches = branches.isTruthy(), .methods = methods.isTruthy() };
+    _ = cov.run.fetchAdd(1, .monotonic);
+    cov.listing_methods.store(cov.modes.methods, .release);
     cov.evals = evals.isTruthy();
     cov.enabled.store(true, .release);
     return .qnil;
@@ -154,7 +260,9 @@ pub fn builtinSetup(rt: *Runtime, lines: Value, branches: Value, evals: Value) E
 
 /// `Primitive.rb_coverage_count(on)`: start or stop counting.
 pub fn builtinCount(rt: *Runtime, on: Value) Error!Value {
-    rt.shared.coverage.counting.store(on.isTruthy(), .monotonic);
+    const cov = &rt.shared.coverage;
+    cov.counting.store(on.isTruthy(), .monotonic);
+    cov.counting_methods.store(on.isTruthy() and cov.modes.methods, .monotonic);
     return .qnil;
 }
 
@@ -164,19 +272,25 @@ pub fn builtinClear(rt: *Runtime) Error!Value {
     cov.lock.lockUncancelable(rt.io);
     defer cov.lock.unlock(rt.io);
     for (cov.files.values()) |file| file.clear();
+    for (cov.defined_methods.items) |method| method.calls.store(0, .monotonic);
+    for (cov.called_methods.items) |method| method.calls.store(0, .monotonic);
     return .qnil;
 }
 
-/// `Primitive.rb_coverage_teardown`: forget every file.
+/// `Primitive.rb_coverage_teardown`: forget every file and method.
 pub fn builtinTeardown(rt: *Runtime) Error!Value {
     const cov = &rt.shared.coverage;
     cov.lock.lockUncancelable(rt.io);
     defer cov.lock.unlock(rt.io);
     try cov.retired.ensureUnusedCapacity(rt.mem, cov.files.count());
     cov.counting.store(false, .monotonic);
+    cov.counting_methods.store(false, .monotonic);
+    cov.listing_methods.store(false, .release);
     cov.enabled.store(false, .release);
     cov.retired.appendSliceAssumeCapacity(cov.files.values());
     cov.files.clearRetainingCapacity();
+    cov.defined_methods.clearRetainingCapacity();
+    cov.called_methods.clearRetainingCapacity();
     return .qnil;
 }
 
@@ -253,16 +367,66 @@ pub fn builtinBranches(rt: *Runtime) Error!Value {
     return out.get();
 }
 
+/// `Primitive.rb_coverage_methods`: a path, a key such as `[Foo, :bar, 1, 0, 3, 3]` and a count
+/// for each method in a counted file. A key is repeated if a method was defined there again.
+pub fn builtinMethods(rt: *Runtime) Error!Value {
+    const cov = &rt.shared.coverage;
+    const scope = rt.newScope();
+    defer scope.release();
+    const owners = scope.holdRef(.qnil);
+    var methods: std.ArrayList(*const Method) = .empty;
+    defer methods.deinit(rt.mem);
+    // Copied under the lock, as in `builtinLines`, into an Array allocated before it.
+    var room: usize = 0;
+    while (true) {
+        owners.set(try rt.newArray(room));
+        cov.lock.lockUncancelable(rt.io);
+        defer cov.lock.unlock(rt.io);
+        const total = cov.defined_methods.items.len + cov.called_methods.items.len;
+        if (total > room) {
+            room = total;
+            continue;
+        }
+        try methods.ensureTotalCapacity(rt.mem, total);
+        for ([_][]const *Method{ cov.defined_methods.items, cov.called_methods.items }) |list| for (list) |method| {
+            if (!cov.files.contains(rt.shared.symbols.nameOf(method.site.path))) continue;
+            methods.appendAssumeCapacity(method);
+            owners.get().cast(RArray).pushPresized(rt.heap, method.owner);
+        };
+        break;
+    }
+
+    const out = scope.holdRef(try rt.newArray(methods.items.len * 3));
+    for (methods.items, 0..) |method, i| {
+        const path = try rt.newFrozenString(rt.shared.symbols.nameOf(method.site.path));
+        out.get().cast(RArray).pushPresized(rt.heap, path);
+        const key = try rt.newArray(6);
+        const ary = key.cast(RArray);
+        ary.pushPresized(rt.heap, owners.get().cast(RArray).slice()[i]);
+        ary.pushPresized(rt.heap, Value.fromSymbolId(method.name));
+        pushLocation(rt, ary, method.site.location);
+        key.freeze(rt);
+        out.get().cast(RArray).pushPresized(rt.heap, key);
+        out.get().cast(RArray).pushPresized(rt.heap, Value.fromInt(method.calls.load(.monotonic)));
+    }
+    return out.get();
+}
+
 /// `[:if, 0, 1, 0, 3, 3]`: a name, an id, and where it starts and ends.
-fn branchKey(rt: *Runtime, name: []const u8, id: *i64, at: branch_coverage.Location) Error!Value {
+fn branchKey(rt: *Runtime, name: []const u8, id: *i64, at: Location) Error!Value {
     const symbol = try rt.intern(name);
     const key = try rt.newArray(6);
     const ary = key.cast(RArray);
     ary.pushPresized(rt.heap, Value.fromSymbolId(symbol));
-    for ([_]i64{ id.*, at.first_line, at.first_column, at.last_line, at.last_column }) |n| ary.pushPresized(rt.heap, Value.fromInt(n));
+    ary.pushPresized(rt.heap, Value.fromInt(id.*));
+    pushLocation(rt, ary, at);
     key.freeze(rt);
     id.* += 1;
     return key;
+}
+
+fn pushLocation(rt: *Runtime, ary: *RArray, at: Location) void {
+    for ([_]i64{ at.first_line, at.first_column, at.last_line, at.last_column }) |n| ary.pushPresized(rt.heap, Value.fromInt(n));
 }
 
 /// `Primitive.rb_coverage_stub(source, path)`: the lines `Coverage` would count.
@@ -290,5 +454,21 @@ pub fn builtinHit(rt: *Runtime, counter: Value) Error!Value {
         const ptr: *Counter = @ptrFromInt(@as(usize, @intCast(counter.toInt())));
         _ = ptr.fetchAdd(1, .monotonic);
     }
+    return .qnil;
+}
+
+/// `Primitive.rb_coverage_call(site)`: what the compiler puts at the start of a `def` or block,
+/// once its parameters are set. Only counts a block when it is running as a method.
+pub fn builtinCall(rt: *Runtime, site: Value) Error!Value {
+    const cov = &rt.shared.coverage;
+    if (!cov.counting_methods.load(.monotonic)) return .qnil;
+    const code = rt.vm.runningCode();
+    if (!code.isLayout(.method)) return .qnil;
+    const method = code.cast(RMethod);
+    // A block can be inlined into the method that calls it.
+    const running = Coverage.siteOf(method) orelse return .qnil;
+    if (@intFromPtr(running) != @as(usize, @intCast(site.toInt()))) return .qnil;
+    const record = try cov.recordOf(rt, method, running, &cov.called_methods);
+    _ = record.calls.fetchAdd(1, .monotonic);
     return .qnil;
 }

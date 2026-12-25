@@ -495,6 +495,287 @@ class TestCoverage < ZRuby::TestCase
     assert_equal({ @path => { branches: {} } }, Coverage.result)
   end
 
+  # How often each method in `source` was called, without the end of its location.
+  def methods_in(source, **options)
+    Coverage.start(methods: true, **options)
+    run_source(source)
+    calls(Coverage.result)
+  end
+
+  def calls(result, path = @path)
+    result.fetch(path).fetch(:methods).to_h do |(owner, name, line, column), count|
+      [[owner.inspect, name, line, column], count]
+    end
+  end
+
+  def test_methods
+    Coverage.start(methods: true)
+    run_source(<<~RUBY)
+      class CovMethods
+        def a; end
+          def b
+            1
+        end
+        def self.c(x) = x
+        def é; end
+      end
+      2.times { CovMethods.new.a }
+      CovMethods.c(1)
+    RUBY
+    klass = Object.const_get(:CovMethods)
+    assert_equal({
+      [klass, :a, 2, 2, 2, 12] => 2,
+      [klass, :b, 3, 4, 5, 5] => 0,
+      [klass.singleton_class, :c, 6, 2, 6, 19] => 1,
+      [klass, :é, 7, 2, 7, 13] => 0
+    }, Coverage.result[@path][:methods])
+  end
+
+  def test_methods_from_blocks
+    source = <<~RUBY
+      class CovBlocks
+        define_method(:a) { }
+        body = proc { |x| x }
+        define_method(:b, &body)
+        define_method(:c, &body)
+        define_method(:d, ->(x) { x })
+        body.call(1)
+        attr_reader :e
+      end
+      o = CovBlocks.new
+      o.a; o.a; o.b(1); o.d(1); o.e
+    RUBY
+    assert_equal({
+      ["CovBlocks", :a, 2, 20] => 2,
+      ["CovBlocks", :b, 3, 14] => 1,
+      ["CovBlocks", :c, 3, 14] => 0,
+      ["CovBlocks", :d, 6, 20] => 1
+    }, methods_in(source))
+  end
+
+  # A block given to a builtin can be compiled into the method that calls it.
+  def test_blocks_that_are_not_methods
+    source = <<~RUBY
+      class CovInline
+        def a = [1, 2].each { |x| x }
+        define_method(:b) { [1, 2].map { |x| x } }
+      end
+      CovInline.new.a
+      CovInline.new.b
+    RUBY
+    assert_equal({ ["CovInline", :a, 2, 2] => 1, ["CovInline", :b, 3, 20] => 1 }, methods_in(source))
+  end
+
+  def test_aliases_count_as_the_original
+    source = <<~RUBY
+      module CovAliased
+        def m; end
+        alias n m
+      end
+      class CovAliases
+        include CovAliased
+        def a; end
+        alias b a
+        alias_method :c, :b
+        alias o m
+        private :b
+      end
+      class CovAliasesBelow < CovAliases
+        alias d a
+        private :c
+      end
+      x = CovAliases.new
+      x.a; x.send(:b); x.c; x.m; x.n; x.o
+      CovAliasesBelow.new.d
+      CovAliasesBelow.new.send(:c)
+    RUBY
+    assert_equal({
+      ["CovAliased", :m, 2, 2] => 3,
+      ["CovAliases", :a, 7, 2] => 4,
+      # An alias in another class is a method of that class.
+      ["CovAliasesBelow", :a, 7, 2] => 1
+    }, methods_in(source))
+  end
+
+  def test_copied_methods_have_their_own_count
+    source = <<~RUBY
+      class CovCopied
+        def a; end
+      end
+      CovCopy = CovCopied.dup
+      CovCopy.new.a
+      module CovFunction
+        module_function
+        def b; end
+      end
+      CovFunction.b
+      class CovCopied
+        define_method(:c, instance_method(:a))
+      end
+      CovCopied.new.c
+    RUBY
+    assert_equal({
+      ["CovCopied", :a, 2, 2] => 1,
+      ["CovCopy", :a, 2, 2] => 1,
+      ["CovFunction", :b, 8, 2] => 0,
+      ["#<Class:CovFunction>", :b, 8, 2] => 1
+    }, methods_in(source))
+  end
+
+  def test_refined_methods
+    source = <<~RUBY
+      module CovRefined
+        refine(String) { def cov_a; end }
+      end
+      using CovRefined
+      "".cov_a
+    RUBY
+    assert_equal({ ["#<refinement:String@CovRefined>", :cov_a, 2, 19] => 1 }, methods_in(source))
+  end
+
+  def test_redefined_and_removed_methods
+    source = <<~RUBY
+      class CovRedefined
+        def a; end
+        new.a
+        def a; end
+        def b; end
+        remove_method :b
+        2.times { def c; end; new.c }
+      end
+      GC.start
+      CovRedefined.new.a
+    RUBY
+    assert_equal({
+      ["CovRedefined", :a, 2, 2] => 1,
+      ["CovRedefined", :a, 4, 2] => 1,
+      ["CovRedefined", :b, 5, 2] => 0,
+      # Both are at the same place, so they are counted together.
+      ["CovRedefined", :c, 7, 12] => 2
+    }, silently { methods_in(source) })
+  end
+
+  # Only once its parameters are set has a method been called.
+  def test_calls_that_never_start
+    source = <<~RUBY
+      class CovCalls
+        def a(x); end
+        def b(x = raise); end
+        def c = raise
+        define_method(:d) { |x| }
+      end
+      %i[a b c d].each { |name| CovCalls.new.send(name) rescue nil }
+    RUBY
+    assert_equal({
+      ["CovCalls", :a, 2, 2] => 0,
+      ["CovCalls", :b, 3, 2] => 0,
+      ["CovCalls", :c, 4, 2] => 1,
+      ["CovCalls", :d, 5, 20] => 0
+    }, methods_in(source))
+  end
+
+  def test_ways_to_call_a_method
+    source = <<~RUBY
+      class CovWays
+        def a(*) = nil
+        def method_missing(name) = name
+        def respond_to_missing?(*) = true
+      end
+      class CovWaysBelow < CovWays
+        def a = super
+      end
+      o = CovWaysBelow.new
+      o.a
+      o.send(:a)
+      o.method(:a).call
+      [o].each(&:a)
+      CovWays.instance_method(:a).bind_call(o)
+      Fiber.new { o.a }.resume
+      Thread.new { o.a }.join
+      o.unknown
+    RUBY
+    assert_equal({
+      ["CovWays", :a, 2, 2] => 7,
+      ["CovWays", :method_missing, 3, 2] => 1,
+      ["CovWays", :respond_to_missing?, 4, 2] => 0,
+      ["CovWaysBelow", :a, 7, 2] => 6
+    }, methods_in(source))
+  end
+
+  # A result keeps the classes it lists, wherever the collector moves them.
+  def test_methods_of_collected_classes
+    Coverage.start(methods: true)
+    run_source(<<~RUBY)
+      200.times do |i|
+        Class.new { define_singleton_method(:number) { i }; def a; end }.new.a
+      end
+      GC.start
+    RUBY
+    called = Coverage.result[@path][:methods].select { |key, _| key[1] == :a }
+    assert_equal [1], called.values.uniq
+    assert_equal [*0...200], called.keys.map { |key| key[0].number }
+  end
+
+  def test_methods_in_eval
+    source = <<~RUBY
+      class CovEval
+        class_eval "def a; end", __FILE__, 10
+        class_eval "def b; end", __FILE__, -1
+        class_eval "def c; end", "cov_eval.rb"
+      end
+      CovEval.new.a
+    RUBY
+    # Where it says it is counts, even if `eval` isn't covered.
+    assert_equal({ ["CovEval", :a, 10, 0] => 1 }, methods_in(source))
+
+    Coverage.start(methods: true, eval: true)
+    silently { run_source(source) }
+    result = Coverage.result
+    assert_equal({ ["CovEval", :a, 10, 0] => 1 }, calls(result))
+    assert_equal({ ["CovEval", :c, 1, 0] => 0 }, calls(result, "cov_eval.rb"))
+  end
+
+  def test_clear_methods
+    Coverage.start(methods: true)
+    run_source("class CovClear; def a; end; def b; end; end\nCovClear.new.a\n")
+    a, b = ["CovClear", :a, 1, 16], ["CovClear", :b, 1, 28]
+    assert_equal({ a => 1, b => 0 }, calls(Coverage.result(stop: false, clear: true)))
+    Object.const_get(:CovClear).new.b
+    assert_equal({ a => 0, b => 1 }, calls(Coverage.peek_result))
+    Coverage.suspend
+    Object.const_get(:CovClear).new.b
+    assert_equal({ a => 0, b => 1 }, calls(Coverage.result))
+  end
+
+  def test_loading_again_adds_to_methods
+    source = "class CovAgain; def a; end; end\nCovAgain.new.a\n"
+    a = ["CovAgain", :a, 1, 16]
+    Coverage.start(methods: true)
+    silently { 2.times { run_source(source) } }
+    assert_equal({ a => 2 }, calls(Coverage.result))
+    # A method from before is counted too, but only once its file is loaded again.
+    before = Object.const_get(:CovAgain).instance_method(:a)
+    Coverage.start(methods: true)
+    before.bind_call(Object.const_get(:CovAgain).new)
+    refute Coverage.peek_result.key?(@path)
+    silently { run_source(source) }
+    assert_equal({ a => 2 }, calls(Coverage.result))
+  end
+
+  def test_method_result_shape
+    source = "def self.cov_shape; end\n"
+    Coverage.start(:all)
+    run_source(source)
+    counts = Coverage.result[@path]
+    assert_equal %i[lines branches methods], counts.keys
+    refute counts[:methods].frozen?
+    assert counts[:methods].keys[0].frozen?
+
+    Coverage.start(methods: true)
+    run_source("1\n")
+    assert_equal({ methods: {} }, Coverage.result[@path])
+  end
+
   def test_result_shape
     Coverage.start
     run_source("String.new\n")
@@ -602,6 +883,7 @@ class TestCoverage < ZRuby::TestCase
   def test_supported
     assert Coverage.supported?(:lines)
     assert Coverage.supported?(:branches)
+    assert Coverage.supported?(:methods)
     assert Coverage.supported?(:eval)
     refute Coverage.supported?(:nonsense)
     assert_raise(TypeError) { Coverage.supported?("lines") }
