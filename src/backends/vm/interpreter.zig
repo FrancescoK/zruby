@@ -2268,7 +2268,7 @@ pub const VM = struct {
         const iseq = method_mod.codeIseq(code).cast(RISeq);
         const pos = if (ret_pc == 0) null else iseq.positionAt(ret_pc - 1);
         const site: ?CallInfo = if (ret_pc == 0) null else switch (opOf(iseq.insns()[ret_pc - 1])) {
-            .call, .callstatic, .callfinal => CallInfo.fromValue(iseq.callInfoSlice()[@as(Call, @bitCast(iseq.insns()[ret_pc - 1])).ci]),
+            .call, .callfast, .callstatic, .callfinal => CallInfo.fromValue(iseq.callInfoSlice()[@as(Call, @bitCast(iseq.insns()[ret_pc - 1])).ci]),
             else => null,
         };
         return .{
@@ -4171,6 +4171,38 @@ pub const VM = struct {
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
+            .callfast => {
+                const x: Call = @bitCast(word);
+                if (x.recv_self) regs[0] = stack[fp + frame_self];
+                const frame_cref = method_mod.codeCref(stack[fp + frame_method]);
+                if (frame_cref == .qnil or !frame_cref.cast(RCRef).has_refinements) {
+                    const recv_class = self.rt.classOf(regs[0]);
+                    if (v.iseq.methodSlot0At(x.ci).lookup(recv_class)) |target| {
+                        const def = target.cast(RMethod).body();
+                        if (def.kind == .iseq) {
+                            @branchHint(.likely);
+                            if (def._arity == @as(i32, @intCast(x.k)) - 1) {
+                                self.enterFrameIseq(.{ .pc = @intCast(pc + 1), .argc = x.k }, target, def.code.iseq.cast(RISeq), .qnil, cursor) catch |err| {
+                                    try self.intoHandler(err, cursor, entry_sp);
+                                    word = v.fetch(publish, pc);
+                                    continue :vm opOf(word);
+                                };
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
+                            }
+                        } else if (def.kind == .ivar_get and x.k == 1) {
+                            if (tryReadIvarDefCached(def, regs[0])) |val| {
+                                regs[lir.ret] = val;
+                                returnSaved(stack, &sp, regs, x.saved);
+                                pc += 1;
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
+                            }
+                        }
+                    }
+                }
+                continue :vm .call;
+            },
             .call, .callstatic, .callfinal => {
                 const x: Call = @bitCast(word);
                 const site_val = v.iseq.callInfoAt(x.ci);
@@ -4607,7 +4639,7 @@ pub const VM = struct {
                 const caller_words = v.words();
                 const call_word = caller_words[pc - 1];
                 const call_op = opOf(call_word);
-                if (call_op == .call or call_op == .callstatic or call_op == .callfinal or call_op == .invokeblock) {
+                if (call_op == .callfast or call_op == .call or call_op == .callstatic or call_op == .callfinal or call_op == .invokeblock) {
                     @branchHint(.likely);
                     returnSaved(stack, &sp, regs, @truncate(call_word >> 48));
                 } else {
@@ -5159,7 +5191,7 @@ noinline fn returnSavedWordCold(stack: [*]const Value, sp_in: usize, regs: *[lir
     const saved: u16 = if (isBinOp(op))
         @truncate(call_word >> 48)
     else switch (op) {
-        .call, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(call_word >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(call_word >> 48),
         else => 0,
     };
     returnSavedWord(stack, &sp, regs, call_word, saved);
@@ -5175,7 +5207,7 @@ inline fn savedBefore(words: anytype, pc: usize) u16 {
     const op = opOf(words[pc - 1]);
     if (isBinOp(op)) return @truncate(words[pc - 1] >> 48);
     return switch (op) {
-        .call, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(words[pc - 1] >> 48),
+        .call, .callfast, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -5579,21 +5611,17 @@ pub const Op = opEnum: {
     // `ldri` an `ldrimm` small enough to carry, and the `br<cmp>` ops a `brcmp` or
     // `brcmpi` by comparison, so none has a LIR insn of its own.
     const names = @typeInfo(lir.LirInsn).@"union".field_names ++ .{
-        "callstatic",   "callfinal",     "ldri",
-        "brlt",         "brlte",         "brgt",
-        "brgte",        "brlti",         "brltei",
-        "brgti",        "brgtei",        "binop_add",
-        "binop_sub",    "binop_mul",     "binop_div",
-        "binop_mod",    "binop_bitand",  "binop_bitor",
-        "binop_bitxor", "binop_shl",     "binop_shr",
-        "binop_lt",     "binop_le",      "binop_gt",
-        "binop_ge",     "binop_eq",      "binop_neq",
-        "binopi_add",   "binopi_sub",    "binopi_mul",
-        "binopi_div",   "binopi_mod",    "binopi_bitand",
-        "binopi_bitor", "binopi_bitxor", "binopi_shl",
-        "binopi_shr",   "binopi_lt",     "binopi_le",
-        "binopi_gt",    "binopi_ge",     "binopi_eq",
-        "binopi_neq",
+        "callfast",   "callstatic",    "callfinal",    "ldri",
+        "brlt",       "brlte",         "brgt",         "brgte",
+        "brlti",      "brltei",        "brgti",        "brgtei",
+        "binop_add",  "binop_sub",     "binop_mul",    "binop_div",
+        "binop_mod",  "binop_bitand",  "binop_bitor",  "binop_bitxor",
+        "binop_shl",  "binop_shr",     "binop_lt",     "binop_le",
+        "binop_gt",   "binop_ge",      "binop_eq",     "binop_neq",
+        "binopi_add", "binopi_sub",    "binopi_mul",   "binopi_div",
+        "binopi_mod", "binopi_bitand", "binopi_bitor", "binopi_bitxor",
+        "binopi_shl", "binopi_shr",    "binopi_lt",    "binopi_le",
+        "binopi_gt",  "binopi_ge",     "binopi_eq",    "binopi_neq",
     };
     var nm: [names.len][]const u8 = undefined;
     var values: [names.len]u8 = undefined;
@@ -5995,6 +6023,7 @@ pub const Encoded = union(Op) {
     ldrlayout: ParamLayout,
     paramgiven: ParamGiven,
     gather_rest: GatherRest,
+    callfast: Call,
     callstatic: Call,
     callfinal: Call,
     ldri: LoadImm,
@@ -6196,6 +6225,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .ldrlayout => .{ .ldrlayout = @bitCast(word) },
         .paramgiven => .{ .paramgiven = @bitCast(word) },
         .gather_rest => .{ .gather_rest = @bitCast(word) },
+        .callfast => .{ .callfast = @bitCast(word) },
         .callstatic => .{ .callstatic = @bitCast(word) },
         .callfinal => .{ .callfinal = @bitCast(word) },
         .ldri => .{ .ldri = @bitCast(word) },
@@ -6314,6 +6344,12 @@ const Pools = struct {
         if (x.has_block or x.super or x.has_splat or x.has_forward or x.has_kwsplat or
             x.kw_names.len != 0 or x.argc > lir.max_args) return false;
         return x.simple;
+    }
+
+    fn isFastCall(x: anytype) bool {
+        return x.static == null and x.final == null and
+            !x.has_block and !x.super and !x.has_splat and !x.has_forward and !x.has_kwsplat and
+            x.kw_names.len == 0 and x.argc <= lir.max_args;
     }
 
     fn symbolIndex(self: *Pools, name: []const u8) !u16 {
@@ -6663,9 +6699,14 @@ const Pools = struct {
                 .saved = x.saved,
             }),
             .call => |x| @bitCast(Call{
-                .op = if (x.static != null) .callstatic else if (x.final != null) .callfinal else .call,
+                .op = if (x.static != null) .callstatic else if (x.final != null) .callfinal else if (Pools.isFastCall(x)) .callfast else .call,
                 .ci = try p.callInfoIndex(x),
-                .k = if (x.static orelse x.final) |class| try p.staticIndex(class, x.name, if (Pools.isSimpleCall(x)) x.argc else null, x.static == null) else 0,
+                .k = if (x.static orelse x.final) |class|
+                    try p.staticIndex(class, x.name, if (Pools.isSimpleCall(x)) x.argc else null, x.static == null)
+                else if (Pools.isFastCall(x))
+                    x.argc
+                else
+                    0,
                 .simple = Pools.isSimpleCall(x),
                 .recv_self = x.recv_self,
                 .saved = x.saved,
@@ -7642,7 +7683,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .checkblock => |x| .{ .checkblock = .{ .dst = x.dst, .src = x.src } },
         .ldrblockself => |x| .{ .ldrblockself = .{ .dst = x.dst, .src = x.src } },
         .invokeblock => |x| .{ .invokeblock = .{ .argc = x.argc, .pair = x.pair == 1, .splat = x.splat == 1, .kwsplat = x.kwsplat == 1, .saved = x.saved } },
-        .call, .callstatic, .callfinal => |x| blk: {
+        .call, .callfast, .callstatic, .callfinal => |x| blk: {
             const site = try callInfoValueAt(iseq, x.ci);
             const info = CallInfo.fromValue(site);
             // Interning is what makes the names themselves borrowable: `id2name`
@@ -8025,7 +8066,7 @@ test "every opcode round-trips its own fields" {
             // call-info table, not the symbol pool, so it does not shift `:sym` or
             // `Object`.
             .insn = .{ .call = .{ .name = "puts", .argc = 2 } },
-            .want = .{ .call = .{ .op = .call, .ci = 0 } },
+            .want = .{ .callfast = .{ .op = .callfast, .ci = 0, .k = 2 } },
         },
         .{
             // Symbol 1: shares the name pool with `:sym` above (but not with `"puts"`,
@@ -8549,7 +8590,7 @@ test "call round-trips its has_block bit" {
 
     const without = (try decode(try pools.encodeInsn(.{
         .call = .{ .name = "each", .argc = 1 },
-    }))).call;
+    }))).callfast;
     try testing.expect(!pools.call_infos.items[without.ci].flags.has_block);
 }
 
@@ -8566,7 +8607,7 @@ test "call round-trips its is_super bit" {
 
     const plain = (try decode(try pools.encodeInsn(.{
         .call = .{ .name = "foo", .argc = 1, .self_call = true },
-    }))).call;
+    }))).callfast;
     try testing.expect(!pools.call_infos.items[plain.ci].flags.is_super);
 
     // And it survives the packed-immediate trip, which is how a call site's flags reach
@@ -8745,7 +8786,7 @@ test "an encoded sequence reports the line of each call it contains" {
     defer lines.deinit(mem);
     for (iseq.insns(), 0..) |word, pc| {
         switch (try decode(word)) {
-            .call, .callfinal, .binop_add, .binopi_add => {},
+            .call, .callfast, .callfinal, .binop_add, .binopi_add => {},
             else => continue,
         }
         const pos = iseq.positionAt(pc).?;
