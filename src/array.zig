@@ -236,6 +236,42 @@ pub const RArray = struct {
         return dst.get();
     }
 
+    pub fn builtinAryRotateBang(rt: *Runtime, recv: Value, count_v: Value) Error!Value {
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
+        const elems = recv.cast(Self).slice();
+        if (elems.len <= 1) return recv;
+        const count = count_v.toInt();
+        const start: usize = @intCast(@mod(count, @as(i64, @intCast(elems.len))));
+        if (start != 0) std.mem.rotate(Value, elems, start);
+        return recv;
+    }
+
+    pub noinline fn arrayPlusFast(rt: *Runtime, lhs_v: Value, rhs_v: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const lhs = scope.hold(Self, lhs_v);
+        const rhs = scope.hold(Self, rhs_v);
+        const a_len = lhs.ptr().len();
+        const b_len = rhs.ptr().len();
+        const total = a_len + b_len;
+        const out_v = try RArray.init(rt, total, rt.cArray);
+        if (total == 0) return out_v;
+        const out = out_v.cast(Self);
+        const dst_buf_val = out.buf;
+        const dst_buf = out.buffer();
+        const dst_slots = dst_buf.items()[0..total];
+        const a_slots = lhs.ptr().slice();
+        const b_slots = rhs.ptr().slice();
+        for (dst_slots[0..a_len], a_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        for (dst_slots[a_len..total], b_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        dst_buf.len = total;
+        return out_v;
+    }
+
     /// `Array#shift`: remove and return the first element, or nil when empty. The
     /// frozen check comes before the empty one, so `[].freeze.shift` raises rather
     /// than answering nil — CRuby's `rb_ary_shift` checks in that order too.

@@ -1411,7 +1411,7 @@ const LirAssembler = struct {
                 blk: {
                     const kind = BinOpKind.fromName(x.name) orelse break :blk null;
                     if (x.flags.static) |cls| {
-                        if (!std.mem.eql(u8, cls, "Integer") and !(kind == .shl and std.mem.eql(u8, cls, "Array"))) break :blk null;
+                        if (!std.mem.eql(u8, cls, "Integer") and !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array"))) break :blk null;
                     }
                     break :blk kind;
                 } else null;

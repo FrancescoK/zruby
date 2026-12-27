@@ -3619,6 +3619,19 @@ pub const VM = struct {
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     }
+                } else if (comptime op == .binop_add) {
+                    if (!self.rt.relaxed and lhs.isArray() and rhs.isArray() and lhs.header().class == self.rt.cArray) {
+                        self.ec.sp = sp;
+                        regs[x.dst] = RArray.arrayPlusFast(self.rt, lhs, rhs) catch |err| {
+                            try self.intoHandler(err, cursor, entry_sp);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        };
+                        v.reload();
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    }
                 } else if (comptime op == .binop_shl) {
                     if (!self.rt.relaxed and lhs.isArray() and lhs.header().class == self.rt.cArray and !lhs.isFrozen() and lhs.header().shape().id == .root) {
                         const buf = lhs.cast(RArray).buf.cast(ArrayBuffer);

@@ -337,6 +337,7 @@ class Array
 
   alias collect! map!
 
+  # @frozen
   #: (Array) -> Array
   def + other
     other = Primitive.coerce_to(other, :array)
@@ -1162,7 +1163,7 @@ class Array
   def rotate! count = 1
     count = Primitive.coerce_to(count, :long)
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
-    replace rotate(count)
+    Primitive.rb_ary_rotate_bang(self, count)
   end
 
   # @frozen
