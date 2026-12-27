@@ -4154,6 +4154,16 @@ pub const VM = struct {
                 if (info.argc <= lir.max_args and
                     !info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat)
                 {
+                    if (def.kind == .method_call) {
+                        @branchHint(.cold);
+                        const bound = regs[lir.arg(0)].cast(RMethodObj);
+                        const inner_def = bound.entry.cast(RMethod).body();
+                        if (inner_def.kind == .iseq or inner_def.kind == .native or inner_def.kind == .ivar_get) {
+                            target = bound.entry;
+                            regs[lir.arg(0)] = bound.recv;
+                            def = inner_def;
+                        }
+                    }
                     if (def.kind == .iseq) {
                         @branchHint(.likely);
                         const given: usize = info.argc - 1;
@@ -4249,9 +4259,14 @@ pub const VM = struct {
                             },
                             .ivar_get => if (info.argc == 1) {
                                 const recv = regs[lir.arg(0)];
-                                const val = recv.readIvarInternal(self.rt, def.ivar());
-                                if (!self.rt.ivarReadNeedsCheck(recv, val)) {
-                                    regs[lir.ret] = val;
+                                const val = tryReadIvarDefCached(def, recv) orelse blk: {
+                                    @branchHint(.cold);
+                                    const slow_val = readIvarDefSlow(self.rt, def, recv);
+                                    if (self.rt.ivarReadNeedsCheck(recv, slow_val)) break :blk null;
+                                    break :blk slow_val;
+                                };
+                                if (val) |v_res| {
+                                    regs[lir.ret] = v_res;
                                     returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                                     pc += 1;
                                     word = v.fetch(publish, pc);
@@ -5290,6 +5305,44 @@ inline fn evalFixnumBinOp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) 
         .eq => Value.fromBool(lhs == rhs),
         .neq => Value.fromBool(lhs != rhs),
     };
+}
+
+inline fn tryReadIvarDefCached(def: *const RMethodDef, recv: Value) ?Value {
+    if (!recv.isHeapObject()) return null;
+    const h = recv.header();
+    const layout = h.bits.layout;
+    if (layout == .class or layout == .module) return null;
+    const word = h.shape();
+    const raw = @atomicLoad(u64, &def.ivar_cache, .acquire);
+    const expected = word.guard(.read) | (@as(u32, @backingInt(IvarCache.Kind.present)) << @bitOffsetOf(IvarCache.EntryMeta, "kind"));
+    if (@as(u32, @truncate(raw)) == expected) {
+        const index: u8 = @truncate(raw >> @bitOffsetOf(IvarCache.EntryMeta, "index"));
+        return @atomicLoad(Value, &h.fieldsBaseWith(word)[index], .monotonic);
+    }
+    return null;
+}
+
+noinline fn readIvarDefSlow(rt: *const Runtime, def: *RMethodDef, recv: Value) Value {
+    if (recv.isHeapObject()) {
+        const h = recv.header();
+        const layout = h.bits.layout;
+        if (layout != .class and layout != .module) {
+            const word = h.shape();
+            if (!word.complex) {
+                if (rt.shared.shapes.indexOf(word.id, def.ivar())) |index| {
+                    const entry: IvarCache.EntryMeta = .{
+                        .shape_id = word.id,
+                        .dest_shape_id = word.id,
+                        .index = index,
+                        .kind = .present,
+                    };
+                    @atomicStore(u64, &def.ivar_cache, @bitCast(entry), .release);
+                    return @atomicLoad(Value, &h.fieldsBaseWith(word)[index], .monotonic);
+                }
+            }
+        }
+    }
+    return recv.readIvarInternal(rt, def.ivar());
 }
 
 inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {

@@ -156,6 +156,8 @@ pub const RMethodDef = struct {
     original_owner: Value = Value.qnil,
     /// Cached return value for `.constant` leaf methods; traced when a heap object.
     leaf_val: Value = Value.absent,
+    /// Inline shape cache (`IvarCache.EntryMeta`) for `.ivar_get` (`attr_reader`).
+    ivar_cache: u64 = 0,
     _arity: i32,
     original_id: SymbolId,
     kind: Kind,
