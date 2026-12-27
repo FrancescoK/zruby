@@ -979,7 +979,7 @@ pub const VM = struct {
     }
 
     /// `SystemStackError`
-    inline fn overflow(self: *VM) RtError {
+    noinline fn overflow(self: *VM) RtError {
         return self.rt.raiseWith(self.rt.eSystemStackError, "stack level too deep");
     }
 
@@ -3677,7 +3677,27 @@ pub const VM = struct {
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if ((lhs.raw() & rhs.raw() & 1) != 0) {
-                    if (evalFixnumBinOp(comptime binOpKind(op), lhs, rhs)) |res| {
+                    const kind = comptime binOpKind(op);
+                    if (comptime isBinOpCmp(kind)) {
+                        const taken = evalFixnumCmp(kind, lhs, rhs);
+                        regs[x.dst] = Value.fromBool(taken);
+                        var next_pc = pc + 1;
+                        var next_word = v.fetch(publish, next_pc);
+                        if (opOf(next_word) == .brif) {
+                            const br: Brif = @bitCast(next_word);
+                            if (br.cond == x.dst) {
+                                const to: usize = if (taken) br.truthy else br.falsy;
+                                if (to > next_pc) {
+                                    next_pc = to;
+                                    next_word = v.fetch(publish, to);
+                                }
+                            }
+                        }
+                        pc = next_pc;
+                        word = next_word;
+                        continue :vm opOf(word);
+                    }
+                    if (evalFixnumBinOp(kind, lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
                         word = v.fetch(publish, pc);
@@ -3752,7 +3772,27 @@ pub const VM = struct {
                 const lhs = regs[x.lhs];
                 if (lhs.isFixnum()) {
                     const rhs = Value.fromInt(x.rhs);
-                    if (evalFixnumBinOp(comptime binOpImmKind(op), lhs, rhs)) |res| {
+                    const kind = comptime binOpImmKind(op);
+                    if (comptime isBinOpCmp(kind)) {
+                        const taken = evalFixnumCmp(kind, lhs, rhs);
+                        regs[x.dst] = Value.fromBool(taken);
+                        var next_pc = pc + 1;
+                        var next_word = v.fetch(publish, next_pc);
+                        if (opOf(next_word) == .brif) {
+                            const br: Brif = @bitCast(next_word);
+                            if (br.cond == x.dst) {
+                                const to: usize = if (taken) br.truthy else br.falsy;
+                                if (to > next_pc) {
+                                    next_pc = to;
+                                    next_word = v.fetch(publish, to);
+                                }
+                            }
+                        }
+                        pc = next_pc;
+                        word = next_word;
+                        continue :vm opOf(word);
+                    }
+                    if (evalFixnumBinOp(kind, lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
                         word = v.fetch(publish, pc);
@@ -3835,7 +3875,7 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(lhs.toInt() >= rhs.toInt());
                 } else {
                     self.ec.sp = sp;
-                    const order = try compareReal(self.rt, lhs, rhs);
+                    const order = try compareRealSlow(self.rt, lhs, rhs);
                     v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .lt else false);
                 }
@@ -3851,7 +3891,7 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(lhs.toInt() > rhs.toInt());
                 } else {
                     self.ec.sp = sp;
-                    const order = try compareReal(self.rt, lhs, rhs);
+                    const order = try compareRealSlow(self.rt, lhs, rhs);
                     v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .gt else false);
                 }
@@ -3867,7 +3907,7 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(lhs.toInt() <= rhs.toInt());
                 } else {
                     self.ec.sp = sp;
-                    const order = try compareReal(self.rt, lhs, rhs);
+                    const order = try compareRealSlow(self.rt, lhs, rhs);
                     v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .gt else false);
                 }
@@ -3883,7 +3923,7 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(lhs.toInt() < rhs.toInt());
                 } else {
                     self.ec.sp = sp;
-                    const order = try compareReal(self.rt, lhs, rhs);
+                    const order = try compareRealSlow(self.rt, lhs, rhs);
                     v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .lt else false);
                 }
@@ -4433,20 +4473,9 @@ pub const VM = struct {
                 const x: Brif = @bitCast(word);
                 const to = if (regs[x.cond].isTruthy()) x.truthy else x.falsy;
                 if (to <= pc) {
-                    if (self.rt.interruptPending()) {
-                        self.backEdge(sp, fp) catch |err| {
-                            try self.intoHandler(err, cursor, entry_sp);
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        };
-                        v.reload(self.ec.stack[fp + frame_method]);
-                    }
-                    if ((self.rt.profiler != null) != publish) {
-                        self.ec.sp = sp;
-                        self.ec.fp = fp;
-                        self.ec.pc = to;
-                        return error.Respecialize;
-                    }
+                    @branchHint(.cold);
+                    word = @bitCast(Jump{ .op = .jump, .target = to });
+                    continue :vm .jump;
                 }
                 pc = to;
                 word = v.fetch(publish, pc);
@@ -4463,33 +4492,23 @@ pub const VM = struct {
                     break :blk .{ regs[x.lhs], regs[x.rhs], x.truthy, x.falsy };
                 };
                 const kind = comptime @tagName(op)[2..if (imm_form) @tagName(op).len - 1 else @tagName(op).len];
-                const taken = if (lhs.isFixnum() and rhs.isFixnum()) cmp: {
-                    const a = lhs.toInt();
-                    const b = rhs.toInt();
+                const taken = if ((lhs.raw() & rhs.raw() & 1) != 0) cmp: {
+                    const a: Value.TaggedInt = lhs.toTaggedInt();
+                    const b: Value.TaggedInt = rhs.toTaggedInt();
                     break :cmp if (comptime std.mem.eql(u8, kind, "lt")) a < b else if (comptime std.mem.eql(u8, kind, "lte")) a <= b else if (comptime std.mem.eql(u8, kind, "gt")) a > b else a >= b;
                 } else cmp: {
+                    @branchHint(.cold);
                     self.ec.sp = sp;
-                    const order = try compareReal(self.rt, lhs, rhs);
+                    const order = try compareRealSlow(self.rt, lhs, rhs);
                     v.reload(self.ec.stack[fp + frame_method]);
                     const o = order orelse break :cmp false;
                     break :cmp if (comptime std.mem.eql(u8, kind, "lt")) o == .lt else if (comptime std.mem.eql(u8, kind, "lte")) o != .gt else if (comptime std.mem.eql(u8, kind, "gt")) o == .gt else o != .lt;
                 };
-                const to: usize = if (taken) truthy else falsy;
+                const to: u32 = if (taken) truthy else falsy;
                 if (to <= pc) {
-                    if (self.rt.interruptPending()) {
-                        self.backEdge(sp, fp) catch |err| {
-                            try self.intoHandler(err, cursor, entry_sp);
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        };
-                        v.reload(self.ec.stack[fp + frame_method]);
-                    }
-                    if ((self.rt.profiler != null) != publish) {
-                        self.ec.sp = sp;
-                        self.ec.fp = fp;
-                        self.ec.pc = to;
-                        return error.Respecialize;
-                    }
+                    @branchHint(.cold);
+                    word = @bitCast(Jump{ .op = .jump, .target = to });
+                    continue :vm .jump;
                 }
                 pc = to;
                 word = v.fetch(publish, pc);
@@ -5234,6 +5253,10 @@ noinline fn lookupIndexMethodMiss(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Val
     return .{ .mv = mv };
 }
 
+noinline fn compareRealSlow(rt: *Runtime, lhs: Value, rhs: Value) RtError!?std.math.Order {
+    return compareReal(rt, lhs, rhs);
+}
+
 noinline fn evalArithSlow(rt: *Runtime, op: Op, lhs: Value, rhs: Value) RtError!Value {
     return switch (op) {
         .add => numeric.intPlus(rt, lhs, rhs),
@@ -5246,6 +5269,27 @@ noinline fn evalArithSlow(rt: *Runtime, op: Op, lhs: Value, rhs: Value) RtError!
         .bitxor => numeric.intXor(rt, lhs, rhs),
         .shl => numeric.intLShift(rt, lhs, rhs),
         .shr => numeric.intRShift(rt, lhs, rhs),
+        else => unreachable,
+    };
+}
+
+fn isBinOpCmp(comptime kind: lir.BinOpKind) bool {
+    return switch (kind) {
+        .lt, .le, .gt, .ge, .eq, .neq => true,
+        else => false,
+    };
+}
+
+inline fn evalFixnumCmp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) bool {
+    const ls: Value.TaggedInt = lhs.toTaggedInt();
+    const rs: Value.TaggedInt = rhs.toTaggedInt();
+    return switch (kind) {
+        .lt => ls < rs,
+        .le => ls <= rs,
+        .gt => ls > rs,
+        .ge => ls >= rs,
+        .eq => lhs == rhs,
+        .neq => lhs != rhs,
         else => unreachable,
     };
 }
