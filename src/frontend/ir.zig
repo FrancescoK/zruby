@@ -146,6 +146,12 @@ pub const InstructionName = enum {
     sub,
     mul,
     div,
+    mod,
+    bitand,
+    bitor,
+    bitxor,
+    shl,
+    shr,
     saturating_add,
     fixsign,
     getparam,
@@ -440,6 +446,12 @@ pub const Instruction = union(InstructionName) {
     sub: Arith,
     mul: Arith,
     div: Arith,
+    mod: Arith,
+    bitand: Arith,
+    bitor: Arith,
+    bitxor: Arith,
+    shl: Arith,
+    shr: Arith,
 
     /// A Fixnum plus a constant, clamped to the Fixnum range rather than promoted,
     /// so the result is still a Fixnum. For counters a builtin knows stay small.
@@ -945,8 +957,8 @@ pub const Instruction = union(InstructionName) {
             .loadrange,
             => .Empty,
 
-            .add, .sub, .mul => Effect.writeOnly(.Allocator),
-            .div => Effect.writeOnly(effect.AbstractHeap.Allocator.unionWith(.Raise)),
+            .add, .sub, .mul, .bitand, .bitor, .bitxor => Effect.writeOnly(.Allocator),
+            .div, .mod, .shl, .shr => Effect.writeOnly(effect.AbstractHeap.Allocator.unionWith(.Raise)),
             .saturating_add => .Empty,
 
             // Fresh allocations: `Allocator` only, so an unused one is dead. `gather_rest`

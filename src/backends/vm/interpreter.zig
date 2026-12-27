@@ -2607,18 +2607,38 @@ pub const VM = struct {
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
-            .binop => {
+            inline .binop_add,
+            .binop_sub,
+            .binop_mul,
+            .binop_div,
+            .binop_mod,
+            .binop_bitand,
+            .binop_bitor,
+            .binop_bitxor,
+            .binop_shl,
+            .binop_shr,
+            .binop_lt,
+            .binop_le,
+            .binop_gt,
+            .binop_ge,
+            .binop_eq,
+            .binop_neq,
+            => |op| {
                 const x: BinOp = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
-                    if (evalFixnumBinOp(x.kind, lhs, rhs)) |res| {
+                    if (evalFixnumBinOp(comptime binOpKind(op), lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     }
                 }
+                continue :vm .binop;
+            },
+            .binop => {
+                const x: BinOp = @bitCast(word);
                 if (x.saved != 0) {
                     if (sp + @popCount(x.saved) > self.ec.stack.len) {
                         self.ec.sp = sp;
@@ -2632,6 +2652,8 @@ pub const VM = struct {
                         sp += 1;
                     }
                 }
+                const lhs = regs[x.lhs];
+                const rhs = regs[x.rhs];
                 regs[lir.arg(0)] = lhs;
                 regs[lir.arg(1)] = rhs;
                 continue :vm .call;
@@ -2887,39 +2909,22 @@ pub const VM = struct {
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
-            inline .add, .sub, .mul, .div => |op| {
+            inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |op| {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 std.debug.assert(lhs.isInteger() and rhs.isInteger());
                 if (lhs.isFixnum() and rhs.isFixnum()) {
-                    const a: i128 = lhs.toInt();
-                    const b: i128 = rhs.toInt();
-                    const n: ?i128 = switch (op) {
-                        .add => a + b,
-                        .sub => a - b,
-                        .mul => a * b,
-                        .div => if (b == 0) null else @divFloor(a, b),
-                        else => comptime unreachable,
-                    };
-                    if (n) |int| if (int >= Value.FIXNUM_MIN and int <= Value.FIXNUM_MAX) {
-                        regs[x.dst] = Value.fromInt(@intCast(int));
+                    if (evalFixnumBinOp(comptime @field(lir.BinOpKind, @tagName(op)), lhs, rhs)) |res| {
+                        regs[x.dst] = res;
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
-                    };
+                    }
                 }
-                // A Bignum on either side or out, or a zero divisor: the native's way.
                 self.ec.sp = sp;
                 self.ec.fp = fp;
-                const native = switch (op) {
-                    .add => numeric.intPlus,
-                    .sub => numeric.intMinus,
-                    .mul => numeric.intMul,
-                    .div => numeric.intDiv,
-                    else => comptime unreachable,
-                };
-                const result = native(self.rt, lhs, rhs) catch |err| {
+                const result = evalArithSlow(self.rt, op, lhs, rhs) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
@@ -3212,8 +3217,8 @@ pub const VM = struct {
                     break :blk if (!cached.isSymbol()) cached else null;
                 } else null;
                 self.ec.sp = sp;
-                // `cget`, `cset`, and `binop` arrive here with their own layouts.
-                if (x.recv_self and x.op != .cget and x.op != .cset and x.op != .binop) regs[0] = self.ec.stack[fp + frame_self];
+                // `cget`, `cset`, and `binop_*` arrive here with their own layouts.
+                if (x.recv_self and x.op != .cget and x.op != .cset and !isBinOp(x.op)) regs[0] = self.ec.stack[fp + frame_self];
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
@@ -5107,16 +5112,13 @@ inline fn returnSaved(stack: []const Value, sp: *usize, regs: *[lir.total_regs]V
 
 inline fn returnSavedWord(stack: []const Value, sp: *usize, regs: *[lir.total_regs]Value, word: u64, saved: u16) void {
     returnSaved(stack, sp, regs, saved);
-    switch (opOf(word)) {
-        .binop => {
-            const b: BinOp = @bitCast(word);
-            regs[b.dst] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
-        },
-        .cget => {
-            const idx: Index = @bitCast(word);
-            regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
-        },
-        else => {},
+    const op = opOf(word);
+    if (isBinOp(op)) {
+        const b: BinOp = @bitCast(word);
+        regs[b.dst] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
+    } else if (op == .cget) {
+        const idx: Index = @bitCast(word);
+        regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
     }
 }
 
@@ -5124,9 +5126,12 @@ inline fn returnSavedWord(stack: []const Value, sp: *usize, regs: *[lir.total_re
 /// their word for it; a `popregs` after them restores theirs.
 inline fn savedBefore(words: anytype, pc: usize) u16 {
     comptime std.debug.assert(@bitOffsetOf(Call, "saved") == 48 and @bitOffsetOf(InvokeBlock, "saved") == 48 and
-        @bitOffsetOf(Index, "saved") == 48 and @bitOffsetOf(Index, "ci") == @bitOffsetOf(Call, "ci"));
-    return switch (opOf(words[pc - 1])) {
-        .call, .callstatic, .callfinal, .invokeblock, .cget, .cset, .binop => @truncate(words[pc - 1] >> 48),
+        @bitOffsetOf(Index, "saved") == 48 and @bitOffsetOf(Index, "ci") == @bitOffsetOf(Call, "ci") and
+        @bitOffsetOf(BinOp, "saved") == 48 and @bitOffsetOf(BinOp, "ci") == @bitOffsetOf(Call, "ci"));
+    const op = opOf(words[pc - 1]);
+    if (isBinOp(op)) return @truncate(words[pc - 1] >> 48);
+    return switch (op) {
+        .call, .callstatic, .callfinal, .invokeblock, .cget, .cset => @truncate(words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -5285,7 +5290,23 @@ noinline fn lookupIndexMethodMiss(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Val
     return .{ .mv = mv };
 }
 
-inline fn evalFixnumBinOp(kind: lir.BinOpKind, lhs: Value, rhs: Value) ?Value {
+noinline fn evalArithSlow(rt: *Runtime, op: Op, lhs: Value, rhs: Value) RtError!Value {
+    return switch (op) {
+        .add => numeric.intPlus(rt, lhs, rhs),
+        .sub => numeric.intMinus(rt, lhs, rhs),
+        .mul => numeric.intMul(rt, lhs, rhs),
+        .div => numeric.intDiv(rt, lhs, rhs),
+        .mod => numeric.intMod(rt, lhs, rhs),
+        .bitand => numeric.intAnd(rt, lhs, rhs),
+        .bitor => numeric.intOr(rt, lhs, rhs),
+        .bitxor => numeric.intXor(rt, lhs, rhs),
+        .shl => numeric.intLShift(rt, lhs, rhs),
+        .shr => numeric.intRShift(rt, lhs, rhs),
+        else => unreachable,
+    };
+}
+
+inline fn evalFixnumBinOp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) ?Value {
     const a = lhs.toInt();
     const b = rhs.toInt();
     return switch (kind) {
@@ -5458,10 +5479,15 @@ pub const Op = opEnum: {
     // `ldri` an `ldrimm` small enough to carry, and the `br<cmp>` ops a `brcmp` or
     // `brcmpi` by comparison, so none has a LIR insn of its own.
     const names = @typeInfo(lir.LirInsn).@"union".field_names ++ .{
-        "callstatic", "callfinal", "ldri",
-        "brlt",       "brlte",     "brgt",
-        "brgte",      "brlti",     "brltei",
-        "brgti",      "brgtei",
+        "callstatic",   "callfinal",    "ldri",
+        "brlt",         "brlte",        "brgt",
+        "brgte",        "brlti",        "brltei",
+        "brgti",        "brgtei",       "binop_add",
+        "binop_sub",    "binop_mul",    "binop_div",
+        "binop_mod",    "binop_bitand", "binop_bitor",
+        "binop_bitxor", "binop_shl",    "binop_shr",
+        "binop_lt",     "binop_le",     "binop_gt",
+        "binop_ge",     "binop_eq",     "binop_neq",
     };
     var nm: [names.len][]const u8 = undefined;
     var values: [names.len]u8 = undefined;
@@ -5714,9 +5740,22 @@ pub const Hget = bitpack struct(u64) { op: Op, recv: u8, key: u8, _pad: u24 = 0,
 /// `cget`/`cset`. `ci` and `saved` sit where `Call` has them, so the fallback runs
 /// the `call` handler on this same word.
 pub const Index = bitpack struct(u64) { op: Op, ci: u16, recv: u8, key: u8, value: u8 = 0, saved: u16 = 0 };
-/// `binop`. `ci` and `saved` sit where `Call` has them, so the fallback runs
+/// `binop_*`. `ci` and `saved` sit where `Call` has them, so the fallback runs
 /// the `call` handler on this same word.
-pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, dst: u5, lhs: u5, rhs: u5, kind: lir.BinOpKind, _pad: u5 = 0, saved: u16 = 0 };
+pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, dst: u8, lhs: u8, rhs: u8, saved: u16 = 0 };
+
+inline fn isBinOp(op: Op) bool {
+    const first = @backingInt(Op.binop_add);
+    return @backingInt(op) -% first < @typeInfo(lir.BinOpKind).@"enum".field_names.len;
+}
+
+fn binOpOf(kind: lir.BinOpKind) Op {
+    return @fromBackingInt(@backingInt(Op.binop_add) + @as(u8, @backingInt(kind)));
+}
+
+fn binOpKind(comptime op: Op) lir.BinOpKind {
+    return @fromBackingInt(@as(u4, @intCast(@backingInt(op) - @backingInt(Op.binop_add))));
+}
 pub const SetIvar = bitpack struct(u64) { op: Op, recv: u8, src: u8, sym: u16, ic: u16 = 0, _pad: u8 = 0 };
 /// `sym` indexes the symbol pool, the same as `SetIvar`: `Value.readIvarInternal` looks the
 /// name up in the shape tree.
@@ -5773,6 +5812,12 @@ pub const Encoded = union(Op) {
     sub: Eql,
     mul: Eql,
     div: Eql,
+    mod: Eql,
+    bitand: Eql,
+    bitor: Eql,
+    bitxor: Eql,
+    shl: Eql,
+    shr: Eql,
     satadd: SatAdd,
     addi: ArithImm,
     subi: ArithImm,
@@ -5845,6 +5890,22 @@ pub const Encoded = union(Op) {
     brltei: BrCmpImm,
     brgti: BrCmpImm,
     brgtei: BrCmpImm,
+    binop_add: BinOp,
+    binop_sub: BinOp,
+    binop_mul: BinOp,
+    binop_div: BinOp,
+    binop_mod: BinOp,
+    binop_bitand: BinOp,
+    binop_bitor: BinOp,
+    binop_bitxor: BinOp,
+    binop_shl: BinOp,
+    binop_shr: BinOp,
+    binop_lt: BinOp,
+    binop_le: BinOp,
+    binop_gt: BinOp,
+    binop_ge: BinOp,
+    binop_eq: BinOp,
+    binop_neq: BinOp,
 };
 
 /// The checked read, for the disassembler and for tests.
@@ -5896,6 +5957,12 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .sub => .{ .sub = @bitCast(word) },
         .mul => .{ .mul = @bitCast(word) },
         .div => .{ .div = @bitCast(word) },
+        .mod => .{ .mod = @bitCast(word) },
+        .bitand => .{ .bitand = @bitCast(word) },
+        .bitor => .{ .bitor = @bitCast(word) },
+        .bitxor => .{ .bitxor = @bitCast(word) },
+        .shl => .{ .shl = @bitCast(word) },
+        .shr => .{ .shr = @bitCast(word) },
         .satadd => .{ .satadd = @bitCast(word) },
         .fixsign => .{ .fixsign = @bitCast(word) },
         .defmethod => .{ .defmethod = @bitCast(word) },
@@ -5945,6 +6012,22 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .cset => .{ .cset = @bitCast(word) },
         .cget => .{ .cget = @bitCast(word) },
         .binop => .{ .binop = @bitCast(word) },
+        .binop_add => .{ .binop_add = @bitCast(word) },
+        .binop_sub => .{ .binop_sub = @bitCast(word) },
+        .binop_mul => .{ .binop_mul = @bitCast(word) },
+        .binop_div => .{ .binop_div = @bitCast(word) },
+        .binop_mod => .{ .binop_mod = @bitCast(word) },
+        .binop_bitand => .{ .binop_bitand = @bitCast(word) },
+        .binop_bitor => .{ .binop_bitor = @bitCast(word) },
+        .binop_bitxor => .{ .binop_bitxor = @bitCast(word) },
+        .binop_shl => .{ .binop_shl = @bitCast(word) },
+        .binop_shr => .{ .binop_shr = @bitCast(word) },
+        .binop_lt => .{ .binop_lt = @bitCast(word) },
+        .binop_le => .{ .binop_le = @bitCast(word) },
+        .binop_gt => .{ .binop_gt = @bitCast(word) },
+        .binop_ge => .{ .binop_ge = @bitCast(word) },
+        .binop_eq => .{ .binop_eq = @bitCast(word) },
+        .binop_neq => .{ .binop_neq = @bitCast(word) },
         .alias => .{ .alias = @bitCast(word) },
         .strivar => .{ .strivar = @bitCast(word) },
         .ldrivar => .{ .ldrivar = @bitCast(word) },
@@ -6211,7 +6294,7 @@ const Pools = struct {
                 .index = x.index,
             }),
             .fixsign => |x| @bitCast(Mov{ .op = .fixsign, .dst = try p.reg(x.dst), .src = try p.reg(x.src) }),
-            inline .add, .sub, .mul, .div => |x, tag| @bitCast(Eql{
+            inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| @bitCast(Eql{
                 .op = @field(Op, @tagName(tag)),
                 .dst = try p.reg(x.dst),
                 .lhs = try p.reg(x.lhs),
@@ -6562,12 +6645,11 @@ const Pools = struct {
                 .saved = x.saved,
             }),
             .binop => |x| @bitCast(BinOp{
-                .op = .binop,
+                .op = binOpOf(x.kind),
                 .ci = try p.callInfoIndex(.{ .name = x.kind.methodName(), .argc = 2, .self_call = false }),
-                .dst = @intCast(try p.reg(x.dst)),
-                .lhs = @intCast(try p.reg(x.lhs)),
-                .rhs = @intCast(try p.reg(x.rhs)),
-                .kind = x.kind,
+                .dst = try p.reg(x.dst),
+                .lhs = try p.reg(x.lhs),
+                .rhs = try p.reg(x.rhs),
                 .saved = x.saved,
             }),
             .alias => |x| @bitCast(Alias{
@@ -7327,7 +7409,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .ldrboundtype => |x| .{ .ldrboundtype = .{ .dst = x.dst, .recv = x.recv, .index = x.index } },
         .ldrselfboundtype => |x| .{ .ldrselfboundtype = .{ .dst = x.dst, .index = x.index } },
         .fixsign => |x| .{ .fixsign = .{ .dst = x.dst, .src = x.src } },
-        inline .add, .sub, .mul, .div => |x, tag| @unionInit(lir.LirInsn, @tagName(tag), .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs }),
+        inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| @unionInit(lir.LirInsn, @tagName(tag), .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs }),
         .satadd => |x| .{ .satadd = .{ .dst = x.dst, .src = x.src, .imm = x.imm } },
         .ldrcbase => |x| .{ .ldrcbase = .{ .dst = x.dst, .cref = x.cref } },
         .defmethod => |x| .{ .defmethod = .{
@@ -7433,7 +7515,24 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .hget => |x| .{ .hget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .dst = x.value, .recv = x.recv, .key = x.key, .saved = x.saved } },
-        .binop => |x| .{ .binop = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs, .kind = x.kind, .saved = x.saved } },
+        .binop => unreachable,
+        inline .binop_add,
+        .binop_sub,
+        .binop_mul,
+        .binop_div,
+        .binop_mod,
+        .binop_bitand,
+        .binop_bitor,
+        .binop_bitxor,
+        .binop_shl,
+        .binop_shr,
+        .binop_lt,
+        .binop_le,
+        .binop_gt,
+        .binop_ge,
+        .binop_eq,
+        .binop_neq,
+        => |x, tag| .{ .binop = .{ .dst = x.dst, .lhs = x.lhs, .rhs = x.rhs, .kind = comptime binOpKind(@field(Op, @tagName(tag))), .saved = x.saved } },
         .alias => |x| .{ .alias = .{ .cref = x.cref, .new_name = x.new_name, .old_name = x.old_name, .lock = x.lock } },
         .strivar => |x| .{ .strivar = .{
             .recv = x.recv,
@@ -7983,6 +8082,12 @@ test "every instruction survives a trip through the ISeq" {
         .{ .sub = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
         .{ .mul = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
         .{ .div = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .mod = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .bitand = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .bitor = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .bitxor = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .shl = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
+        .{ .shr = .{ .dst = 1, .lhs = 2, .rhs = 3 } },
         .{ .satadd = .{ .dst = 1, .src = 2, .imm = -9 } },
         .{ .addi = .{ .dst = 1, .src = 2, .imm = 3 } },
         .{ .subi = .{ .dst = 1, .src = 2, .imm = -3 } },
@@ -8430,7 +8535,7 @@ test "an encoded sequence reports the line of each call it contains" {
     defer lines.deinit(mem);
     for (iseq.insns(), 0..) |word, pc| {
         switch (try decode(word)) {
-            .call, .callfinal, .binop => {},
+            .call, .callfinal, .binop_add => {},
             else => continue,
         }
         const pos = iseq.positionAt(pc).?;

@@ -258,6 +258,12 @@ pub const LirInsn = union(enum) {
     sub: struct { dst: Reg, lhs: Reg, rhs: Reg },
     mul: struct { dst: Reg, lhs: Reg, rhs: Reg },
     div: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    mod: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitand: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitor: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitxor: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    shl: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    shr: struct { dst: Reg, lhs: Reg, rhs: Reg },
     satadd: struct { dst: Reg, src: Reg, imm: i16 },
     addi: struct { dst: Reg, src: Reg, imm: i16 },
     subi: struct { dst: Reg, src: Reg, imm: i16 },
@@ -522,7 +528,7 @@ pub const LirInsn = union(enum) {
                 op.read(x.src);
                 op.writes(x.dst);
             },
-            inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div => |x| {
+            inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
                 op.read(x.lhs);
                 op.read(x.rhs);
                 op.writes(x.dst);
@@ -1332,7 +1338,7 @@ const LirAssembler = struct {
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
             })),
-            inline .mul, .div => |x, tag| try self.append(mem, insn, @unionInit(LirInsn, @tagName(tag), .{
+            inline .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| try self.append(mem, insn, @unionInit(LirInsn, @tagName(tag), .{
                 .dst = site.write(insn),
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
@@ -1400,7 +1406,7 @@ const LirAssembler = struct {
                 const binop_kind: ?BinOpKind = if (x.params.len == 1 and x.block == null and !x.flags.self_call and
                     !x.flags.super and !x.flags.has_splat and !x.flags.has_forward and
                     !x.flags.has_kwsplat and x.flags.kw_names.len == 0 and
-                    x.flags.static == null and x.flags.final == null and
+                    (x.flags.static == null or std.mem.eql(u8, x.flags.static.?, "Integer")) and x.flags.final == null and
                     !x.flags.dispatch and !x.flags.vcall)
                     BinOpKind.fromName(x.name)
                 else
@@ -3050,7 +3056,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             try writeReg(x.src, w);
         },
-        inline .add, .sub, .mul, .div => |x| {
+        inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
             try writeReg(x.dst, w);
             try w.print(", ", .{});
             try writeReg(x.lhs, w);

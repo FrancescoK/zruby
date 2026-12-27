@@ -118,7 +118,7 @@ pub const RNumeric = struct {
         return (try bignum.divmod(rt, recv, a)).q;
     }
 
-    fn intMod(rt: *Runtime, recv: Value, a: Value) Error!Value {
+    pub fn intMod(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (a.isFloat()) {
             return newFloat(rt, try floatMod(rt, intToF64(recv), a.floatValue()));
         }
@@ -170,26 +170,30 @@ pub const RNumeric = struct {
         return object.hashToFixnum(object.immediateHash(recv.raw()));
     }
 
-    fn intAnd(rt: *Runtime, recv: Value, a: Value) Error!Value {
+    pub fn intAnd(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (recv.isFixnum() and a.isFixnum()) return Value.fromInt(recv.toInt() & a.toInt());
         if (a.isInteger()) return bignum.bitOp(rt, recv, a, .@"and");
         return coerceBit(rt, recv, a, "&");
     }
 
-    fn intOr(rt: *Runtime, recv: Value, a: Value) Error!Value {
+    pub fn intOr(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (recv.isFixnum() and a.isFixnum()) return Value.fromInt(recv.toInt() | a.toInt());
         if (a.isInteger()) return bignum.bitOp(rt, recv, a, .@"or");
         return coerceBit(rt, recv, a, "|");
     }
 
-    fn intXor(rt: *Runtime, recv: Value, a: Value) Error!Value {
+    pub fn intXor(rt: *Runtime, recv: Value, a: Value) Error!Value {
         if (recv.isFixnum() and a.isFixnum()) return Value.fromInt(recv.toInt() ^ a.toInt());
         if (a.isInteger()) return bignum.bitOp(rt, recv, a, .xor);
         return coerceBit(rt, recv, a, "^");
     }
 
-    fn intLShift(rt: *Runtime, recv: Value, a: Value) Error!Value {
+    pub fn intLShift(rt: *Runtime, recv: Value, a: Value) Error!Value {
         return shift(rt, recv, a, true);
+    }
+
+    pub fn intRShift(rt: *Runtime, recv: Value, a: Value) Error!Value {
+        return shift(rt, recv, a, false);
     }
 
     fn shift(rt: *Runtime, recv_in: Value, a_in: Value, left_in: bool) Error!Value {
