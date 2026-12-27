@@ -312,6 +312,7 @@ pub const LirInsn = union(enum) {
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
     cget: struct { dst: Reg, recv: Reg, key: Reg, saved: u16 = 0 },
+    cgeti: struct { dst: Reg, recv: Reg, imm: u8, saved: u16 = 0 },
     binop: struct { dst: Reg, lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
     binopi: struct { dst: Reg, lhs: Reg, imm: u8, kind: BinOpKind, saved: u16 = 0 },
     alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
@@ -344,7 +345,7 @@ pub const LirInsn = union(enum) {
 
     pub fn savedMask(self: LirInsn) u16 {
         return switch (self) {
-            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .binop, .binopi => |x| x.saved,
+            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .cgeti, .binop, .binopi => |x| x.saved,
             else => 0,
         };
     }
@@ -384,6 +385,10 @@ pub const LirInsn = union(enum) {
             .cget => |x| {
                 op.read(x.recv);
                 op.read(x.key);
+                op.writes(x.dst);
+            },
+            .cgeti => |x| {
+                op.read(x.recv);
                 op.writes(x.dst);
             },
             .binop => |x| {
@@ -642,6 +647,7 @@ pub const LirInsn = union(enum) {
             .hget,
             .cset,
             .cget,
+            .cgeti,
             .binop,
             .binopi,
             .defclass,
@@ -1042,11 +1048,14 @@ const LirAssembler = struct {
             },
             .cget => |x| {
                 const recv = try site.read(x.recv);
-                const key = try site.read(x.key);
-
                 const saved = self.save_sets.get(insn.resolve().id);
                 const dst = self.lazyDst(insn, saved);
-                try self.append(mem, insn, .{ .cget = .{ .dst = dst, .recv = recv, .key = key, .saved = @intCast(saved) } });
+                if (immediate(u8, x.key)) |imm| {
+                    try self.append(mem, insn, .{ .cgeti = .{ .dst = dst, .recv = recv, .imm = imm, .saved = @intCast(saved) } });
+                } else {
+                    const key = try site.read(x.key);
+                    try self.append(mem, insn, .{ .cget = .{ .dst = dst, .recv = recv, .key = key, .saved = @intCast(saved) } });
+                }
                 try self.emitLazyResultTail(mem, insn, dst);
             },
             .cset => |x| {
@@ -2297,6 +2306,7 @@ const Fusion = struct {
                 defer prev = insn;
                 switch (insn.data) {
                     .add, .sub => |x| out.immediateUse(i16, x.rhs),
+                    .cget => |x| out.immediateUse(u8, x.key),
                     .call => |x| if (callBinOpKind(x) != null) out.immediateUse(u8, x.params[0]),
                     .cond => |x| {
                         const p = prev orelse continue;
@@ -2375,7 +2385,7 @@ fn verify(insns: []const LirInsn) !void {
                 if (arg_depth < x.count + 1) return error.DropWithoutPush;
                 arg_depth -= x.count + 1;
             },
-            .binop, .binopi, .cget, .cset => {},
+            .binop, .binopi, .cget, .cgeti, .cset => {},
             else => if (insn.savedMask() != 0) try popSurvivors(&pushed, insn.savedMask(), arg_depth),
         }
     }
@@ -2700,7 +2710,7 @@ const Checker = struct {
                         if (stack.items.len < x.count + 1) return error.DropWithoutPush;
                         stack.items.len -= x.count + 1;
                     },
-                    .binop, .binopi, .cget, .cset => {
+                    .binop, .binopi, .cget, .cgeti, .cset => {
                         const lost = insn.clobbered() & ~insn.savedMask();
                         for (regs, 0..) |*r, i| {
                             if ((lost >> @intCast(i)) & 1 != 0) r.* = .unknown;
@@ -2714,7 +2724,7 @@ const Checker = struct {
                     },
                 }
 
-                if (insn == .binop or insn == .binopi or insn == .cget or insn == .cset) {
+                if (insn == .binop or insn == .binopi or insn == .cget or insn == .cgeti or insn == .cset) {
                     if (op.write) |w| regs[w.reg] = self.sym(w.orig);
                 } else {
                     if (op.write) |w| regs[w.reg] = self.sym(w.orig);
@@ -3356,6 +3366,12 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.recv, w);
             try w.print(", ", .{});
             try writeReg(x.key, w);
+        },
+        .cgeti => |x| {
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.recv, w);
+            try w.print(", {d}", .{x.imm});
         },
         .binop => |x| {
             try w.print("{s}, ", .{x.kind.methodName()});

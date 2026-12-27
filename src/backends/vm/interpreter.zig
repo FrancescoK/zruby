@@ -2922,7 +2922,7 @@ pub const VM = struct {
         self.ec.sp = sp;
         self.ec.fp = fp;
         const r0 = regs[x.recv];
-        const k0 = regs[x.key];
+        const k0 = if (x.op == .cgeti) Value.fromInt(x.key) else regs[x.key];
         const got = if (!self.rt.relaxed and r0.isHash() and r0.header().class == self.rt.cHash)
             RHash.aref(self.rt, r0, k0)
         else blk: {
@@ -2931,7 +2931,7 @@ pub const VM = struct {
             const res = lookupIndexMethod(self.rt, iseq, x.ci, r0, frame_cref);
             const mv = res.mv;
             const recv = regs[x.recv];
-            const key = regs[x.key];
+            const key = if (x.op == .cgeti) Value.fromInt(x.key) else regs[x.key];
             break :blk if (Runtime.isNativeEntry(mv, RArray.arrayAref))
                 RArray.arrayGet(self.rt, recv, key)
             else if (Runtime.isNativeEntry(mv, RHash.aref))
@@ -3660,6 +3660,41 @@ pub const VM = struct {
                     },
                 }
             },
+            .cgeti => {
+                const x: Index = @bitCast(word);
+                const r0 = regs[x.recv];
+                if (r0.isExactArray()) {
+                    const slice = r0.cast(RArray).slice();
+                    regs[x.value] = if (x.key < slice.len) slice[x.key] else Value.qnil;
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                } else if (r0.isFixnum() and !self.rt.relaxed) {
+                    const n = r0.toInt();
+                    regs[x.value] = Value.fromInt(if (x.key >= 63) @intFromBool(n < 0) else (n >> @as(u6, @intCast(x.key))) & 1);
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }
+                switch (self.cgetSlow(word, x, fp, sp) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }) {
+                    .done => |new_sp| {
+                        sp = new_sp;
+                        v.reload(self.ec.stack[fp + frame_method]);
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    },
+                    .fallback_call => |new_sp| {
+                        sp = new_sp;
+                        v.reload(self.ec.stack[fp + frame_method]);
+                        continue :vm .call;
+                    },
+                }
+            },
             .cset => {
                 const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
@@ -4170,7 +4205,7 @@ pub const VM = struct {
                 } else null;
                 self.ec.sp = sp;
                 // `cget`, `cset`, and `binop_*` arrive here with their own layouts.
-                if (x.recv_self and x.op != .cget and x.op != .cset and !isBinOp(x.op)) regs[0] = self.ec.stack[fp + frame_self];
+                if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and !isBinOp(x.op)) regs[0] = self.ec.stack[fp + frame_self];
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
@@ -5131,7 +5166,7 @@ inline fn returnSavedWord(stack: []const Value, sp: *usize, regs: *[lir.total_re
     if (isBinOp(op)) {
         const b: BinOp = @bitCast(word);
         regs[b.dst] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
-    } else if (op == .cget) {
+    } else if (op == .cget or op == .cgeti) {
         const idx: Index = @bitCast(word);
         regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
     }
@@ -5146,7 +5181,7 @@ inline fn savedBefore(words: anytype, pc: usize) u16 {
     const op = opOf(words[pc - 1]);
     if (isBinOp(op)) return @truncate(words[pc - 1] >> 48);
     return switch (op) {
-        .call, .callstatic, .callfinal, .invokeblock, .cget, .cset => @truncate(words[pc - 1] >> 48),
+        .call, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -5943,6 +5978,7 @@ pub const Encoded = union(Op) {
     hget: Hget,
     cset: Index,
     cget: Index,
+    cgeti: Index,
     binop: BinOp,
     binopi: BinOp,
     alias: Alias,
@@ -6113,6 +6149,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .hget => .{ .hget = @bitCast(word) },
         .cset => .{ .cset = @bitCast(word) },
         .cget => .{ .cget = @bitCast(word) },
+        .cgeti => .{ .cgeti = @bitCast(word) },
         .binop => .{ .binop = @bitCast(word) },
         .binopi => .{ .binopi = @bitCast(word) },
         .binop_add => .{ .binop_add = @bitCast(word) },
@@ -6784,6 +6821,14 @@ const Pools = struct {
                 .ci = try p.callInfoIndex(.{ .name = "[]", .argc = 2, .self_call = false }),
                 .recv = try p.reg(x.recv),
                 .key = try p.reg(x.key),
+                .value = try p.reg(x.dst),
+                .saved = x.saved,
+            }),
+            .cgeti => |x| @bitCast(Index{
+                .op = .cgeti,
+                .ci = try p.callInfoIndex(.{ .name = "[]", .argc = 2, .self_call = false }),
+                .recv = try p.reg(x.recv),
+                .key = x.imm,
                 .value = try p.reg(x.dst),
                 .saved = x.saved,
             }),
@@ -7666,6 +7711,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .hget => |x| .{ .hget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .dst = x.value, .recv = x.recv, .key = x.key, .saved = x.saved } },
+        .cgeti => |x| .{ .cgeti = .{ .dst = x.value, .recv = x.recv, .imm = x.key, .saved = x.saved } },
         .binop, .binopi => unreachable,
         inline .binop_add,
         .binop_sub,
@@ -8292,6 +8338,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .invokebuiltin = .{ .index = 4, .argc = 2, .saved = 0x8001 } },
         .{ .hget = .{ .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cget = .{ .dst = 3, .recv = 1, .key = 2, .saved = 0x8001 } },
+        .{ .cgeti = .{ .dst = 3, .recv = 1, .imm = 7, .saved = 0x8001 } },
         .{ .cset = .{ .recv = 1, .key = 2, .value = 3, .saved = 0x8001 } },
         .{ .binop = .{ .dst = 3, .lhs = 1, .rhs = 2, .kind = .add, .saved = 0x8001 } },
         .{ .binopi = .{ .dst = 3, .lhs = 1, .imm = 42, .kind = .bitand, .saved = 0x8001 } },

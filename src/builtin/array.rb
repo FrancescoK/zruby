@@ -1162,7 +1162,6 @@ class Array
   #: (?Integer) -> self
   def rotate! count = 1
     count = Primitive.coerce_to(count, :long)
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
     Primitive.rb_ary_rotate_bang(self, count)
   end
 
