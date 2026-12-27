@@ -2044,6 +2044,8 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
         });
     }
 
+    try compactJumps(arena, &out, &catches);
+
     std.debug.assert(out.origins.items.len == out.insns.items.len);
 
     const insns = try out.insns.toOwnedSlice(mem);
@@ -2053,6 +2055,107 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
     try verify(insns);
     if (check) try checkAllocation(mem, func, out.layout, frame, insns, out.symbols.items, catches.items);
     return .{ .insns = insns, .catches = catches.items, .origins = origins };
+}
+
+fn followJump(insns: []const LirInsn, start: Target) Target {
+    var pc = start;
+    var hops: usize = 0;
+    while (pc < insns.len and insns[pc] == .jump and hops < insns.len) : (hops += 1) {
+        const next = insns[pc].jump.target;
+        if (next == pc) break;
+        pc = next;
+    }
+    return pc;
+}
+
+fn catchHandlerAt(catches: []const CatchEntry, pc: usize) ?u20 {
+    for (catches) |c| {
+        if (pc >= c.start_pc and pc < c.end_pc) return c.handler_pc;
+    }
+    return null;
+}
+
+/// Thread branch targets through `.jump` chains and drop fallthrough `.jump`s
+/// that don't cross a catch-table boundary.
+fn compactJumps(arena: std.mem.Allocator, out: *LirAssembler, catches: *std.ArrayList(CatchEntry)) !void {
+    const insns = out.insns.items;
+    const n = insns.len;
+    if (n <= 1) return;
+
+    for (insns) |*insn| {
+        switch (insn.*) {
+            .jump => |*x| x.target = followJump(insns, x.target),
+            inline .brif, .brcmp, .brcmpi => |*x| {
+                x.truthy = followJump(insns, x.truthy);
+                x.falsy = followJump(insns, x.falsy);
+            },
+            else => {},
+        }
+    }
+
+    const drop = try arena.alloc(bool, n);
+    @memset(drop, false);
+    var next_kept: usize = n;
+    var i: usize = n;
+    var any_dropped = false;
+    while (i > 0) {
+        i -= 1;
+        if (insns[i] == .jump and next_kept < n) {
+            const target = insns[i].jump.target;
+            const redundant = target == next_kept or
+                (insns[next_kept] == .jump and insns[next_kept].jump.target == target);
+            if (redundant and catchHandlerAt(catches.items, i) == catchHandlerAt(catches.items, next_kept)) {
+                drop[i] = true;
+                any_dropped = true;
+                continue;
+            }
+        }
+        next_kept = i;
+    }
+    if (!any_dropped) return;
+
+    const remap = try arena.alloc(Target, n + 1);
+    var write: usize = 0;
+    for (0..n) |pc| {
+        remap[pc] = @intCast(write);
+        if (drop[pc]) continue;
+        if (write != pc) {
+            insns[write] = insns[pc];
+            out.origins.items[write] = out.origins.items[pc];
+            if (check) out.symbols.items[write] = out.symbols.items[pc];
+        }
+        write += 1;
+    }
+    remap[n] = @intCast(write);
+    out.insns.shrinkRetainingCapacity(write);
+    out.origins.shrinkRetainingCapacity(write);
+    if (check) out.symbols.shrinkRetainingCapacity(write);
+
+    for (out.insns.items) |*insn| {
+        switch (insn.*) {
+            .jump => |*x| x.target = remap[x.target],
+            inline .brif, .brcmp, .brcmpi => |*x| {
+                x.truthy = remap[x.truthy];
+                x.falsy = remap[x.falsy];
+            },
+            else => {},
+        }
+    }
+
+    var cw: usize = 0;
+    for (catches.items) |row| {
+        const s: u20 = @intCast(remap[row.start_pc]);
+        const e: u20 = @intCast(remap[row.end_pc]);
+        if (s == e) continue;
+        catches.items[cw] = .{
+            .start_pc = s,
+            .end_pc = e,
+            .handler_pc = @intCast(remap[row.handler_pc]),
+            .kind = row.kind,
+        };
+        cw += 1;
+    }
+    catches.shrinkRetainingCapacity(cw);
 }
 
 const Move = struct {

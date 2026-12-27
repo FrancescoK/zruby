@@ -376,6 +376,9 @@ const Lifter = struct {
         const start = self.blocks.startOf(b);
         const end = self.blocks.endOf(b);
         for (start..end) |pc| try self.step(b, @intCast(pc));
+        if (!self.hir_blocks[b].filled and end < self.insns.len) {
+            try self.scope.pushJump(self.hir_blocks[self.blockAt(end)]);
+        }
 
         // Both kinds of run are emitted inside one instruction's lowering, so
         // anything still here escaped the block that pushed it.
