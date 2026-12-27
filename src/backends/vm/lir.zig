@@ -142,6 +142,79 @@ pub const Immediate = union(enum) {
 
 pub const CmpKind = enum { lt, lte, gt, gte };
 
+pub const BinOpKind = enum(u4) {
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    bitand,
+    bitor,
+    bitxor,
+    shl,
+    shr,
+    lt,
+    le,
+    gt,
+    ge,
+    eq,
+    neq,
+
+    pub fn fromName(name: []const u8) ?BinOpKind {
+        return switch (name.len) {
+            1 => switch (name[0]) {
+                '+' => .add,
+                '-' => .sub,
+                '*' => .mul,
+                '/' => .div,
+                '%' => .mod,
+                '&' => .bitand,
+                '|' => .bitor,
+                '^' => .bitxor,
+                '<' => .lt,
+                '>' => .gt,
+                else => null,
+            },
+            2 => if (std.mem.eql(u8, name, "<<"))
+                .shl
+            else if (std.mem.eql(u8, name, ">>"))
+                .shr
+            else if (std.mem.eql(u8, name, "<="))
+                .le
+            else if (std.mem.eql(u8, name, ">="))
+                .ge
+            else if (std.mem.eql(u8, name, "=="))
+                .eq
+            else if (std.mem.eql(u8, name, "!="))
+                .neq
+            else
+                null,
+            else => null,
+        };
+    }
+
+    pub fn methodName(self: BinOpKind) []const u8 {
+        return switch (self) {
+            .add => "+",
+            .sub => "-",
+            .mul => "*",
+            .div => "/",
+            .mod => "%",
+            .bitand => "&",
+            .bitor => "|",
+            .bitxor => "^",
+            .shl => "<<",
+            .shr => ">>",
+            .lt => "<",
+            .le => "<=",
+            .gt => ">",
+            .ge => ">=",
+            .eq => "==",
+            .neq => "!=",
+        };
+    }
+};
+
 pub const GlobalRead = struct { dst: Reg, name: []const u8 };
 
 pub const LirInsn = union(enum) {
@@ -233,6 +306,7 @@ pub const LirInsn = union(enum) {
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
     cget: Fetch,
+    binop: struct { lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
     alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
     strivar: struct { recv: Reg, name: []const u8, src: Reg },
     ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
@@ -263,7 +337,7 @@ pub const LirInsn = union(enum) {
 
     pub fn savedMask(self: LirInsn) u16 {
         return switch (self) {
-            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget => |x| x.saved,
+            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .binop => |x| x.saved,
             else => 0,
         };
     }
@@ -298,6 +372,11 @@ pub const LirInsn = union(enum) {
             .hget, .cget => |x| {
                 op.read(x.recv);
                 op.read(x.key);
+                op.writes(ret);
+            },
+            .binop => |x| {
+                op.read(x.lhs);
+                op.read(x.rhs);
                 op.writes(ret);
             },
             .cset => |x| {
@@ -547,6 +626,7 @@ pub const LirInsn = union(enum) {
             .hget,
             .cset,
             .cget,
+            .binop,
             .defclass,
             .defsclass,
             .defmodule,
@@ -1312,7 +1392,27 @@ const LirAssembler = struct {
             } }),
             .invokeblock => |x| try self.emitInvokeBlock(mem, insn, x),
             .invokebuiltin => |x| try self.emitInvokeBuiltin(mem, insn, x),
-            inline .call, .callself => |x| try self.emitCall(mem, insn, x),
+            .call => |x| {
+                const binop_kind: ?BinOpKind = if (x.params.len == 1 and x.block == null and !x.flags.self_call and
+                    !x.flags.super and !x.flags.has_splat and !x.flags.has_forward and
+                    !x.flags.has_kwsplat and x.flags.kw_names.len == 0 and
+                    x.flags.static == null and x.flags.final == null and
+                    !x.flags.dispatch and !x.flags.vcall)
+                    BinOpKind.fromName(x.name)
+                else
+                    null;
+                if (binop_kind) |kind| {
+                    const lhs = try site.read(x.recv);
+                    const rhs = try site.read(x.params[0]);
+                    const saved = self.save_sets.get(insn.resolve().id);
+                    try self.emitPushRun(mem, saved);
+                    try self.append(mem, insn, .{ .binop = .{ .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
+                    try self.emitSavedResultTail(mem, insn, saved);
+                } else {
+                    try self.emitCall(mem, insn, x);
+                }
+            },
+            .callself => |x| try self.emitCall(mem, insn, x),
             .param_layout => try self.append(mem, insn, .{ .ldrlayout = .{
                 .dst = site.write(insn),
             } }),
@@ -3085,6 +3185,12 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             try writeReg(x.key, w);
         },
+        .binop => |x| {
+            try w.print("{s}, ", .{x.kind.methodName()});
+            try writeReg(x.lhs, w);
+            try w.print(", ", .{});
+            try writeReg(x.rhs, w);
+        },
         .cset => |x| {
             try writeReg(x.recv, w);
             try w.print(", ", .{});
@@ -3363,7 +3469,7 @@ test "compile sequentializes a phi swap through parcopy_spare" {
         }
     }
     try std.testing.expectEqual(4, spare_uses);
-    try std.testing.expectEqual(10, movs);
+    try std.testing.expectEqual(8, movs);
 }
 
 test "compile splits a critical edge into a stub" {
@@ -3912,10 +4018,10 @@ test "a spilled call result is stored from ret_scratch once the call restores ov
 
     var with_pops: usize = 0;
     for (insns, 0..) |insn, i| {
-        if (insn != .call or i + 1 == insns.len) continue;
+        if ((insn != .call and insn != .binop) or i + 1 == insns.len) continue;
         const next = insns[i + 1];
         if (next != .strslot) continue;
-        if (insn.call.saved & (1 << ret) != 0) {
+        if (insn.savedMask() & (1 << ret) != 0) {
             try std.testing.expectEqual(ret_scratch, next.strslot.src);
             with_pops += 1;
         } else {
@@ -4298,11 +4404,10 @@ test "a lowered call reports the position of the call it came from" {
     const table = cfg.origins.?;
     var found = false;
     for (compiled.insns, compiled.origins) |insn, id| {
-        const call = switch (insn) {
-            .call => |c| c,
+        switch (insn) {
+            .binop => |b| if (b.kind != .add) continue,
             else => continue,
-        };
-        if (!std.mem.eql(u8, call.name, "+")) continue;
+        }
         found = true;
         const loc = table.locate(id).?;
         try std.testing.expectEqual(2, loc.pos.line);

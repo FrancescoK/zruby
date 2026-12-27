@@ -2476,6 +2476,12 @@ pub const Runtime = struct {
         if (self.findInstanceMethod(class, id)) |existing| {
             if (self.redefinitionError(class, class, existing)) |r| return self.raiseRedefinitionError(r);
         }
+        if (class.cast(RClass).is_refinement and class.cast(RClass).refined_class.isHeapObject()) {
+            const target = class.cast(RClass).refined_class;
+            if (self.findInstanceMethod(target, id)) |existing| {
+                if (self.redefinitionError(target, target, existing)) |r| return self.raiseRedefinitionError(r);
+            }
+        }
         // A module's method also lands just above each iclass made for it.
         const includers = class.cast(RClass).weakList("includers");
         if (!includers.isHeapObject()) return;

@@ -632,6 +632,7 @@ const Lifter = struct {
                 break :blk null;
             },
             .cget => try scope.pushCget(args[0], args[1]),
+            .binop => |x| try scope.pushCallWithBlock(args[0], x.kind.methodName(), args[1..2], null, .{ .self_call = false }),
             .cset => blk: {
                 try scope.pushCset(args[0], args[1], args[2]);
                 break :blk null;

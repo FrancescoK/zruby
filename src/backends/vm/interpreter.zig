@@ -2522,6 +2522,22 @@ pub const VM = struct {
                 pc += 1;
                 continue :vm v.step(publish, pc);
             },
+            .binop => {
+                const x: BinOp = @bitCast(v.words[pc]);
+                const lhs = regs[x.lhs];
+                const rhs = regs[x.rhs];
+                if (lhs.isFixnum() and rhs.isFixnum()) {
+                    if (evalFixnumBinOp(x.kind, lhs, rhs)) |res| {
+                        regs[lir.ret] = res;
+                        returnSaved(self.ec.stack, &sp, regs, x.saved);
+                        pc += 1;
+                        continue :vm v.step(publish, pc);
+                    }
+                }
+                regs[lir.arg(0)] = lhs;
+                regs[lir.arg(1)] = rhs;
+                continue :vm .call;
+            },
             .aget => {
                 const x: Aget = @bitCast(v.words[pc]);
                 const ary = regs[x.recv];
@@ -3037,8 +3053,8 @@ pub const VM = struct {
                     break :blk if (!cached.isSymbol()) cached else null;
                 } else null;
                 self.ec.sp = sp;
-                // `cget` and `cset` arrive here with an `Index` word.
-                if (x.recv_self and x.op != .cget and x.op != .cset) regs[0] = self.ec.stack[fp + frame_self];
+                // `cget`, `cset`, and `binop` arrive here with their own layouts.
+                if (x.recv_self and x.op != .cget and x.op != .cset and x.op != .binop) regs[0] = self.ec.stack[fp + frame_self];
 
                 if (x.simple) if (static_target) |target| {
                     const simple_def = target.cast(RMethod).body();
@@ -4793,7 +4809,7 @@ inline fn savedBefore(v: *const Views, pc: usize) u16 {
     comptime std.debug.assert(@bitOffsetOf(Call, "saved") == 48 and @bitOffsetOf(InvokeBlock, "saved") == 48 and
         @bitOffsetOf(Index, "saved") == 48 and @bitOffsetOf(Index, "ci") == @bitOffsetOf(Call, "ci"));
     return switch (v.opAt(pc - 1)) {
-        .call, .callstatic, .callfinal, .invokeblock, .cget, .cset => @truncate(v.words[pc - 1] >> 48),
+        .call, .callstatic, .callfinal, .invokeblock, .cget, .cset, .binop => @truncate(v.words[pc - 1] >> 48),
         else => 0,
     };
 }
@@ -4948,6 +4964,41 @@ noinline fn lookupIndexMethodMiss(rt: *Runtime, v: *Views, ci: u16, recv: Value,
         return installMethodCache(rt, v, ci, recv_class, mv, pre_serial);
     }
     return mv;
+}
+
+inline fn evalFixnumBinOp(kind: lir.BinOpKind, lhs: Value, rhs: Value) ?Value {
+    const a = lhs.toInt();
+    const b = rhs.toInt();
+    return switch (kind) {
+        .add => Value.fromIntChecked(a + b),
+        .sub => Value.fromIntChecked(a - b),
+        .mul => blk: {
+            const prod, const ov = @mulWithOverflow(a, b);
+            break :blk if (ov == 0) Value.fromIntChecked(prod) else null;
+        },
+        .div => if (b == 0) null else Value.fromIntChecked(@divFloor(a, b)),
+        .mod => if (b <= 0) null else Value.fromIntChecked(@mod(a, b)),
+        .bitand => Value.fromInt(a & b),
+        .bitor => Value.fromInt(a | b),
+        .bitxor => Value.fromInt(a ^ b),
+        .shl => blk: {
+            if (b < 0 or b >= 63) break :blk null;
+            const shift: u6 = @intCast(b);
+            const shifted: i64 = @bitCast(@as(u64, @bitCast(a)) << shift);
+            break :blk if ((shifted >> shift) == a) Value.fromIntChecked(shifted) else null;
+        },
+        .shr => blk: {
+            if (b < 0) break :blk null;
+            if (b >= 63) break :blk Value.fromInt(if (a < 0) -1 else 0);
+            break :blk Value.fromInt(a >> @as(u6, @intCast(b)));
+        },
+        .lt => Value.fromBool(a < b),
+        .le => Value.fromBool(a <= b),
+        .gt => Value.fromBool(a > b),
+        .ge => Value.fromBool(a >= b),
+        .eq => Value.fromBool(a == b),
+        .neq => Value.fromBool(a != b),
+    };
 }
 
 inline fn readIvarCached(rt: *const Runtime, iseq: *RISeq, recv: Value, sym: u16, ic_idx: u16) Value {
@@ -5344,6 +5395,9 @@ pub const Hget = bitpack struct(u64) { op: Op, recv: u8, key: u8, _pad: u24 = 0,
 /// `cget`/`cset`. `ci` and `saved` sit where `Call` has them, so the fallback runs
 /// the `call` handler on this same word.
 pub const Index = bitpack struct(u64) { op: Op, ci: u16, recv: u8, key: u8, value: u8 = 0, saved: u16 = 0 };
+/// `binop`. `ci` and `saved` sit where `Call` has them, so the fallback runs
+/// the `call` handler on this same word.
+pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, lhs: u8, rhs: u8, kind: lir.BinOpKind, _pad: u4 = 0, saved: u16 = 0 };
 pub const SetIvar = bitpack struct(u64) { op: Op, recv: u8, src: u8, sym: u16, ic: u16 = 0, _pad: u8 = 0 };
 /// `sym` indexes the symbol pool, the same as `SetIvar`: `Value.readIvarInternal` looks the
 /// name up in the shape tree.
@@ -5440,6 +5494,7 @@ pub const Encoded = union(Op) {
     hget: Hget,
     cset: Index,
     cget: Index,
+    binop: BinOp,
     alias: Alias,
     strivar: SetIvar,
     ldrivar: GetIvar,
@@ -5570,6 +5625,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .hget => .{ .hget = @bitCast(word) },
         .cset => .{ .cset = @bitCast(word) },
         .cget => .{ .cget = @bitCast(word) },
+        .binop => .{ .binop = @bitCast(word) },
         .alias => .{ .alias = @bitCast(word) },
         .strivar => .{ .strivar = @bitCast(word) },
         .ldrivar => .{ .ldrivar = @bitCast(word) },
@@ -6183,6 +6239,14 @@ const Pools = struct {
                 .ci = try p.callInfoIndex(.{ .name = "[]", .argc = 2, .self_call = false }),
                 .recv = try p.reg(x.recv),
                 .key = try p.reg(x.key),
+                .saved = x.saved,
+            }),
+            .binop => |x| @bitCast(BinOp{
+                .op = .binop,
+                .ci = try p.callInfoIndex(.{ .name = x.kind.methodName(), .argc = 2, .self_call = false }),
+                .lhs = try p.reg(x.lhs),
+                .rhs = try p.reg(x.rhs),
+                .kind = x.kind,
                 .saved = x.saved,
             }),
             .alias => |x| @bitCast(Alias{
@@ -7048,6 +7112,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .hget => |x| .{ .hget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
         .cget => |x| .{ .cget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
+        .binop => |x| .{ .binop = .{ .lhs = x.lhs, .rhs = x.rhs, .kind = x.kind, .saved = x.saved } },
         .alias => |x| .{ .alias = .{ .cref = x.cref, .new_name = x.new_name, .old_name = x.old_name, .lock = x.lock } },
         .strivar => |x| .{ .strivar = .{
             .recv = x.recv,
@@ -7634,6 +7699,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .hget = .{ .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cget = .{ .recv = 1, .key = 2, .saved = 0x8001 } },
         .{ .cset = .{ .recv = 1, .key = 2, .value = 3, .saved = 0x8001 } },
+        .{ .binop = .{ .lhs = 1, .rhs = 2, .kind = .add, .saved = 0x8001 } },
         .{ .pushregs = .{ .mask = 0x8001 } },
         .{ .popregs = .{ .mask = 0x8001 } },
         .{ .pushframe = .{ .slots = 9, .preserved = &.{} } },
@@ -8043,7 +8109,7 @@ test "an encoded sequence reports the line of each call it contains" {
     defer lines.deinit(mem);
     for (iseq.insns(), 0..) |word, pc| {
         switch (try decode(word)) {
-            .call, .callfinal => {},
+            .call, .callfinal, .binop => {},
             else => continue,
         }
         const pos = iseq.positionAt(pc).?;
