@@ -4034,10 +4034,7 @@ pub const VM = struct {
                                 word = v.fetch(publish, pc);
                                 continue :vm opOf(word);
                             }
-                            const a = def.arity();
-                            if (a.required == given and a.post == 0 and a.optional == 0 and !a.has_rest and
-                                !a.forwards and a.keywords() == 0 and !a.kw_rest and (!info.flags.has_block or !a.no_block))
-                            {
+                            if (def._arity >= 0 and given == @as(usize, @intCast(def._arity))) {
                                 const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
                                 self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
                                     try self.intoHandler(err, cursor, entry_sp);
@@ -5856,15 +5853,26 @@ const Pools = struct {
     const_index: std.HashMapUnmanaged(lir.Immediate, u16, lir.Immediate.HashContext, std.hash_map.default_max_load_percentage) = .empty,
     symbols: std.ArrayList([]const u8) = .empty,
     call_infos: std.ArrayList(CallInfoEntry) = .empty,
+    self_ivar_caches: std.ArrayList(SelfIvarCache) = .empty,
     ivar_cache_len: u32 = 0,
 
     const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, final: bool, k: u16 };
+    const SelfIvarCache = struct { sym: u16, is_write: bool, ic: u16 };
 
     fn nextIvarCache(self: *Pools) u16 {
         if (self.ivar_cache_len >= no_ic) return no_ic;
         const idx: u16 = @intCast(self.ivar_cache_len);
         self.ivar_cache_len += 1;
         return idx;
+    }
+
+    fn selfIvarCache(self: *Pools, sym: u16, is_write: bool) !u16 {
+        for (self.self_ivar_caches.items) |entry| {
+            if (entry.sym == sym and entry.is_write == is_write) return entry.ic;
+        }
+        const ic = self.nextIvarCache();
+        try self.self_ivar_caches.append(self.mem, .{ .sym = sym, .is_write = is_write, .ic = ic });
+        return ic;
     }
 
     fn init(mem: std.mem.Allocator) Pools {
@@ -5877,6 +5885,7 @@ const Pools = struct {
         self.const_index.deinit(self.mem);
         self.symbols.deinit(self.mem);
         self.call_infos.deinit(self.mem);
+        self.self_ivar_caches.deinit(self.mem);
     }
 
     /// Append-if-absent. Dedup matters: the swap fixture loads `0` three times.
@@ -5935,13 +5944,19 @@ const Pools = struct {
             .vcall = call.vcall,
             .has_kw = kw_names.len > 0,
         };
-        if (self.call_infos.items.len == std.math.maxInt(u16)) return error.TooManyCallInfos;
-        try self.call_infos.append(self.mem, .{
+        const entry: CallInfoEntry = .{
             .name = call.name,
             .argc = call.argc,
             .flags = flags,
             .kw_names = kw_names,
-        });
+        };
+        if (call.self_call and !call.super and kw_names.len == 0) {
+            for (self.call_infos.items, 0..) |existing, i| {
+                if (callInfoEntryEql(existing, entry)) return @intCast(i);
+            }
+        }
+        if (self.call_infos.items.len == std.math.maxInt(u16)) return error.TooManyCallInfos;
+        try self.call_infos.append(self.mem, entry);
         return @intCast(self.call_infos.items.len - 1);
     }
 
@@ -6122,18 +6137,24 @@ const Pools = struct {
                 .sym = try p.symbolIndex(x.name),
                 .ic = p.nextIvarCache(),
             }),
-            .strselfivar => |x| @bitCast(SetSelfIvar{
-                .op = .strselfivar,
-                .src = try p.reg(x.src),
-                .sym = try p.symbolIndex(x.name),
-                .ic = p.nextIvarCache(),
-            }),
-            .ldrselfivar => |x| @bitCast(GetSelfIvar{
-                .op = .ldrselfivar,
-                .dst = try p.reg(x.dst),
-                .sym = try p.symbolIndex(x.name),
-                .ic = p.nextIvarCache(),
-            }),
+            .strselfivar => |x| blk: {
+                const sym = try p.symbolIndex(x.name);
+                break :blk @bitCast(SetSelfIvar{
+                    .op = .strselfivar,
+                    .src = try p.reg(x.src),
+                    .sym = sym,
+                    .ic = try p.selfIvarCache(sym, true),
+                });
+            },
+            .ldrselfivar => |x| blk: {
+                const sym = try p.symbolIndex(x.name);
+                break :blk @bitCast(GetSelfIvar{
+                    .op = .ldrselfivar,
+                    .dst = try p.reg(x.dst),
+                    .sym = sym,
+                    .ic = try p.selfIvarCache(sym, false),
+                });
+            },
             .strclsivar => |x| @bitCast(SetIvar{
                 .op = .strclsivar,
                 .recv = try p.reg(x.recv),
@@ -8141,8 +8162,8 @@ test "the pools dedup" {
     )).cast(RMethodObj).entry.cast(RMethod).body().iseq().cast(RISeq);
 
     try testing.expect(iseq.insn_len > 6);
-    // Call infos are the exception: each site has its own.
-    try testing.expectEqual(3, iseq.callInfoSlice().len);
+    // Identical self-calls share one CallInfo/MethodCache slot.
+    try testing.expectEqual(1, iseq.callInfoSlice().len);
     for (iseq.callInfoSlice()) |ci| try testing.expectEqualStrings("puts", vm.id2name(CallInfo.fromValue(ci).name));
 
     var zeros: usize = 0;
@@ -8158,7 +8179,7 @@ test "the pools dedup" {
         if ((try decode(word)) == .callfinal) {
             pairs += 1;
             try testing.expectEqual(0, (try decode(word)).callfinal.k);
-            try testing.expectEqual(pairs - 1, (try decode(word)).callfinal.ci);
+            try testing.expectEqual(0, (try decode(word)).callfinal.ci);
         }
     }
     try testing.expectEqual(3, pairs);
