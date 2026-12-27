@@ -574,9 +574,10 @@ pub const Runtime = struct {
     /// Whether `val`, just read from `recv`'s ivars, needs `checkIvarRead`: only
     /// another Ractor's class or module can hold what this one may not see.
     pub inline fn ivarReadNeedsCheck(self: *const Runtime, recv: Value, val: Value) bool {
-        if (!val.isHeapObject() or object.isMarkedShareable(val)) return false;
+        if (!recv.isHeapObject()) return false;
         const layout = recv.header().bits.layout;
-        return (layout == .class or layout == .module) and recv.cast(RClass).owner != self.ractor_id;
+        if (layout != .class and layout != .module) return false;
+        return recv.cast(RClass).owner != self.ractor_id and val.isHeapObject() and !object.isMarkedShareable(val);
     }
 
     /// Another Ractor's class and module ivars are visible only when their values are
@@ -1036,14 +1037,10 @@ pub const Runtime = struct {
     }
 
     pub fn classOf(self: *const Runtime, v: Value) Value {
-        // Fixnums first: the one case that is a bit pattern rather than a distinct
-        // word, and the common one.
+        if (v.isHeapObject()) return v.classOf();
         if (v.isFixnum()) return self.cInteger;
         if (v.isFlonum()) return self.cFloat;
         if (v.isSymbol()) return self.cSymbol;
-        if (v.isHeapObject()) {
-            return v.classOf();
-        }
 
         return switch (v) {
             .qnil => self.cNilClass,

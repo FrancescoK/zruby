@@ -203,6 +203,39 @@ pub const RArray = struct {
         return recv;
     }
 
+    pub fn builtinAryAppendSlice(rt: *Runtime, dst_v: Value, src_v: Value, start_v: Value, len_v: Value) Error!Value {
+        if (dst_v.isFrozen()) return rt.raiseFrozen(dst_v);
+        const start: usize = @intCast(start_v.toInt());
+        const count: usize = @intCast(len_v.toInt());
+        if (count == 0) return dst_v;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const dst = scope.hold(Self, dst_v);
+        const src = scope.hold(Self, src_v);
+
+        if (dst.ptr().header.shape().id != .root) {
+            var i: usize = 0;
+            while (i < count) : (i += 1) {
+                try dst.ptr().checkElement(rt, src.ptr().buffer().get(start + i));
+            }
+        }
+
+        const old_len = dst.ptr().len();
+        try dst.ptr().ensureCapacity(rt, old_len + count);
+
+        const dst_buf_val = dst.ptr().buf;
+        const dst_buf = dst.ptr().buffer();
+        const src_buf = src.ptr().buffer();
+        const dst_slots = dst_buf.items()[dst_buf.start + old_len ..][0..count];
+        const src_slots = src_buf.items()[src_buf.start + start ..][0..count];
+        for (dst_slots, src_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        dst_buf.len = old_len + count;
+        return dst.get();
+    }
+
     /// `Array#shift`: remove and return the first element, or nil when empty. The
     /// frozen check comes before the empty one, so `[].freeze.shift` raises rather
     /// than answering nil — CRuby's `rb_ary_shift` checks in that order too.

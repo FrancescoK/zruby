@@ -341,17 +341,8 @@ class Array
   def + other
     other = Primitive.coerce_to(other, :array)
     out = Primitive.rb_ary_new_capa(length + other.length)
-    i = 0
-    until i >= length
-      out << self[i]
-      i = i.saturating_succ
-    end
-    i = 0
-    until i >= other.length
-      out << other[i]
-      i = i.saturating_succ
-    end
-    out
+    Primitive.rb_ary_append_slice(out, self, 0, length)
+    Primitive.rb_ary_append_slice(out, other, 0, other.length)
   end
 
   # Small arrays are scanned with `eql?`, larger ones go through a Set, the same
@@ -530,23 +521,19 @@ class Array
   #: (*Array) -> Array
   def concat *others
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    return self if others.length == 0
+    if others.length == 1
+      part = Primitive.coerce_to(others[0], :array)
+      return Primitive.rb_ary_append_slice(self, part, 0, part.length)
+    end
     items = []
     i = 0
     until i >= others.length
       part = Primitive.coerce_to(others[i], :array)
-      j = 0
-      until j >= part.length
-        items << part[j]
-        j = j.saturating_succ
-      end
+      Primitive.rb_ary_append_slice(items, part, 0, part.length)
       i = i.saturating_succ
     end
-    i = 0
-    until i >= items.length
-      self << items[i]
-      i = i.saturating_succ
-    end
-    self
+    Primitive.rb_ary_append_slice(self, items, 0, items.length)
   end
 
   # @frozen
@@ -791,8 +778,7 @@ class Array
     other = Primitive.coerce_to(other, :array)
     return self if equal? other
     Primitive.rb_ary_set_len self, 0
-    concat other
-    self
+    Primitive.rb_ary_append_slice(self, other, 0, other.length)
   end
 
   # @frozen
@@ -1167,17 +1153,8 @@ class Array
     return [] if len == 0
     out = Primitive.rb_ary_new_capa(len)
     start = count % len
-    i = start
-    while i < len
-      out << self[i]
-      i = i.saturating_succ
-    end
-    i = 0
-    while i < start
-      out << self[i]
-      i = i.saturating_succ
-    end
-    out
+    Primitive.rb_ary_append_slice(out, self, start, len - start)
+    Primitive.rb_ary_append_slice(out, self, 0, start)
   end
 
   # @frozen

@@ -77,6 +77,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_builtin_ary_concat", RArray.arrayConcat, .top),
     Builtin.of("rb_ary_new_capa", RArray.builtinAryNewCapa, .initOne(.array)),
     Builtin.of("rb_ary_set_len", RArray.builtinArySetLen, .initOne(.array)),
+    Builtin.of("rb_ary_append_slice", RArray.builtinAryAppendSlice, .initOne(.array)),
     Builtin.of("rb_builtin_io_write", io.builtinIoWrite, .top),
     Builtin.of("rb_builtin_io_copy_stream", io.builtinIoCopyStream, .top),
     Builtin.of("rb_builtin_io_read", io.builtinIoRead, .top),
