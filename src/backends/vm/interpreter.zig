@@ -4236,16 +4236,6 @@ pub const VM = struct {
                 if (info.argc <= lir.max_args and
                     !info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat)
                 {
-                    if (def.kind == .method_call) {
-                        @branchHint(.cold);
-                        const bound = regs[lir.arg(0)].cast(RMethodObj);
-                        const inner_def = bound.entry.cast(RMethod).body();
-                        if (inner_def.kind == .iseq or inner_def.kind == .native or inner_def.kind == .ivar_get) {
-                            target = bound.entry;
-                            regs[lir.arg(0)] = bound.recv;
-                            def = inner_def;
-                        }
-                    }
                     if (def.kind == .iseq) {
                         @branchHint(.likely);
                         const given: usize = info.argc - 1;
