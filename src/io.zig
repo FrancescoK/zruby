@@ -12,6 +12,7 @@ const Value = @import("value.zig").Value;
 const RString = @import("string.zig").RString;
 const RArray = @import("array.zig").RArray;
 const RBignum = @import("bignum.zig").RBignum;
+const child_mod = @import("child.zig");
 const errno = @import("errno.zig");
 const Job = @import("blocking.zig").Job;
 const Scheduler = @import("scheduler.zig").Scheduler;
@@ -3172,30 +3173,15 @@ pub fn builtinIoForFd(rt: *Runtime, klass: Value, fd_or_io: Value, mode_arg: Val
     return io_v;
 }
 
-/// A stdio redirect source that is itself 0-2 (but not `target`) is replaced by
-/// a close-on-exec copy above 2, recorded in `copy` for the caller to close.
-fn copyStdioSource(fd: ?i32, target: i32, copy: *i32) ?i32 {
-    const src = fd orelse return null;
-    if (src > 2 or src == target) return src;
-    const dup = std.c.fcntl(src, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
-    if (dup < 0) return src;
-    copy.* = dup;
-    return dup;
-}
-
-pub fn builtinIoPopen(
-    rt: *Runtime,
-    klass: Value,
-    argv_arg: Value,
-    exe_arg: Value,
-    env_arg: Value,
-    mode_arg: Value,
-    chdir_arg: Value,
-    redirect_arg: Value,
-    unsetenv_arg: Value,
-) Error!Value {
-    // A nil mode runs the child on our stdio with no pipe and returns its pid;
-    // false replaces the current process image (`Kernel#exec`).
+/// `Primitive.rb_builtin_io_popen(klass, path, argv, env, mode, options)`: run the program at
+/// `path`, which is nil if there isn't one. `env` is a list of names and values to change.
+/// With a mode this answers an IO of class `klass` connected to the child. With nil it answers
+/// the child's pid, and with false it replaces this process (`Kernel#exec`).
+///
+/// If the program can't be started the answer is `[pid, errno, step]`, where `step` names what
+/// failed and `pid` is that of the child that tried, or nil for `exec`. `IO.__exec_options`
+/// makes `options`.
+pub fn builtinIoPopen(rt: *Runtime, klass: Value, path_arg: Value, argv_arg: Value, env_arg: Value, mode_arg: Value, options_arg: Value) Error!Value {
     const is_exec = mode_arg == Value.qfalse;
     const piped = !mode_arg.isNil() and !is_exec;
     const oflag: std.c.O = if (piped) try parseModeVal(rt, mode_arg) else .{};
@@ -3205,54 +3191,68 @@ pub fn builtinIoPopen(
     const scope = rt.newScope();
     defer scope.release();
     const klass_h = scope.holdRef(klass);
-    const argv_h = scope.hold(RArray, argv_arg);
-    const exe_h = scope.holdRef(exe_arg);
     const env_h = scope.holdRef(env_arg);
-    const chdir_h = scope.holdRef(chdir_arg);
 
-    const argc = argv_h.ptr().slice().len;
-    if (argc == 0) return rt.raiseWith(rt.eArgumentError, "empty command");
-    const argv = try rt.mem.alloc([]const u8, argc);
-    defer rt.mem.free(argv);
-    for (argv_h.ptr().slice(), 0..) |item, i| {
-        if (!item.isString()) return rt.raisef(rt.eTypeError, "no implicit conversion of {s} into String", .{rt.nameOfClassOf(item)});
-        argv[i] = item.cast(RString).slice();
+    var arena_state = std.heap.ArenaAllocator.init(rt.mem);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Copied, so that nothing below minds if a collection moves the Strings.
+    const args = argv_arg.cast(RArray).slice();
+    const argv = try arena.allocSentinel(?[*:0]const u8, args.len + 1, null);
+    argv[0] = null;
+    for (args, argv[1..]) |arg, *slot| slot.* = try arena.dupeSentinel(u8, arg.cast(RString).slice(), 0);
+    const path: ?[*:0]const u8 = if (path_arg.isNil()) null else try arena.dupeSentinel(u8, path_arg.cast(RString).slice(), 0);
+
+    const chdir, const unsetenv, const close_others, const pgroup, const umask, const limits, const fds, const closes = options_arg.cast(RArray).slice()[0..8].*;
+    var options: child_mod.Options = .{
+        .chdir = if (chdir.isNil()) null else try arena.dupeSentinel(u8, chdir.cast(RString).slice(), 0),
+        .pgroup = if (pgroup.isNil()) null else @intCast(pgroup.toInt()),
+        .umask = if (umask.isNil()) null else @intCast(umask.toInt()),
+        .limits = try @import("thread.zig").RProcess.childLimits(rt, arena, limits.cast(RArray).slice()),
+    };
+    var redirects: std.ArrayList(child_mod.Redirect) = .empty;
+    var pairs = std.mem.window(Value, fds.cast(RArray).slice(), 2, 2);
+    while (pairs.next()) |pair| {
+        if (pair.len == 2) try redirects.append(arena, .{ .to = @intCast(pair[0].toInt()), .from = @intCast(pair[1].toInt()) });
+    }
+    const to_close = try arena.alloc(std.c.fd_t, closes.cast(RArray).slice().len);
+    for (closes.cast(RArray).slice(), to_close) |fd, *slot| slot.* = @intCast(fd.toInt());
+    options.close = to_close;
+    const wants_close_others = close_others.isTruthy();
+
+    // Our pipes are nonblocking, which most children don't expect.
+    for (redirects.items) |redirect| {
+        if (redirect.from <= 2) continue;
+        const fl = std.c.fcntl(redirect.from, std.c.F.GETFL);
+        const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
+        if (fl >= 0 and fl & nonblock != 0) _ = std.c.fcntl(redirect.from, std.c.F.SETFL, fl & ~nonblock);
     }
 
-    const unsetenv = unsetenv_arg.isTruthy();
-    const has_custom_env = unsetenv or !env_h.get().isNil();
-    var env_map: std.process.Environ.Map = undefined;
-    if (has_custom_env) {
-        env_map = if (unsetenv)
-            std.process.Environ.Map.init(rt.mem)
-        else blk: {
-            rt.lockEnv();
-            defer rt.unlockEnv();
-            break :blk try rt.shared.environ_map.clone(rt.mem);
-        };
-        errdefer env_map.deinit();
+    const env = env: {
+        rt.lockEnv();
+        defer rt.unlockEnv();
+        const ours = &rt.shared.environ_map;
+        if (!unsetenv.isTruthy() and env_h.get().isNil()) break :env try ours.createPosixBlock(arena, .{});
+        var map = if (unsetenv.isTruthy()) std.process.Environ.Map.init(arena) else try ours.clone(arena);
         if (!env_h.get().isNil()) {
-            const pairs = env_h.get().cast(RArray).slice();
-            var i: usize = 0;
-            while (i + 1 < pairs.len) : (i += 2) {
-                const k = pairs[i].cast(RString).slice();
-                if (pairs[i + 1].isNil()) {
-                    _ = env_map.swapRemove(k);
-                } else {
-                    try env_map.put(k, pairs[i + 1].cast(RString).slice());
-                }
+            var changes = std.mem.window(Value, env_h.get().cast(RArray).slice(), 2, 2);
+            while (changes.next()) |change| {
+                if (change.len < 2) break;
+                const name = change[0].cast(RString).slice();
+                if (change[1].isNil()) _ = map.swapRemove(name) else try map.put(name, change[1].cast(RString).slice());
             }
         }
-    }
-    defer if (has_custom_env) env_map.deinit();
+        break :env try map.createPosixBlock(arena, .{});
+    };
 
-    var fds: [2]i32 = .{ -1, -1 };
+    var ends: [2]i32 = .{ -1, -1 };
     var attempt: u8 = 0;
     while (piped) {
         const rc = if (readable and writable)
-            std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &fds)
+            std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &ends)
         else
-            std.c.pipe(&fds);
+            std.c.pipe(&ends);
         if (rc == 0) break;
         const e = std.c.errno(rc);
         if ((e == .MFILE or e == .NFILE) and attempt < 3) {
@@ -3262,185 +3262,48 @@ pub fn builtinIoPopen(
         }
         return errno.raise(rt, e, null, null);
     }
-
-    const parent_fd = if (readable) fds[0] else fds[1];
-    const child_fd = if (readable) fds[1] else fds[0];
-    if (piped) {
-        _ = std.c.fcntl(parent_fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC));
-        _ = std.c.fcntl(child_fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC));
-    }
+    const parent_fd = if (readable) ends[0] else ends[1];
+    const child_fd = if (readable) ends[1] else ends[0];
     var child_closed = !piped;
     var parent_wrapped = !piped;
-    errdefer {
+    defer {
         if (!child_closed) _ = std.c.close(child_fd);
         if (!parent_wrapped) _ = std.c.close(parent_fd);
     }
+    if (piped) {
+        for (ends) |fd| _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.posix.FD_CLOEXEC));
+        // The child's end of the pipe is -1 in `fds`, which is made before the pipe is.
+        for (redirects.items) |*redirect| {
+            if (redirect.from < 0) redirect.from = child_fd;
+        }
+    }
+    options.redirects = redirects.items;
+    if (wants_close_others) options.close_others = child_mod.highestFd();
 
-    const exe_opt: std.process.ReplaceOptions.Exe = if (exe_h.get().isString())
-        .{ .explicit = .{ .dir = std.Io.Dir.cwd(), .path = exe_h.get().cast(RString).slice() } }
-    else
-        .detect;
-    // Copied, so it survives `gcForFd` below without being re-derived.
-    const chdir_copy: ?[]u8 = if (chdir_h.get().isString()) try rt.mem.dupe(u8, chdir_h.get().cast(RString).slice()) else null;
-    defer if (chdir_copy) |c| rt.mem.free(c);
-    const cwd_opt: std.process.Child.Cwd = if (chdir_copy) |dir| .{ .path = dir } else .inherit;
-    const child_file: std.Io.File = .{ .handle = child_fd, .flags = .{ .nonblocking = false } };
-    // `redirect_arg` is either the stderr redirect alone (true for the child's
-    // stdout, or an fd), or an `[in, out, err]` array of fds or nils, where err
-    // may also be true.
-    var in_fd: ?i32 = null;
-    var out_fd: ?i32 = null;
-    var err_slot = redirect_arg;
-    if (redirect_arg.isArray()) {
-        const slots = redirect_arg.cast(RArray).slice();
-        if (slots.len != 3) return rt.raiseWith(rt.eArgumentError, "bad redirect list");
-        if (slots[0].isFixnum()) in_fd = @intCast(slots[0].toInt());
-        if (slots[1].isFixnum()) out_fd = @intCast(slots[1].toInt());
-        err_slot = slots[2];
-    }
-    const err_to_out = err_slot == Value.qtrue;
-    var err_fd: ?i32 = if (err_slot.isFixnum()) @intCast(err_slot.toInt()) else null;
-    // Our pipes are nonblocking, which most children don't expect on stdio.
-    for ([_]?i32{ in_fd, out_fd, err_fd }) |maybe_fd| {
-        const fd = maybe_fd orelse continue;
-        if (fd <= 2) continue;
-        const fl = std.c.fcntl(fd, std.c.F.GETFL);
-        if (fl < 0) return errno.raise(rt, std.c.errno(fl), null, null);
-        const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
-        if (fl & nonblock != 0) _ = std.c.fcntl(fd, std.c.F.SETFL, fl & ~nonblock);
-    }
-    // Stdio sources are copied above 2 first, so crossed redirects like
-    // `in: :out, out: :in` don't read a descriptor an earlier dup2 replaced.
-    var src_copies: [3]i32 = .{ -1, -1, -1 };
-    defer for (src_copies) |c| {
-        if (c >= 0) _ = std.c.close(c);
+    const command: child_mod.Command = .{
+        .path = path,
+        .argv = argv,
+        .env = env.slice.ptr,
+        .options = options,
+        .copies = try arena.alloc(std.c.fd_t, redirects.items.len),
     };
-    in_fd = copyStdioSource(in_fd, 0, &src_copies[0]);
-    out_fd = copyStdioSource(out_fd, 1, &src_copies[1]);
-    err_fd = copyStdioSource(err_fd, 2, &src_copies[2]);
-    const in_io: std.process.SpawnOptions.StdIo = if (writable) .{ .file = child_file } else if (in_fd) |fd| .{ .file = .{ .handle = fd, .flags = .{ .nonblocking = false } } } else .inherit;
-    const out_io: std.process.SpawnOptions.StdIo = if (readable) .{ .file = child_file } else if (out_fd) |fd| .{ .file = .{ .handle = fd, .flags = .{ .nonblocking = false } } } else .inherit;
-    const err_io: std.process.SpawnOptions.StdIo = if (err_fd) |efd|
-        .{ .file = .{ .handle = efd, .flags = .{ .nonblocking = false } } }
-    else if (err_to_out)
-        .{ .file = if (readable) child_file else if (out_fd) |fd| .{ .handle = fd, .flags = .{ .nonblocking = false } } else std.Io.File.stdout() }
-    else
-        .inherit;
-
-    if (is_exec) {
-        if (chdir_copy) |dir| {
-            var pathbuf: [std.fs.max_path_bytes]u8 = undefined;
-            _ = try cPath(rt, chdir_h.get(), &pathbuf);
-            const rc = std.c.chdir(@ptrCast(&pathbuf));
-            if (rc < 0) return errno.raise(rt, std.c.errno(rc), "chdir", dir);
-        }
-        // If the exec fails we return to Ruby, so put our own stdio back.
-        const redirected = [3]bool{ in_fd != null, out_fd != null, err_to_out or err_fd != null };
-        var saved: [3]i32 = .{ -1, -1, -1 };
-        for (redirected, 0..) |r, i| {
-            if (r) saved[i] = std.c.fcntl(@intCast(i), std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
-        }
-        errdefer for (saved, 0..) |fd, i| {
-            if (fd < 0) continue;
-            _ = std.c.dup2(fd, @intCast(i));
-            _ = std.c.close(fd);
-        };
-        if (in_fd) |fd| _ = std.c.dup2(fd, 0);
-        if (out_fd) |fd| _ = std.c.dup2(fd, 1);
-        if (err_to_out) _ = std.c.dup2(1, 2);
-        if (err_fd) |efd| _ = std.c.dup2(efd, 2);
-        rt.lockEnv();
-        defer rt.unlockEnv();
-        // Waiting for the lock may have moved Ruby strings.
-        for (argv_h.ptr().slice(), 0..) |item, i| argv[i] = item.cast(RString).slice();
-        const err = std.process.replace(rt.io, .{
-            .exe = if (exe_h.get().isString())
-                .{ .explicit = .{ .dir = std.Io.Dir.cwd(), .path = exe_h.get().cast(RString).slice() } }
-            else
-                exe_opt,
-            .argv = argv,
-            .environ_map = if (has_custom_env) &env_map else &rt.shared.environ_map,
-        });
-        if (err == error.InvalidExe and !exe_h.get().isString()) {
-            const sh_argv = try rt.mem.alloc([]const u8, argv.len + 1);
-            defer rt.mem.free(sh_argv);
-            sh_argv[0] = "sh";
-            @memcpy(sh_argv[1..], argv);
-            const sh_err = std.process.replace(rt.io, .{
-                .exe = .{ .explicit = .{ .dir = std.Io.Dir.cwd(), .path = "/bin/sh" } },
-                .argv = sh_argv,
-                .environ_map = if (has_custom_env) &env_map else &rt.shared.environ_map,
-            });
-            return switch (sh_err) {
-                error.FileNotFound => errno.raise(rt, .NOENT, null, argv[0]),
-                error.AccessDenied => errno.raise(rt, .ACCES, null, argv[0]),
-                else => rt.raisef(rt.eIOError, "cannot exec {s} ({s})", .{ argv[0], @errorName(sh_err) }),
-            };
-        }
-        return switch (err) {
-            error.FileNotFound => errno.raise(rt, .NOENT, null, argv[0]),
-            error.AccessDenied => errno.raise(rt, .ACCES, null, argv[0]),
-            else => rt.raisef(rt.eIOError, "cannot exec {s} ({s})", .{ argv[0], @errorName(err) }),
-        };
-    }
+    if (is_exec) return startFailure(rt, .qnil, child_mod.replace(command));
 
     attempt = 0;
-    // `ENV`'s map may be passed in, so it is locked across the spawn.
-    const child = spawn: {
-        rt.lockEnv();
-        defer rt.unlockEnv();
-        break :spawn while (true) {
-            // Re-derive slices in case `gcForFd`, or waiting for the lock, moved Ruby strings.
-            for (argv_h.ptr().slice(), 0..) |item, i| argv[i] = item.cast(RString).slice();
-            const exe_cur: std.process.ReplaceOptions.Exe = if (exe_h.get().isString())
-                .{ .explicit = .{ .dir = std.Io.Dir.cwd(), .path = exe_h.get().cast(RString).slice() } }
-            else
-                exe_opt;
-
-            break std.process.spawn(rt.io, .{
-                .exe = exe_cur,
-                .argv = argv,
-                .cwd = cwd_opt,
-                .environ_map = if (has_custom_env) &env_map else &rt.shared.environ_map,
-                .stdin = in_io,
-                .stdout = out_io,
-                .stderr = err_io,
-            }) catch |err| switch (err) {
-                error.InvalidExe => if (!exe_h.get().isString()) blk: {
-                    const sh_argv = try rt.mem.alloc([]const u8, argv.len + 1);
-                    defer rt.mem.free(sh_argv);
-                    sh_argv[0] = "sh";
-                    @memcpy(sh_argv[1..], argv);
-                    break :blk std.process.spawn(rt.io, .{
-                        .exe = .{ .explicit = .{ .dir = std.Io.Dir.cwd(), .path = "/bin/sh" } },
-                        .argv = sh_argv,
-                        .cwd = cwd_opt,
-                        .environ_map = if (has_custom_env) &env_map else &rt.shared.environ_map,
-                        .stdin = in_io,
-                        .stdout = out_io,
-                        .stderr = err_io,
-                    }) catch |sh_err| return switch (sh_err) {
-                        error.FileNotFound => errno.raise(rt, .NOENT, null, argv[0]),
-                        error.AccessDenied => errno.raise(rt, .ACCES, null, argv[0]),
-                        else => rt.raisef(rt.eIOError, "cannot spawn {s} ({s})", .{ argv[0], @errorName(sh_err) }),
-                    };
-                } else return rt.raisef(rt.eIOError, "cannot spawn {s} ({s})", .{ argv[0], @errorName(err) }),
-                error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded => {
-                    if (attempt < 3) {
-                        attempt += 1;
-                        rt.gcForFd();
-                        continue;
-                    }
-                    return errno.raise(rt, if (err == error.ProcessFdQuotaExceeded) .MFILE else .NFILE, null, argv[0]);
-                },
-                error.FileNotFound => return errno.raise(rt, .NOENT, null, argv[0]),
-                error.AccessDenied => return errno.raise(rt, .ACCES, null, argv[0]),
-                else => return rt.raisef(rt.eIOError, "cannot spawn {s} ({s})", .{ argv[0], @errorName(err) }),
-            };
-        };
+    const started = while (true) switch (child_mod.spawn(rt.io, command)) {
+        .child => |started| break started,
+        .err => |e| {
+            if ((e == .MFILE or e == .NFILE) and attempt < 3) {
+                attempt += 1;
+                rt.gcForFd();
+                continue;
+            }
+            return errno.raise(rt, e, null, "fork(2)");
+        },
     };
-
-    if (!piped) return Value.fromInt(child.id.?);
+    const pid = Value.fromInt(started.pid);
+    if (started.failure) |failure| return startFailure(rt, pid, failure);
+    if (!piped) return pid;
 
     _ = std.c.close(child_fd);
     child_closed = true;
@@ -3449,11 +3312,18 @@ pub fn builtinIoPopen(
     const io_v = try RIO.init(rt, klass_h.get(), parent_fd, true);
     parent_wrapped = true;
     const rio = io_v.cast(RIO);
-    rio.pid = @intCast(child.id.?);
+    rio.pid = started.pid;
     rio.readable = readable;
     rio.writable = writable;
     rio.duplex = readable and writable;
     return io_v;
+}
+
+fn startFailure(rt: *Runtime, pid: Value, failure: child_mod.Failure) Error!Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const step = scope.holdRef(try rt.newString(@tagName(failure.step)));
+    return tuple(rt, &.{ pid, Value.fromInt(@backingInt(failure.err)), step.get() });
 }
 
 pub fn castIO(rt: *Runtime, v: Value) Error!*RIO {
