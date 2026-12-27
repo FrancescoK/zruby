@@ -80,6 +80,8 @@ pub const Compiler = struct {
     line_counters: std.AutoHashMapUnmanaged(u32, *coverage.Counter) = .empty,
     /// The counter for each arm of what branches, by Prism `node_id`.
     branch_counters: std.AutoHashMapUnmanaged(u32, []coverage.Counter) = .empty,
+    /// Set instead of `line_counters` if `Coverage` only lists the lines that run.
+    oneshot_lines: ?struct { rt: *Runtime, file: *coverage.File, lines: line_coverage.Lines } = null,
     coverage_enabled: bool = false,
     /// Set if `Coverage` counts calls to methods.
     method_coverage: ?struct { rt: *Runtime, path: SymbolId } = null,
@@ -387,6 +389,7 @@ pub const Compiler = struct {
 
     fn addCounters(cc: *Compiler, rt: *Runtime, file: *coverage.File, code: []const u8, root: *const c.pm_node_t) !void {
         if (file.modes.lines) try cc.countLines(file, root);
+        if (file.modes.oneshot_lines) cc.oneshot_lines = .{ .rt = rt, .file = file, .lines = try line_coverage.find(cc.allocator, cc.parser, root) };
         if (file.modes.branches) try cc.countBranches(rt, file, code, root);
     }
 
@@ -407,6 +410,17 @@ pub const Compiler = struct {
             const counters = try rt.shared.coverage.trackBranch(rt, file, source_hash, site) orelse continue;
             try cc.branch_counters.put(cc.allocator, site.node_id, counters);
         }
+    }
+
+    /// Counts the line `node` starts, if `Coverage` counts it there.
+    fn countLine(cc: *const Compiler, scope: *Scope, node: *const c.pm_node_t) !void {
+        const id = node.*.node_id;
+        if (cc.line_counters.get(id)) |counter| try countHit(scope, counter);
+        const on = cc.oneshot_lines orelse return;
+        const line = on.lines.by_node.get(id) orelse return;
+        const shot = try on.rt.shared.coverage.trackShot(on.rt, on.file, line) orelse return;
+        const index = comptime primitive.indexOf(&primitive.table, "rb_coverage_hit_once").?;
+        _ = try scope.pushInvokeBuiltin(index, "rb_coverage_hit_once", &.{try scope.pushLoadi(@intFromPtr(shot))});
     }
 
     fn countHit(scope: *Scope, counter: *coverage.Counter) !void {
@@ -533,6 +547,7 @@ pub const Compiler = struct {
         self.sym_procs.deinit(allocator);
         self.sym_procs_set.deinit(allocator);
         self.line_counters.deinit(allocator);
+        if (self.oneshot_lines) |*on| on.lines.deinit(allocator);
         self.branch_counters.deinit(allocator);
         var finals = self.finals.keyIterator();
         while (finals.next()) |key| allocator.free(key.*);
@@ -612,7 +627,7 @@ pub const Compiler = struct {
         const saved_origin = scope.current_origin;
         defer scope.current_origin = saved_origin;
         if (scope.origins != null) scope.current_origin = try cc.originOf(node);
-        if (cc.line_counters.get(node.*.node_id)) |counter| try countHit(scope, counter);
+        try cc.countLine(scope, node);
 
         const opnd = switch (node.*.type) {
             c.PM_ALIAS_GLOBAL_VARIABLE_NODE => try cc.compileAliasGlobalVariableNode(scope, @ptrCast(@alignCast(node))),

@@ -49,15 +49,28 @@ pub const Method = struct {
     calls: Counter = .init(0),
 };
 
-pub const Modes = struct { lines: bool = false, branches: bool = false, methods: bool = false };
+/// A line that is listed the first time it runs, rather than counted. Statements on the
+/// same line each have their own, as does each copy of an `ensure` body.
+pub const Shot = struct {
+    file: *File,
+    line: i32,
+    fired: std.atomic.Value(bool) = .init(false),
+};
+
+pub const Modes = struct { lines: bool = false, oneshot_lines: bool = false, branches: bool = false, methods: bool = false };
 
 pub const File = struct {
     path: []const u8,
     modes: Modes,
     counters: []Counter,
+    /// The lines that have run since the last `clear`, in order, and how many could be
+    /// listed. There is always room for them all. Guarded by the lock on `Coverage`.
+    fired: std.ArrayList(i32) = .empty,
+    shot_count: usize = 0,
     /// Guarded by the lock on `Coverage`, but a `Branch` never changes or moves.
     branches: std.array_hash_map.Auto(Branch.Key, *const Branch) = .empty,
-    branch_arena: std.heap.ArenaAllocator,
+    /// Has every `Branch` and `Shot`.
+    arena: std.heap.ArenaAllocator,
 
     fn create(mem: std.mem.Allocator, path: []const u8, modes: Modes, line_count: usize) !*File {
         const file = try mem.create(File);
@@ -66,14 +79,15 @@ pub const File = struct {
         errdefer mem.free(owned);
         const counters = try mem.alloc(Counter, line_count);
         for (counters) |*counter| counter.* = .init(not_code);
-        file.* = .{ .path = owned, .modes = modes, .counters = counters, .branch_arena = .init(mem) };
+        file.* = .{ .path = owned, .modes = modes, .counters = counters, .arena = .init(mem) };
         return file;
     }
 
     fn destroy(self: *File, mem: std.mem.Allocator) void {
         mem.free(self.path);
         mem.free(self.counters);
-        self.branch_arena.deinit();
+        self.fired.deinit(mem);
+        self.arena.deinit();
         mem.destroy(self);
     }
 
@@ -86,7 +100,9 @@ pub const File = struct {
         return counter;
     }
 
+    /// What has run is still not listed again.
     fn clear(self: *File) void {
+        self.fired.clearRetainingCapacity();
         for (self.counters) |*counter| {
             if (counter.load(.monotonic) != not_code) counter.store(0, .monotonic);
         }
@@ -154,7 +170,7 @@ pub const Coverage = struct {
 
         try self.retired.ensureUnusedCapacity(rt.mem, 1);
         try self.files.ensureUnusedCapacity(rt.mem, 1);
-        const file = try File.create(rt.mem, path, self.modes, @intCast(line_count));
+        const file = try File.create(rt.mem, path, self.modes, if (self.modes.lines) @intCast(line_count) else 0);
         const entry = self.files.getOrPutAssumeCapacity(file.path);
         if (entry.found_existing) {
             self.retired.appendAssumeCapacity(entry.value_ptr.*);
@@ -165,6 +181,19 @@ pub const Coverage = struct {
         return file;
     }
 
+    /// Something to list `line` once, or null if it is before the file starts, as in an
+    /// `eval` given a negative line.
+    pub fn trackShot(self: *Coverage, rt: *Runtime, file: *File, line: i32) !?*Shot {
+        if (line < 1) return null;
+        self.lock.lockUncancelable(rt.io);
+        defer self.lock.unlock(rt.io);
+        try file.fired.ensureTotalCapacity(rt.mem, file.shot_count + 1);
+        const shot = try file.arena.allocator().create(Shot);
+        shot.* = .{ .file = file, .line = line };
+        file.shot_count += 1;
+        return shot;
+    }
+
     /// The counters for the arms of `site`, or null if it starts before the file does, as
     /// in an `eval` given a negative line. `source` identifies the code it is in.
     pub fn trackBranch(self: *Coverage, rt: *Runtime, file: *File, source: u64, site: branch_coverage.Site) !?[]Counter {
@@ -172,7 +201,7 @@ pub const Coverage = struct {
         if (line < 1) return null;
         self.lock.lockUncancelable(rt.io);
         defer self.lock.unlock(rt.io);
-        const arena = file.branch_arena.allocator();
+        const arena = file.arena.allocator();
         const entry = try file.branches.getOrPut(arena, .{ .source = source, .node_id = site.node_id, .line = line });
         if (entry.found_existing) return entry.value_ptr.*.counters;
         errdefer _ = file.branches.pop();
@@ -245,12 +274,17 @@ pub const Coverage = struct {
     }
 };
 
-/// `Primitive.rb_coverage_setup(lines, branches, methods, evals)`
-pub fn builtinSetup(rt: *Runtime, lines: Value, branches: Value, methods: Value, evals: Value) Error!Value {
+/// `Primitive.rb_coverage_setup(lines, oneshot_lines, branches, methods, evals)`
+pub fn builtinSetup(rt: *Runtime, lines: Value, oneshot_lines: Value, branches: Value, methods: Value, evals: Value) Error!Value {
     const cov = &rt.shared.coverage;
     cov.lock.lockUncancelable(rt.io);
     defer cov.lock.unlock(rt.io);
-    cov.modes = .{ .lines = lines.isTruthy(), .branches = branches.isTruthy(), .methods = methods.isTruthy() };
+    cov.modes = .{
+        .lines = lines.isTruthy(),
+        .oneshot_lines = oneshot_lines.isTruthy(),
+        .branches = branches.isTruthy(),
+        .methods = methods.isTruthy(),
+    };
     _ = cov.run.fetchAdd(1, .monotonic);
     cov.listing_methods.store(cov.modes.methods, .release);
     cov.evals = evals.isTruthy();
@@ -294,26 +328,34 @@ pub fn builtinTeardown(rt: *Runtime) Error!Value {
     return .qnil;
 }
 
-/// `Primitive.rb_coverage_lines`: a frozen Array of counts for each path.
+/// `Primitive.rb_coverage_lines`: a frozen Array for each path, of counts or, with
+/// `oneshot_lines`, of the lines that ran.
 pub fn builtinLines(rt: *Runtime) Error!Value {
     const cov = &rt.shared.coverage;
     // Allocating can wait for another Ractor to reach a safepoint, which one blocked on
-    // the lock never would. A `File` outlives it, so only the list is copied under it.
+    // the lock never would. A `File` outlives it, so only the lists are copied under it.
+    var arena = std.heap.ArenaAllocator.init(rt.mem);
+    defer arena.deinit();
+    const FileLines = struct { file: *File, fired: []const i32 };
     const files = blk: {
         cov.lock.lockUncancelable(rt.io);
         defer cov.lock.unlock(rt.io);
-        break :blk try rt.mem.dupe(*File, cov.files.values());
+        const files = try arena.allocator().alloc(FileLines, cov.files.count());
+        for (cov.files.values(), files) |file, *copy|
+            copy.* = .{ .file = file, .fired = try arena.allocator().dupe(i32, file.fired.items) };
+        break :blk files;
     };
-    defer rt.mem.free(files);
 
     const scope = rt.newScope();
     defer scope.release();
     const out = scope.holdRef(try RHash.init(rt, @intCast(@max(4, files.len)), rt.cHash));
-    for (files) |file| {
+    for (files) |entry| {
+        const file = entry.file;
         const inner = rt.newScope();
         defer inner.release();
         const path = inner.holdRef(try rt.newFrozenString(file.path));
-        const counts = inner.holdRef(try rt.newArray(file.counters.len));
+        const counts = inner.holdRef(try rt.newArray(file.counters.len + entry.fired.len));
+        for (entry.fired) |line| counts.get().cast(RArray).pushPresized(rt.heap, Value.fromInt(line));
         for (file.counters) |*counter| {
             const n = counter.load(.monotonic);
             counts.get().cast(RArray).pushPresized(rt.heap, if (n == not_code) .qnil else Value.fromInt(n));
@@ -454,6 +496,19 @@ pub fn builtinHit(rt: *Runtime, counter: Value) Error!Value {
         const ptr: *Counter = @ptrFromInt(@as(usize, @intCast(counter.toInt())));
         _ = ptr.fetchAdd(1, .monotonic);
     }
+    return .qnil;
+}
+
+/// `Primitive.rb_coverage_hit_once(shot)`: what goes before a line for `oneshot_lines`.
+pub fn builtinHitOnce(rt: *Runtime, address: Value) Error!Value {
+    const cov = &rt.shared.coverage;
+    const shot: *Shot = @ptrFromInt(@as(usize, @intCast(address.toInt())));
+    if (shot.fired.load(.monotonic) or !cov.counting.load(.monotonic)) return .qnil;
+    // Another Ractor may have been first.
+    if (shot.fired.swap(true, .monotonic)) return .qnil;
+    cov.lock.lockUncancelable(rt.io);
+    defer cov.lock.unlock(rt.io);
+    shot.file.fired.appendAssumeCapacity(shot.line);
     return .qnil;
 }
 

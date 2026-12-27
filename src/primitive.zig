@@ -101,6 +101,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_coverage_methods", coverage.builtinMethods, .initOne(.array)).leaf(),
     Builtin.of("rb_coverage_stub", coverage.builtinStub, .initOne(.array)),
     Builtin.of("rb_coverage_hit", coverage.builtinHit, .initOne(.nil)).leaf(),
+    Builtin.of("rb_coverage_hit_once", coverage.builtinHitOnce, .initOne(.nil)).leaf(),
     Builtin.of("rb_coverage_call", coverage.builtinCall, .initOne(.nil)).leaf(),
     Builtin.of("rb_etc_constants", etc.builtinConstants, .initOne(.array)).leaf(),
     Builtin.of("rb_etc_passwd", etc.builtinPasswd, .initMany(&.{ .array, .nil })),

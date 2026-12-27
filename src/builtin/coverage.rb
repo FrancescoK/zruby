@@ -6,41 +6,44 @@ module Coverage
   @state = :idle
   @legacy = false
   @lines = false
+  @oneshot_lines = false
   @branches = false
   @methods = false
 
-  # `oneshot_lines` is accepted but measures nothing yet.
   #: (Symbol) -> bool
   def self.supported? mode
     raise TypeError, "wrong argument type #{mode.class} (expected Symbol)" unless Symbol === mode
-    mode == :lines || mode == :branches || mode == :methods || mode == :eval
+    mode == :lines || mode == :oneshot_lines || mode == :branches || mode == :methods || mode == :eval
   end
 
   #: (?untyped) -> nil
   def self.setup opt = (omitted = true)
     raise "coverage measurement is already setup" unless @state == :idle
 
-    lines = branches = methods = evals = false
+    lines = oneshot_lines = branches = methods = evals = false
     # With nothing asked for, `result` has just the lines of each file.
     legacy = omitted
+    # Not `oneshot_lines`, which can't be used with `lines`.
     if opt == :all
       lines = branches = methods = evals = true
     elsif !omitted
       opt = Primitive.coerce_to(opt, :hash)
       lines = opt[:lines]
+      oneshot_lines = opt[:oneshot_lines]
       branches = opt[:branches]
       methods = opt[:methods]
       evals = opt[:eval]
-      raise "cannot enable lines and oneshot_lines simultaneously" if lines && opt[:oneshot_lines]
-      legacy = !(lines || branches || methods || evals || opt[:oneshot_lines])
+      raise "cannot enable lines and oneshot_lines simultaneously" if lines && oneshot_lines
+      legacy = !(lines || oneshot_lines || branches || methods || evals)
     end
     lines = true if legacy
 
     @legacy = legacy
     @lines = lines
+    @oneshot_lines = oneshot_lines
     @branches = branches
     @methods = methods
-    Primitive.rb_coverage_setup(lines, branches, methods, evals)
+    Primitive.rb_coverage_setup(lines, oneshot_lines, branches, methods, evals)
     @state = :suspended
     nil
   end
@@ -78,6 +81,7 @@ module Coverage
       result.each do |path, lines|
         counts = {}
         counts[:lines] = lines if @lines
+        counts[:oneshot_lines] = lines if @oneshot_lines
         counts[:branches] = branches[path] if branches
         counts[:methods] = {} if @methods
         result[path] = counts

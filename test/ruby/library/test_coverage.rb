@@ -794,6 +794,114 @@ class TestCoverage < ZRuby::TestCase
     assert_equal({ @path => [1] }, Coverage.result)
   end
 
+  def oneshot_lines(source, **options)
+    Coverage.start(oneshot_lines: true, **options)
+    run_source(source)
+    Coverage.result.fetch(@path).fetch(:oneshot_lines)
+  end
+
+  def test_oneshot_lines
+    assert_equal [1, 8, 8, 2, 3, 5], oneshot_lines(<<~RUBY)
+      def m(x)
+        if x
+          String.new
+        else
+          Array.new
+        end
+      end
+      2.times { |i| m(i == 0) }
+    RUBY
+  end
+
+  # Each statement is listed once, rather than each line.
+  def test_oneshot_lines_with_several_statements
+    assert_equal [1, 1, 2, 2], oneshot_lines("2.times { String.new }\n[1].each { |x| x.to_s }\n")
+  end
+
+  # The body is there once for each way out of it.
+  def test_oneshot_lines_in_ensure
+    assert_equal [1, 10, 3, 5, 11, 5, 8], oneshot_lines(<<~RUBY)
+      def m(x)
+        begin
+          raise "x" if x
+        ensure
+          x.to_s
+        end
+      rescue
+        Array.new
+      end
+      m(false)
+      m(true)
+    RUBY
+  end
+
+  def test_clear_oneshot_lines
+    Coverage.start(oneshot_lines: true)
+    run_source("$coverage_proc = ->(x) {\n  if x\n    String.new\n  else\n    Array.new\n  end\n}\n")
+    take = ->(**options) { Coverage.result(**options)[@path] }
+    assert_equal({ oneshot_lines: [1] }, take.(stop: false, clear: true))
+    $coverage_proc.call(true)
+    assert_equal({ oneshot_lines: [2, 3] }, Coverage.peek_result[@path])
+    assert_equal({ oneshot_lines: [2, 3] }, take.(stop: false, clear: true))
+    $coverage_proc.call(true)
+    $coverage_proc.call(false)
+    assert_equal({ oneshot_lines: [5] }, take.(stop: false, clear: true))
+    $coverage_proc.call(false)
+    assert_equal({ oneshot_lines: [] }, take.())
+  ensure
+    $coverage_proc = nil
+  end
+
+  def test_suspend_oneshot_lines
+    Coverage.setup(oneshot_lines: true)
+    run_source("$coverage_proc = -> {\n  String.new\n}\n")
+    $coverage_proc.call
+    assert_equal [], Coverage.peek_result[@path][:oneshot_lines]
+    Coverage.resume
+    $coverage_proc.call
+    assert_equal [2], Coverage.result[@path][:oneshot_lines]
+  ensure
+    $coverage_proc = nil
+  end
+
+  def test_oneshot_lines_in_eval
+    Coverage.start(oneshot_lines: true, eval: true)
+    2.times { eval("String.new\nString.new\n", binding, "coverage_twice.rb", 3) }
+    eval("String.new\n", binding, "coverage_longer.rb")
+    eval("String.new\nString.new\n", binding, "coverage_longer.rb")
+    eval("String.new\nString.new\nString.new\n", binding, "coverage_negative.rb", -1)
+    result = Coverage.result
+    assert_equal [3, 4, 3, 4], result["coverage_twice.rb"][:oneshot_lines]
+    assert_equal [1, 1, 2], result["coverage_longer.rb"][:oneshot_lines]
+    assert_equal [1], result["coverage_negative.rb"][:oneshot_lines]
+  end
+
+  def test_oneshot_lines_in_ractors
+    Coverage.start(oneshot_lines: true)
+    run_source("class CoverageShots\n  def self.m\n    String.new\n  end\nend\n")
+    4.times.map { Ractor.new { 100.times { CoverageShots.m } } }.each(&:value)
+    assert_equal [1, 2, 3], Coverage.result[@path][:oneshot_lines]
+  ensure
+    Object.send(:remove_const, :CoverageShots)
+  end
+
+  def test_oneshot_lines_result_shape
+    Coverage.start(oneshot_lines: true, branches: true, methods: true)
+    run_source("String.new if $0\n")
+    result = Coverage.result[@path]
+    assert_equal [:oneshot_lines, :branches, :methods], result.keys
+    assert_equal [1], result[:oneshot_lines]
+    assert result[:oneshot_lines].frozen?
+
+    Coverage.start(oneshot_lines: false)
+    run_source("String.new\n")
+    assert_equal [1], Coverage.result[@path]
+
+    Coverage.start(:all)
+    run_source("String.new\n")
+    refute Coverage.result[@path].key?(:oneshot_lines)
+  end
+
   def test_clear_and_stop
     Coverage.start
     run_source("$coverage_proc = -> {\n  String.new }\n")
@@ -882,6 +990,7 @@ class TestCoverage < ZRuby::TestCase
 
   def test_supported
     assert Coverage.supported?(:lines)
+    assert Coverage.supported?(:oneshot_lines)
     assert Coverage.supported?(:branches)
     assert Coverage.supported?(:methods)
     assert Coverage.supported?(:eval)
