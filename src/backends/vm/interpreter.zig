@@ -2472,28 +2472,56 @@ pub const VM = struct {
                 const x: Index = @bitCast(v.words[pc]);
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
-                if (r0.isFixnum() and k0.isFixnum()) {
-                    const bit_idx = k0.toInt();
-                    const n = r0.toInt();
-                    regs[lir.ret] = Value.fromInt(if (bit_idx < 0) 0 else if (bit_idx >= 63) @intFromBool(n < 0) else (n >> @as(u6, @intCast(bit_idx))) & 1);
-                    returnSaved(self.ec.stack, &sp, regs, x.saved);
-                    pc += 1;
-                    continue :vm v.step(publish, pc);
+                if (k0.isFixnum() and !self.rt.relaxed) {
+                    if (r0.isArray() and r0.header().class == self.rt.cArray) {
+                        const idx = k0.toInt();
+                        if (idx >= 0) {
+                            const slice = r0.cast(RArray).slice();
+                            const u_idx: usize = @intCast(idx);
+                            regs[if (x.saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret] =
+                                if (u_idx < slice.len) slice[u_idx] else Value.qnil;
+                            pc += 1;
+                            continue :vm v.step(publish, pc);
+                        }
+                    } else if (r0.isFixnum()) {
+                        const bit_idx = k0.toInt();
+                        const n = r0.toInt();
+                        regs[if (x.saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret] =
+                            Value.fromInt(if (bit_idx < 0) 0 else if (bit_idx >= 63) @intFromBool(n < 0) else (n >> @as(u6, @intCast(bit_idx))) & 1);
+                        pc += 1;
+                        continue :vm v.step(publish, pc);
+                    }
+                }
+                if (x.saved != 0) {
+                    if (sp + @popCount(x.saved) > self.ec.stack.len) {
+                        self.ec.sp = sp;
+                        try self.intoHandler(self.overflow(), cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    }
+                    var m = x.saved;
+                    while (m != 0) : (m &= m - 1) {
+                        self.ec.stack[sp] = regs[@ctz(m)];
+                        sp += 1;
+                    }
                 }
                 self.ec.sp = sp;
                 self.ec.fp = fp;
-                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const mv = lookupIndexMethod(self.rt, &v, x.ci, r0, frame_cref);
-                const recv = regs[x.recv];
-                const key = regs[x.key];
-                const got = if (Runtime.isNativeEntry(mv, RArray.arrayAref))
-                    RArray.arrayGet(self.rt, recv, key)
-                else if (Runtime.isNativeEntry(mv, RHash.aref))
-                    RHash.aref(self.rt, recv, key)
-                else {
-                    regs[lir.arg(0)] = recv;
-                    regs[lir.arg(1)] = key;
-                    continue :vm .call;
+                const got = if (!self.rt.relaxed and r0.isHash() and r0.header().class == self.rt.cHash)
+                    RHash.aref(self.rt, r0, k0)
+                else blk: {
+                    const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+                    const mv = lookupIndexMethod(self.rt, &v, x.ci, r0, frame_cref);
+                    const recv = regs[x.recv];
+                    const key = regs[x.key];
+                    break :blk if (Runtime.isNativeEntry(mv, RArray.arrayAref))
+                        RArray.arrayGet(self.rt, recv, key)
+                    else if (Runtime.isNativeEntry(mv, RHash.aref))
+                        RHash.aref(self.rt, recv, key)
+                    else {
+                        regs[lir.arg(0)] = recv;
+                        regs[lir.arg(1)] = key;
+                        continue :vm .call;
+                    };
                 };
                 regs[lir.ret] = got catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
@@ -2506,22 +2534,54 @@ pub const VM = struct {
             },
             .cset => {
                 const x: Index = @bitCast(v.words[pc]);
+                const r0 = regs[x.recv];
+                const k0 = regs[x.key];
+                const v0 = regs[x.value];
+                if (k0.isFixnum() and !self.rt.relaxed and r0.isArray() and r0.header().class == self.rt.cArray and !r0.isFrozen() and r0.header().shape().id == .root) {
+                    const idx = k0.toInt();
+                    if (idx >= 0) {
+                        const ary = r0.cast(RArray);
+                        const u_idx: usize = @intCast(idx);
+                        const slice = ary.slice();
+                        if (u_idx < slice.len) {
+                            self.rt.heap.writeRef(ary.buf, &slice[u_idx], v0);
+                            pc += 1;
+                            continue :vm v.step(publish, pc);
+                        }
+                    }
+                }
+                if (x.saved != 0) {
+                    if (sp + @popCount(x.saved) > self.ec.stack.len) {
+                        self.ec.sp = sp;
+                        try self.intoHandler(self.overflow(), cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    }
+                    var m = x.saved;
+                    while (m != 0) : (m &= m - 1) {
+                        self.ec.stack[sp] = regs[@ctz(m)];
+                        sp += 1;
+                    }
+                }
                 self.ec.sp = sp;
                 self.ec.fp = fp;
-                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const mv = lookupIndexMethod(self.rt, &v, x.ci, regs[x.recv], frame_cref);
-                const recv = regs[x.recv];
-                const key = regs[x.key];
-                const value = regs[x.value];
-                const got = if (Runtime.isNativeEntry(mv, RArray.arraySet))
-                    RArray.arraySet(self.rt, recv, key, value)
-                else if (Runtime.isNativeEntry(mv, RHash.hashAset))
-                    RHash.hashAset(self.rt, recv, key, value)
-                else {
-                    regs[lir.arg(0)] = recv;
-                    regs[lir.arg(1)] = key;
-                    regs[lir.arg(2)] = value;
-                    continue :vm .call;
+                const got = if (!self.rt.relaxed and r0.isHash() and r0.header().class == self.rt.cHash)
+                    RHash.hashAset(self.rt, r0, k0, v0)
+                else blk: {
+                    const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+                    const mv = lookupIndexMethod(self.rt, &v, x.ci, r0, frame_cref);
+                    const recv = regs[x.recv];
+                    const key = regs[x.key];
+                    const value = regs[x.value];
+                    break :blk if (Runtime.isNativeEntry(mv, RArray.arraySet))
+                        RArray.arraySet(self.rt, recv, key, value)
+                    else if (Runtime.isNativeEntry(mv, RHash.hashAset))
+                        RHash.hashAset(self.rt, recv, key, value)
+                    else {
+                        regs[lir.arg(0)] = recv;
+                        regs[lir.arg(1)] = key;
+                        regs[lir.arg(2)] = value;
+                        continue :vm .call;
+                    };
                 };
                 regs[lir.ret] = got catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);

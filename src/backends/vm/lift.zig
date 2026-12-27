@@ -542,11 +542,13 @@ const Lifter = struct {
 
         // Before the write, so a result landing in a register the call clobbered
         // survives, and after the reads, which happened while it still held them.
-        if (insn == .binop) {
-            self.killRegisters(insn.clobbered() & ~insn.binop.saved);
+        if (insn == .binop or insn == .cget or insn == .cset) {
+            self.killRegisters(insn.clobbered() & ~insn.savedMask());
             const result = try self.build(insn, args);
-            const dst: lir.Reg = if (insn.binop.saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret;
-            try self.write(b, dst, result orelse unreachable);
+            if (roles.write) |reg| {
+                const dst: lir.Reg = if (insn.savedMask() & (1 << lir.ret) != 0) lir.ret_scratch else reg;
+                try self.write(b, dst, result orelse unreachable);
+            }
             return;
         }
 

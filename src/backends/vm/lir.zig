@@ -1028,7 +1028,6 @@ const LirAssembler = struct {
                 const key = try site.read(x.key);
 
                 const saved = self.save_sets.get(insn.resolve().id);
-                try self.emitPushRun(mem, saved);
                 try self.append(mem, insn, .{ .cget = .{ .recv = recv, .key = key, .saved = @intCast(saved) } });
                 try self.emitSavedResultTail(mem, insn, saved);
             },
@@ -1038,7 +1037,6 @@ const LirAssembler = struct {
                 const value = try site.read(x.value);
 
                 const saved = self.save_sets.get(insn.resolve().id);
-                try self.emitPushRun(mem, saved);
                 try self.append(mem, insn, .{ .cset = .{ .recv = recv, .key = key, .value = value, .saved = @intCast(saved) } });
                 try self.emitSavedResultTail(mem, insn, saved);
             },
@@ -2220,7 +2218,7 @@ fn verify(insns: []const LirInsn) !void {
                 if (arg_depth < x.count + 1) return error.DropWithoutPush;
                 arg_depth -= x.count + 1;
             },
-            .binop => {},
+            .binop, .cget, .cset => {},
             else => if (insn.savedMask() != 0) try popSurvivors(&pushed, insn.savedMask(), arg_depth),
         }
     }
@@ -2545,8 +2543,8 @@ const Checker = struct {
                         if (stack.items.len < x.count + 1) return error.DropWithoutPush;
                         stack.items.len -= x.count + 1;
                     },
-                    .binop => |x| {
-                        const lost = insn.clobbered() & ~x.saved;
+                    .binop, .cget, .cset => {
+                        const lost = insn.clobbered() & ~insn.savedMask();
                         for (regs, 0..) |*r, i| {
                             if ((lost >> @intCast(i)) & 1 != 0) r.* = .unknown;
                         }
@@ -2559,9 +2557,9 @@ const Checker = struct {
                     },
                 }
 
-                if (insn == .binop) {
+                if (insn == .binop or insn == .cget or insn == .cset) {
                     if (op.write) |w| {
-                        const dst = if (insn.binop.saved & (1 << ret) != 0) ret_scratch else w.reg;
+                        const dst = if (insn.savedMask() & (1 << ret) != 0) ret_scratch else w.reg;
                         regs[dst] = self.sym(w.orig);
                     }
                 } else {
