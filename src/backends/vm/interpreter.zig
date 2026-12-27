@@ -3676,7 +3676,7 @@ pub const VM = struct {
                 const x: BinOp = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     if (evalFixnumBinOp(comptime binOpKind(op), lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
@@ -3771,7 +3771,7 @@ pub const VM = struct {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     regs[x.dst] = Value.fromBool(lhs.toInt() >= rhs.toInt());
                 } else {
                     self.ec.sp = sp;
@@ -3787,7 +3787,7 @@ pub const VM = struct {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     regs[x.dst] = Value.fromBool(lhs.toInt() > rhs.toInt());
                 } else {
                     self.ec.sp = sp;
@@ -3803,7 +3803,7 @@ pub const VM = struct {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     regs[x.dst] = Value.fromBool(lhs.toInt() <= rhs.toInt());
                 } else {
                     self.ec.sp = sp;
@@ -3819,7 +3819,7 @@ pub const VM = struct {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     regs[x.dst] = Value.fromBool(lhs.toInt() < rhs.toInt());
                 } else {
                     self.ec.sp = sp;
@@ -3852,7 +3852,7 @@ pub const VM = struct {
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 std.debug.assert(lhs.isInteger() and rhs.isInteger());
-                if (lhs.isFixnum() and rhs.isFixnum()) {
+                if ((lhs.raw() & rhs.raw() & 1) != 0) {
                     if (evalFixnumBinOp(comptime @field(lir.BinOpKind, @tagName(op)), lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
@@ -5176,37 +5176,59 @@ noinline fn evalArithSlow(rt: *Runtime, op: Op, lhs: Value, rhs: Value) RtError!
 }
 
 inline fn evalFixnumBinOp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) ?Value {
-    const a = lhs.toInt();
-    const b = rhs.toInt();
+    const ls: Value.TaggedInt = lhs.toTaggedInt();
+    const rs: Value.TaggedInt = rhs.toTaggedInt();
     return switch (kind) {
-        .add => Value.fromIntChecked(a + b),
-        .sub => Value.fromIntChecked(a - b),
+        // Tagged fixnums are `2*n + 1`: `(ls - 1) + rs = 2*(a+b) + 1`, and signed
+        // 64-bit overflow matches exact i63 overflow.
+        .add => blk: {
+            const sum, const ov = @addWithOverflow(ls -% 1, rs);
+            break :blk if (ov == 0) Value.fromTaggedInt(sum) else null;
+        },
+        .sub => blk: {
+            const diff, const ov = @subWithOverflow(ls, rs -% 1);
+            break :blk if (ov == 0) Value.fromTaggedInt(diff) else null;
+        },
         .mul => blk: {
-            const prod, const ov = @mulWithOverflow(a, b);
+            const prod, const ov = @mulWithOverflow(lhs.toInt(), rhs.toInt());
             break :blk if (ov == 0) Value.fromIntChecked(prod) else null;
         },
-        .div => if (b == 0) null else Value.fromIntChecked(@divFloor(a, b)),
-        .mod => if (b <= 0) null else Value.fromIntChecked(@mod(a, b)),
-        .bitand => Value.fromInt(a & b),
-        .bitor => Value.fromInt(a | b),
-        .bitxor => Value.fromInt(a ^ b),
+        .div => blk: {
+            const b = rhs.toInt();
+            break :blk if (b == 0) null else Value.fromIntChecked(@divFloor(lhs.toInt(), b));
+        },
+        .mod => blk: {
+            const b = rhs.toInt();
+            if (b <= 0) break :blk null;
+            // Power-of-2 Euclidean mod is `a & (b - 1)` for all signed `a`; in
+            // tagged form `(2*(b-1)) | 1 == rs - 2`.
+            if ((b & (b - 1)) == 0) break :blk Value.fromTaggedInt(ls & (rs -% 2));
+            break :blk Value.fromIntChecked(@mod(lhs.toInt(), b));
+        },
+        .bitand => Value.fromTaggedInt(ls & rs),
+        .bitor => Value.fromTaggedInt(ls | rs),
+        .bitxor => Value.fromTaggedInt((ls ^ rs) | 1),
         .shl => blk: {
+            const a = lhs.toInt();
+            const b = rhs.toInt();
             if (b < 0 or b >= 63) break :blk null;
             const shift: u6 = @intCast(b);
             const shifted: i64 = @bitCast(@as(u64, @bitCast(a)) << shift);
             break :blk if ((shifted >> shift) == a) Value.fromIntChecked(shifted) else null;
         },
         .shr => blk: {
+            const a = lhs.toInt();
+            const b = rhs.toInt();
             if (b < 0) break :blk null;
             if (b >= 63) break :blk Value.fromInt(if (a < 0) -1 else 0);
             break :blk Value.fromInt(a >> @as(u6, @intCast(b)));
         },
-        .lt => Value.fromBool(a < b),
-        .le => Value.fromBool(a <= b),
-        .gt => Value.fromBool(a > b),
-        .ge => Value.fromBool(a >= b),
-        .eq => Value.fromBool(a == b),
-        .neq => Value.fromBool(a != b),
+        .lt => Value.fromBool(ls < rs),
+        .le => Value.fromBool(ls <= rs),
+        .gt => Value.fromBool(ls > rs),
+        .ge => Value.fromBool(ls >= rs),
+        .eq => Value.fromBool(lhs == rhs),
+        .neq => Value.fromBool(lhs != rhs),
     };
 }
 

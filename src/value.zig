@@ -352,6 +352,21 @@ pub const Value = enum(u64) {
         return fromInt(i);
     }
 
+    /// A fixnum kept in its tagged `2*n + 1` bit pattern for direct signed arithmetic
+    /// and comparisons without untagging and retagging.
+    pub const TaggedInt = i64;
+
+    pub inline fn toTaggedInt(self: Value) TaggedInt {
+        std.debug.assert(self.isFixnum());
+        return @bitCast(self.raw());
+    }
+
+    pub inline fn fromTaggedInt(v: TaggedInt) Value {
+        const bits: u64 = @bitCast(v);
+        std.debug.assert(bits & FIXNUM_TAG != 0);
+        return @fromBackingInt(bits);
+    }
+
     pub inline fn toInt(self: Value) i64 {
         std.debug.assert(self.isFixnum());
         // Arithmetic shift preserves sign.
