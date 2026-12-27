@@ -4574,7 +4574,7 @@ pub const Compiler = struct {
         const current_value = try self.readGlobalNode(scope, @ptrCast(node), name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         try self.writeGlobalNode(scope, @ptrCast(node), name, new_value);
         return new_value;
     }
@@ -5289,7 +5289,7 @@ pub const Compiler = struct {
         const current = try indexRead(scope, recv, params.items, flags);
 
         const op = self.stringFromId(node.*.binary_operator);
-        const updated = try scope.pushCall(current, op, &.{try self.compileNode(scope, node.*.value)});
+        const updated = try scope.pushCallWithBlock(current, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
 
         try self.indexWrite(scope, recv, params.items, flags, updated);
 
@@ -5460,7 +5460,7 @@ pub const Compiler = struct {
             },
         };
 
-        const updated = try scope.pushCall(current, cc.stringFromId(op), &.{try cc.compileNode(scope, w.value)});
+        const updated = try scope.pushCallWithBlock(current, cc.stringFromId(op), &.{try cc.compileNode(scope, w.value)}, null, .{ .self_call = false });
         _ = try scope.pushSend(recv, write_name, &.{updated}, null, flags);
         return updated;
     }
@@ -5470,7 +5470,7 @@ pub const Compiler = struct {
         const current_value = try self.readSelfIvar(scope, name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         return try self.writeSelfIvar(scope, name, new_value);
     }
 
@@ -6558,7 +6558,7 @@ pub const Compiler = struct {
         // env-resident, same as a plain read or write.
         const recv = try cc.readLocalAt(scope, name, depth);
         const op = cc.stringFromId(node.*.binary_operator);
-        const result = try scope.pushCall(recv, op, &.{try cc.compileNode(scope, node.*.value)});
+        const result = try scope.pushCallWithBlock(recv, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         try cc.writeLocalAt(scope, name, depth, result);
         return result;
     }
@@ -6870,7 +6870,7 @@ pub const Compiler = struct {
         const current_value = try scope.pushClassVariableRead(target, name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushClassVariableWrite(target, name, new_value);
         return new_value;
     }
@@ -6966,7 +6966,7 @@ pub const Compiler = struct {
         const name = cc.stringFromId(node.*.name);
         const current = try scope.pushGetConstant(cref, name);
         const op = cc.stringFromId(node.*.binary_operator);
-        const new_val = try scope.pushCall(current, op, &.{try cc.compileNode(scope, node.*.value)});
+        const new_val = try scope.pushCallWithBlock(current, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushSetConstant(cref, name, new_val);
         return new_val;
     }
@@ -7061,7 +7061,7 @@ pub const Compiler = struct {
         const name = cc.stringFromId(target.*.name);
         const current = try scope.pushGetConstant(owner, name);
         const op = cc.stringFromId(node.*.binary_operator);
-        const new_val = try scope.pushCall(current, op, &.{try cc.compileNode(scope, node.*.value)});
+        const new_val = try scope.pushCallWithBlock(current, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushSetConstant(owner, name, new_val);
         return new_val;
     }
