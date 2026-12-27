@@ -843,6 +843,11 @@ pub const ArrayBuffer = struct {
         return self.items()[self.start..][0..self.len];
     }
 
+    pub inline fn atUnshifted(self: *ArrayBuffer, idx: usize) Value {
+        std.debug.assert(self.start == 0 and idx < self.len);
+        return self.items()[idx];
+    }
+
     pub fn push(self: *ArrayBuffer, heap: *Heap, v: Value) void {
         std.debug.assert(self.start + self.len < self.cap);
         heap.writeRef(Value.fromHeapPtr(self), &self.items()[self.start + self.len], v);

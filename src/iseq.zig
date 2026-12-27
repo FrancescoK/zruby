@@ -173,6 +173,17 @@ pub const IvarCache = struct {
             std.debug.assert(@alignOf(Slot0) == 8);
         }
 
+        pub inline fn lookupPresent(self: *Slot0, guard: u32) ?u8 {
+            const raw = @atomicLoad(u64, &self.meta, .acquire);
+            const expected = guard | (@as(u32, @backingInt(Kind.present)) << @bitOffsetOf(EntryMeta, "kind"));
+            if (@as(u32, @truncate(raw)) == expected) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
+                return @truncate(raw >> @bitOffsetOf(EntryMeta, "index"));
+            }
+            return null;
+        }
+
         pub inline fn lookup(self: *Slot0, guard: u32) ?EntryMeta {
             const entry: EntryMeta = @bitCast(@atomicLoad(u64, &self.meta, .acquire));
             if (entry.kind != .empty and @backingInt(entry.shape_id) == guard) {
@@ -835,7 +846,7 @@ pub const RISeq = extern struct {
 
     pub inline fn callInfoAt(self: *RISeq, idx: u16) Value {
         std.debug.assert(self.call_infos.isHeapObject());
-        return self.call_infos.cast(ArrayBuffer).slice()[idx];
+        return self.call_infos.cast(ArrayBuffer).atUnshifted(idx);
     }
 
     pub inline fn ivarCacheTable(self: *RISeq) *RIvarCacheTable {
