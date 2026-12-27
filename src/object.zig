@@ -499,9 +499,25 @@ pub const ObjectHeader = extern struct {
     }
 
     pub fn fieldsBase(self: *ObjectHeader) []Value {
-        return switch (self.shape().layout) {
-            .embedded => self.fieldSlots(),
+        return self.fieldsBaseWith(self.shape());
+    }
+
+    pub inline fn fieldsBaseWith(self: *ObjectHeader, word: ShapeWord) []Value {
+        return switch (word.layout) {
+            .embedded => blk: {
+                const base: [*]u8 = @ptrCast(self);
+                const items: [*]Value = @ptrCast(@alignCast(base + @sizeOf(ObjectHeader)));
+                break :blk items[0..word.capacity];
+            },
             .spilled => self.spilledFields().cast(RFields).slots(),
+            .side_table, .none => unreachable,
+        };
+    }
+
+    pub inline fn fieldsOwnerWith(self: *ObjectHeader, word: ShapeWord) Value {
+        return switch (word.layout) {
+            .embedded => Value.fromHeapPtr(self),
+            .spilled => self.spilledFields(),
             .side_table, .none => unreachable,
         };
     }

@@ -161,17 +161,16 @@ pub const IvarCache = struct {
         std.debug.assert(@alignOf(IvarCache) == 8);
     }
 
-    pub inline fn lookup(self: *IvarCache, guard: u32) ?EntryMeta {
+    pub inline fn lookupSlot0(self: *IvarCache, guard: u32) ?EntryMeta {
         const entry = self.loadMeta(0);
-        if (entry.kind == .empty) return null;
-        if (@backingInt(entry.shape_id) == guard) {
+        if (entry.kind != .empty and @backingInt(entry.shape_id) == guard) {
             self.recordHit(0);
             return entry;
         }
-        return self.lookupPoly(guard);
+        return null;
     }
 
-    noinline fn lookupPoly(self: *IvarCache, guard: u32) ?EntryMeta {
+    pub noinline fn lookupPoly(self: *IvarCache, guard: u32) ?EntryMeta {
         inline for (1..width) |i| {
             const entry = self.loadMeta(i);
             if (entry.kind == .empty) return null;
@@ -181,6 +180,10 @@ pub const IvarCache = struct {
             }
         }
         return null;
+    }
+
+    pub inline fn lookup(self: *IvarCache, guard: u32) ?EntryMeta {
+        return self.lookupSlot0(guard) orelse self.lookupPoly(guard);
     }
 
     inline fn loadMeta(self: *const IvarCache, i: usize) EntryMeta {
@@ -288,7 +291,7 @@ pub const MethodCache = struct {
         std.debug.assert(@alignOf(MethodCache) == 8);
     }
 
-    pub inline fn lookup(self: *MethodCache, recv_class: Value) ?Value {
+    pub inline fn lookupSlot0(self: *MethodCache, recv_class: Value) ?Value {
         const ev = @atomicLoad(Value, &self.entries[0], .acquire);
         if (ev == Value.absent) return null;
         const serial = recv_class.cast(RClass).methodSerial();
@@ -297,10 +300,11 @@ pub const MethodCache = struct {
             self.recordHit(0);
             return e.target;
         }
-        return self.lookupPoly(recv_class, serial);
+        return null;
     }
 
-    noinline fn lookupPoly(self: *MethodCache, recv_class: Value, serial: u64) ?Value {
+    pub noinline fn lookupPoly(self: *MethodCache, recv_class: Value) ?Value {
+        const serial = recv_class.cast(RClass).methodSerial();
         inline for (1..width) |i| {
             const ev = @atomicLoad(Value, &self.entries[i], .acquire);
             if (ev == Value.absent) return null;
@@ -311,6 +315,10 @@ pub const MethodCache = struct {
             }
         }
         return null;
+    }
+
+    pub inline fn lookup(self: *MethodCache, recv_class: Value) ?Value {
+        return self.lookupSlot0(recv_class) orelse self.lookupPoly(recv_class);
     }
 
     /// Find an empty or stale slot without allocating. Returns `null` if all
@@ -783,9 +791,19 @@ pub const RISeq = extern struct {
         return self.ivar_caches.cast(RIvarCacheTable).slots();
     }
 
+    pub inline fn ivarCacheAt(self: *RISeq, idx: u16) *IvarCache {
+        std.debug.assert(self.ivar_caches.isHeapObject());
+        return &self.ivar_caches.cast(RIvarCacheTable).slots()[idx];
+    }
+
     pub inline fn methodCaches(self: *RISeq) []MethodCache {
         if (!self.method_caches.isHeapObject()) return &.{};
         return self.method_caches.cast(RMethodCacheTable).slots();
+    }
+
+    pub inline fn methodCacheAt(self: *RISeq, idx: u16) *MethodCache {
+        std.debug.assert(self.method_caches.isHeapObject());
+        return &self.method_caches.cast(RMethodCacheTable).slots()[idx];
     }
 
     pub fn toValue(self: *RISeq) Value {

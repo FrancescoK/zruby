@@ -2390,6 +2390,11 @@ pub const VM = struct {
         mc_recv_class: Value,
         has_refs: bool,
     ) RtError!ResolvedCall {
+        if (use_mc) {
+            if (iseq.methodCacheAt(x.ci).lookupPoly(mc_recv_class)) |hit| {
+                return .{ .target = hit };
+            }
+        }
         const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
         const regs = &self.ec.regs;
         var missing: ?SymbolId = null;
@@ -3398,6 +3403,27 @@ pub const VM = struct {
 
     noinline fn writeIvarSlow(self: *VM, fp: usize, sp: usize, pc: usize, recv: Value, val: Value, sym: u16, ic: u16, self_ivar: bool, recv_reg: u8, publish: bool) RtError!void {
         const iseq0 = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
+        if (recv.isHeapObject() and ic != no_ic and !object.isMarkedShareable(recv) and !recv.isClass() and !recv.isModule()) {
+            const h = recv.header();
+            const word = h.shape();
+            if (iseq0.ivarCacheAt(ic).lookupPoly(word.guard(.write))) |entry| {
+                switch (entry.kind) {
+                    .present => {
+                        self.rt.heap.publishRef(h.fieldsOwnerWith(word), &h.fieldsBaseWith(word)[entry.index], val);
+                        return;
+                    },
+                    .transition => if (word.layout != .none) {
+                        const fields = h.fieldsBaseWith(word);
+                        if (entry.index < fields.len) {
+                            self.rt.heap.publishRef(h.fieldsOwnerWith(word), &fields[entry.index], val);
+                            h.setShape(word.withId(entry.dest_shape_id));
+                            return;
+                        }
+                    },
+                    else => unreachable,
+                }
+            }
+        }
         const name = iseq0.symbolIds()[sym];
         const pre = prepareIvarWriteCache(self.rt, recv, name, ic);
         self.ec.sp = sp;
@@ -3421,7 +3447,14 @@ pub const VM = struct {
             recv.readIvarInternal(self.rt, name)
         else blk: {
             const word = h.shape();
-            const cache = &iseq.ivarCaches()[ic_idx];
+            const cache = iseq.ivarCacheAt(ic_idx);
+            if (cache.lookupPoly(word.guard(.read))) |entry| {
+                break :blk switch (entry.kind) {
+                    .present => @atomicLoad(Value, &h.fieldsBaseWith(word)[entry.index], .monotonic),
+                    .absent => Value.qnil,
+                    else => unreachable,
+                };
+            }
             break :blk readIvarMiss(self.rt, cache, h, word, name);
         };
         if (self.rt.ivarReadNeedsCheck(recv, val)) {
@@ -3994,7 +4027,7 @@ pub const VM = struct {
                 const use_mc = static_target == null and !has_refs and !info.flags.is_super;
                 const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
                 const cached_target: ?Value = if (use_mc)
-                    v.iseq.methodCaches()[x.ci].lookup(mc_recv_class)
+                    v.iseq.methodCacheAt(x.ci).lookupSlot0(mc_recv_class)
                 else
                     null;
 
@@ -5104,10 +5137,9 @@ inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
     const layout = h.bits.layout;
     if (layout == .class or layout == .module) return null;
     const word = h.shape();
-    const cache = &iseq.ivarCaches()[ic_idx];
-    const entry = cache.lookup(word.guard(.read)) orelse return null;
+    const entry = iseq.ivarCacheAt(ic_idx).lookupSlot0(word.guard(.read)) orelse return null;
     return switch (entry.kind) {
-        .present => @atomicLoad(Value, &h.fieldsBase()[entry.index], .monotonic),
+        .present => @atomicLoad(Value, &h.fieldsBaseWith(word)[entry.index], .monotonic),
         .absent => Value.qnil,
         else => unreachable,
     };
@@ -5144,18 +5176,17 @@ inline fn tryWriteIvarCached(rt: *Runtime, iseq: *RISeq, recv: Value, val: Value
     if (object.isMarkedShareable(recv) or recv.isClass() or recv.isModule()) return false;
     const h = recv.header();
     const word = h.shape();
-    const cache = &iseq.ivarCaches()[ic_idx];
-    const entry = cache.lookup(word.guard(.write)) orelse return false;
+    const entry = iseq.ivarCacheAt(ic_idx).lookupSlot0(word.guard(.write)) orelse return false;
     switch (entry.kind) {
         .present => {
-            rt.heap.publishRef(h.fieldsOwner(), &h.fieldsBase()[entry.index], val);
+            rt.heap.publishRef(h.fieldsOwnerWith(word), &h.fieldsBaseWith(word)[entry.index], val);
             return true;
         },
         .transition => {
             if (word.layout == .none) return false;
-            const fields = h.fieldsBase();
+            const fields = h.fieldsBaseWith(word);
             if (entry.index >= fields.len) return false;
-            rt.heap.publishRef(h.fieldsOwner(), &fields[entry.index], val);
+            rt.heap.publishRef(h.fieldsOwnerWith(word), &fields[entry.index], val);
             h.setShape(word.withId(entry.dest_shape_id));
             return true;
         },
