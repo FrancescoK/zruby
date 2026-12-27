@@ -40,7 +40,11 @@ pub const Options = struct {
         var lowest: c.fd_t = 3;
         while (true) {
             const copy = c.fcntl(fd, c.F.DUPFD_CLOEXEC, lowest);
-            if (copy < 0) return null;
+            if (copy < 0) {
+                // What it says if `lowest` is past the limit, though it's for the same reason.
+                if (c.errno(copy) == .INVAL) c._errno().* = @backingInt(c.E.MFILE);
+                return null;
+            }
             if (!self.mentions(copy)) return copy;
             _ = c.close(copy);
             lowest = copy + 1;

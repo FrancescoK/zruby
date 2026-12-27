@@ -3324,7 +3324,10 @@ fn startFailure(rt: *Runtime, pid: Value, failure: child_mod.Failure) Error!Valu
     const scope = rt.newScope();
     defer scope.release();
     const step = scope.holdRef(try rt.newString(@tagName(failure.step)));
-    return tuple(rt, &.{ pid, Value.fromInt(@backingInt(failure.err)), step.get() });
+    // Not `tuple`, which would allocate with the String in hand.
+    const out = try RArray.init(rt, 3, rt.cArray);
+    for ([_]Value{ pid, Value.fromInt(@backingInt(failure.err)), step.get() }) |v| out.cast(RArray).pushPresized(rt.heap, v);
+    return out;
 }
 
 pub fn castIO(rt: *Runtime, v: Value) Error!*RIO {
