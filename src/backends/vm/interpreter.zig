@@ -2470,10 +2470,20 @@ pub const VM = struct {
             },
             .cget => {
                 const x: Index = @bitCast(v.words[pc]);
+                const r0 = regs[x.recv];
+                const k0 = regs[x.key];
+                if (r0.isFixnum() and k0.isFixnum()) {
+                    const bit_idx = k0.toInt();
+                    const n = r0.toInt();
+                    regs[lir.ret] = Value.fromInt(if (bit_idx < 0) 0 else if (bit_idx >= 63) @intFromBool(n < 0) else (n >> @as(u6, @intCast(bit_idx))) & 1);
+                    returnSaved(self.ec.stack, &sp, regs, x.saved);
+                    pc += 1;
+                    continue :vm v.step(publish, pc);
+                }
                 self.ec.sp = sp;
                 self.ec.fp = fp;
                 const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const mv = lookupIndexMethod(self.rt, &v, x.ci, regs[x.recv], frame_cref);
+                const mv = lookupIndexMethod(self.rt, &v, x.ci, r0, frame_cref);
                 const recv = regs[x.recv];
                 const key = regs[x.key];
                 const got = if (Runtime.isNativeEntry(mv, RArray.arrayAref))
