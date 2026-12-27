@@ -2035,9 +2035,12 @@ fn forEachReferenceEx(
         },
         .call_info, .ivar_cache_table => {},
         .method_cache_table => {
-            for (v.cast(RMethodCacheTable).slots()) |*slot| {
-                if (slot.entry0.isHeapObject()) visit(ctx, &slot.entry0);
-                for (&slot.entries_poly) |*e| {
+            const tbl = v.cast(RMethodCacheTable);
+            for (tbl.hotSlots()) |*s| {
+                if (s.entry.isHeapObject()) visit(ctx, &s.entry);
+            }
+            for (tbl.coldSlots()) |*p| {
+                for (&p.entries) |*e| {
                     if (e.isHeapObject()) visit(ctx, e);
                 }
             }

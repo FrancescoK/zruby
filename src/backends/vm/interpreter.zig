@@ -102,6 +102,7 @@ const ArrayBuffer = @import("../../array.zig").ArrayBuffer;
 const RISeq = @import("../../iseq.zig").RISeq;
 const IvarCache = @import("../../iseq.zig").IvarCache;
 const MethodCache = @import("../../iseq.zig").MethodCache;
+const RIvarCacheTable = @import("../../iseq.zig").RIvarCacheTable;
 const RMethodCacheTable = @import("../../iseq.zig").RMethodCacheTable;
 const CatchEntry = @import("../../iseq.zig").CatchEntry;
 const CallInfo = @import("../../iseq.zig").CallInfo;
@@ -2392,7 +2393,7 @@ pub const VM = struct {
         has_refs: bool,
     ) RtError!ResolvedCall {
         if (use_mc) {
-            if (iseq.methodCacheAt(x.ci).lookupPoly(mc_recv_class)) |hit| {
+            if (iseq.methodPolyAt(x.ci).lookup(mc_recv_class)) |hit| {
                 return .{ .target = hit };
             }
         }
@@ -3407,7 +3408,7 @@ pub const VM = struct {
         if (recv.isHeapObject() and ic != no_ic and !object.isMarkedShareable(recv) and !recv.isClass() and !recv.isModule()) {
             const h = recv.header();
             const word = h.shape();
-            if (iseq0.ivarCacheAt(ic).lookupPoly(word.guard(.write))) |entry| {
+            if (iseq0.ivarPolyAt(ic).lookup(word.guard(.write))) |entry| {
                 switch (entry.kind) {
                     .present => {
                         self.rt.heap.publishRef(h.fieldsOwnerWith(word), &h.fieldsBaseWith(word)[entry.index], val);
@@ -3448,15 +3449,15 @@ pub const VM = struct {
             recv.readIvarInternal(self.rt, name)
         else blk: {
             const word = h.shape();
-            const cache = iseq.ivarCacheAt(ic_idx);
-            if (cache.lookupPoly(word.guard(.read))) |entry| {
+            const tbl = iseq.ivarCacheTable();
+            if (tbl.coldSlots()[ic_idx].lookup(word.guard(.read))) |entry| {
                 break :blk switch (entry.kind) {
                     .present => @atomicLoad(Value, &h.fieldsBaseWith(word)[entry.index], .monotonic),
                     .absent => Value.qnil,
                     else => unreachable,
                 };
             }
-            break :blk readIvarMiss(self.rt, cache, h, word, name);
+            break :blk readIvarMiss(self.rt, tbl, ic_idx, h, word, name);
         };
         if (self.rt.ivarReadNeedsCheck(recv, val)) {
             self.ec.sp = sp;
@@ -4028,7 +4029,7 @@ pub const VM = struct {
                 const use_mc = static_target == null and !has_refs and !info.flags.is_super;
                 const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
                 const cached_target: ?Value = if (use_mc)
-                    v.iseq.methodCacheAt(x.ci).lookupSlot0(mc_recv_class)
+                    v.iseq.methodSlot0At(x.ci).lookup(mc_recv_class)
                 else
                     null;
 
@@ -5106,7 +5107,7 @@ inline fn lookupIndexMethod(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Value, fr
     const has_refs = frame_cref.isCref() and frame_cref.cast(RCRef).has_refinements;
     if (!has_refs) {
         const recv_class = rt.classOf(recv);
-        if (iseq.methodCaches()[ci].lookup(recv_class)) |hit| return .{ .mv = hit };
+        if (iseq.methodSlot0At(ci).lookup(recv_class) orelse iseq.methodPolyAt(ci).lookup(recv_class)) |hit| return .{ .mv = hit };
         return lookupIndexMethodMiss(rt, iseq, ci, recv, recv_class, frame_cref);
     }
     return .{ .mv = rt.findMethodWithCref(recv, CallInfo.fromValue(iseq.callInfoSlice()[ci]).name, frame_cref) };
@@ -5178,7 +5179,7 @@ inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
     const layout = h.bits.layout;
     if (layout == .class or layout == .module) return null;
     const word = h.shape();
-    const entry = iseq.ivarCacheAt(ic_idx).lookupSlot0(word.guard(.read)) orelse return null;
+    const entry = iseq.ivarSlot0At(ic_idx).lookup(word.guard(.read)) orelse return null;
     return switch (entry.kind) {
         .present => @atomicLoad(Value, &h.fieldsBaseWith(word)[entry.index], .monotonic),
         .absent => Value.qnil,
@@ -5186,10 +5187,10 @@ inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
     };
 }
 
-noinline fn readIvarMiss(rt: *const Runtime, cache: *IvarCache, h: *object.ObjectHeader, word: shape_mod.ShapeWord, name: SymbolId) Value {
+noinline fn readIvarMiss(rt: *const Runtime, tbl: *RIvarCacheTable, ic_idx: u16, h: *object.ObjectHeader, word: shape_mod.ShapeWord, name: SymbolId) Value {
     if (word.complex) return h.complexGet(name) orelse Value.qnil;
     if (rt.shared.shapes.indexOf(word.id, name)) |index| {
-        cache.install(.{
+        tbl.install(ic_idx, .{
             .shape_id = word.id,
             .dest_shape_id = word.id,
             .index = index,
@@ -5197,7 +5198,7 @@ noinline fn readIvarMiss(rt: *const Runtime, cache: *IvarCache, h: *object.Objec
         });
         return @atomicLoad(Value, &h.fieldsBase()[index], .monotonic);
     }
-    cache.install(.{
+    tbl.install(ic_idx, .{
         .shape_id = word.id,
         .dest_shape_id = word.id,
         .index = 0,
@@ -5217,7 +5218,7 @@ inline fn tryWriteIvarCached(rt: *Runtime, iseq: *RISeq, recv: Value, val: Value
     if (object.isMarkedShareable(recv) or recv.isClass() or recv.isModule()) return false;
     const h = recv.header();
     const word = h.shape();
-    const entry = iseq.ivarCacheAt(ic_idx).lookupSlot0(word.guard(.write)) orelse return false;
+    const entry = iseq.ivarSlot0At(ic_idx).lookup(word.guard(.write)) orelse return false;
     switch (entry.kind) {
         .present => {
             rt.heap.publishRef(h.fieldsOwnerWith(word), &h.fieldsBaseWith(word)[entry.index], val);
@@ -5255,9 +5256,9 @@ noinline fn finishIvarWriteCache(rt: *const Runtime, iseq: *RISeq, recv: Value, 
     const h = recv.header();
     const post = h.shape();
     if (post.complex or post.frozen) return;
-    const cache = &iseq.ivarCaches()[ic_idx];
+    const tbl = iseq.ivarCacheTable();
     if (pre.slot) |slot| {
-        cache.install(.{
+        tbl.install(ic_idx, .{
             .shape_id = pre.shape_id,
             .dest_shape_id = pre.shape_id,
             .index = slot,
@@ -5265,7 +5266,7 @@ noinline fn finishIvarWriteCache(rt: *const Runtime, iseq: *RISeq, recv: Value, 
         });
     } else if (post.id != pre.shape_id) {
         if (rt.shared.shapes.indexOf(post.id, name)) |index| {
-            cache.install(.{
+            tbl.install(ic_idx, .{
                 .shape_id = pre.shape_id,
                 .dest_shape_id = post.id,
                 .index = index,
