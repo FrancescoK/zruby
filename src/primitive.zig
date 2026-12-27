@@ -4,6 +4,7 @@ const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
 const Error = runtime.Error;
 const Value = @import("value.zig").Value;
+const SymbolId = @import("symbol.zig").SymbolId;
 const RArray = @import("array.zig").RArray;
 const ArrayBuffer = @import("array.zig").ArrayBuffer;
 const RObject = @import("object.zig").RObject;
@@ -813,22 +814,26 @@ fn symAllSymbols(rt: *Runtime) Error!Value {
     return arr;
 }
 
-fn symInspect(rt: *Runtime, sym: Value) Error!Value {
-    const id = sym.toSymbolId();
+pub fn formatSymbolInspect(rt: *Runtime, id: SymbolId, out: *std.ArrayList(u8)) std.mem.Allocator.Error!encoding.Enc {
     const name = rt.shared.symbols.nameOf(id);
     const idx = rt.symbolEncoding(id);
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(rt.mem);
     try out.append(rt.mem, ':');
     if (symbolIsBareName(name, idx)) {
         try out.appendSlice(rt.mem, name);
-        return rt.newStringIn(out.items, idx);
+        return idx;
     }
     // An ASCII-only symbol is US-ASCII in CRuby, so its control characters
     // inspect as `\xHH`, not `\uHHHH`.
     const inspect_enc: encoding.Enc = if (coderange.searchNonAscii(name) == null) .ascii_8bit else idx;
-    try RString.inspectInto(rt.mem, &out, name, inspect_enc);
-    return rt.newStringIn(out.items, .utf_8);
+    try RString.inspectInto(rt.mem, out, name, inspect_enc);
+    return .utf_8;
+}
+
+fn symInspect(rt: *Runtime, sym: Value) Error!Value {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(rt.mem);
+    const idx = try formatSymbolInspect(rt, sym.toSymbolId(), &out);
+    return rt.newStringIn(out.items, idx);
 }
 
 fn symbolIsBareName(name: []const u8, idx: encoding.Enc) bool {

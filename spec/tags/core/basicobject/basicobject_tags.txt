@@ -1,2 +1,0 @@
-fails:BasicObject includes itself in its list of constants
-fails:BasicObject subclass BasicObject references can refer to BasicObject from within itself
