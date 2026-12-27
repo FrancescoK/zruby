@@ -82,7 +82,7 @@ pub const Failure = struct {
     step: Step,
     err: c.E,
 
-    pub const Step = enum(u8) { setpgid, dup2, close, setrlimit, chdir, exec };
+    pub const Step = enum(u8) { fcntl, setpgid, dup2, close, setrlimit, chdir, exec };
 
     fn last(step: Step) Failure {
         return .{ .step = step, .err = c.errno(-1) };
@@ -124,7 +124,7 @@ pub fn spawn(io: std.Io, command: Command) union(enum) { child: Spawned, err: c.
         // Without a copy, nothing has been changed yet and the pipe is still good for saying so.
         const aside = if (command.options.mentions(pipe[1])) command.options.copyAside(pipe[1]) else pipe[1];
         const report = aside orelse pipe[1];
-        const failure: Failure = if (aside == null) .last(.dup2) else failure: {
+        const failure: Failure = if (aside == null) .last(.fcntl) else failure: {
             if (report != pipe[1]) _ = c.close(pipe[1]);
             break :failure run(command);
         };

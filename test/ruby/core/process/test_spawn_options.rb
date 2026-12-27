@@ -186,7 +186,7 @@ class TestProcessSpawnOptions < ZRuby::TestCase
       assert_raise(Errno::ENOENT) { spawn({ "PATH" => "/bin" }, "zruby-script") }
       # `popen` only looks in the `PATH` of an env that is part of the command.
       assert_equal "ran #{dir}/zruby-script\n", IO.popen([env, "zruby-script"], &:read)
-      assert_raise(Errno::ENOENT) { IO.popen(env, "zruby-script") } unless ENV["PATH"].split(":", -1).intersect?(["", "."])
+      assert_raise(Errno::ENOENT) { IO.popen(env, "zruby-script") } unless ENV.fetch("PATH", ".").split(":", -1).intersect?(["", "."])
     end
   end
 
