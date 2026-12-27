@@ -720,6 +720,11 @@ pub const RISeq = extern struct {
         );
     }
 
+    pub inline fn insnsPtr(self: *const RISeq) [*]const u64 {
+        const bytes: [*]const u8 = @ptrCast(self);
+        return @ptrCast(@alignCast(bytes + @sizeOf(RISeq)));
+    }
+
     pub fn insns(self: *RISeq) []u64 {
         const bytes: [*]u8 = @ptrCast(self);
         const items: [*]u64 = @ptrCast(@alignCast(bytes + @sizeOf(RISeq)));

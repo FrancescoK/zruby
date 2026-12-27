@@ -816,21 +816,46 @@ pub const VM = struct {
     /// Push a Ruby frame at `at.sp.*` and switch the dispatch loop's cursor into it.
     inline fn enterFrame(self: *VM, fc: FrameCall, method: Value, blk: Value, at: anytype) RtError!void {
         const sp = at.sp.*;
-        if (sp + frame_header_len > self.ec.stack.len) {
+        const stack = self.ec.stack;
+        if (sp + frame_header_len > stack.len) {
+            @branchHint(.cold);
             self.ec.sp = sp;
             return self.overflow();
         }
-        self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(at.fp.*));
-        self.ec.stack[sp + frame_ret_pc] = fc.toValue();
-        self.ec.stack[sp + frame_method] = method;
-        self.ec.stack[sp + frame_block] = blk;
-        self.ec.stack[sp + frame_env] = Value.fromInt(@intCast(sp + frame_header_len));
-        self.ec.stack[sp + frame_self] = if (method.isLayout(.block)) method.cast(RBlock).self else self.ec.regs[lir.arg(0)];
+        stack[sp + frame_prev_fp] = Value.fromInt(@intCast(at.fp.*));
+        stack[sp + frame_ret_pc] = fc.toValue();
+        stack[sp + frame_method] = method;
+        stack[sp + frame_block] = blk;
+        stack[sp + frame_env] = Value.fromInt(@intCast(sp + frame_header_len));
+        stack[sp + frame_self] = if (method.isLayout(.block)) method.cast(RBlock).self else self.ec.regs[lir.arg(0)];
         at.fp.* = sp;
         at.sp.* = sp + frame_header_len;
         self.ec.sp = at.sp.*;
         self.ec.fp = sp;
         at.v.reload(method);
+        at.pc.* = 0;
+    }
+
+    /// Specialized `enterFrame` when the caller already has `def.code.iseq` for an `RMethod`.
+    inline fn enterFrameIseq(self: *VM, fc: FrameCall, method: Value, iseq: *RISeq, blk: Value, at: anytype) RtError!void {
+        const sp = at.sp.*;
+        const stack = self.ec.stack;
+        if (sp + frame_header_len > stack.len) {
+            @branchHint(.cold);
+            self.ec.sp = sp;
+            return self.overflow();
+        }
+        stack[sp + frame_prev_fp] = Value.fromInt(@intCast(at.fp.*));
+        stack[sp + frame_ret_pc] = fc.toValue();
+        stack[sp + frame_method] = method;
+        stack[sp + frame_block] = blk;
+        stack[sp + frame_env] = Value.fromInt(@intCast(sp + frame_header_len));
+        stack[sp + frame_self] = self.ec.regs[lir.arg(0)];
+        at.fp.* = sp;
+        at.sp.* = sp + frame_header_len;
+        self.ec.sp = at.sp.*;
+        self.ec.fp = sp;
+        at.v.setIseq(iseq);
         at.pc.* = 0;
     }
 
@@ -4072,6 +4097,16 @@ pub const VM = struct {
                     if (def.kind == .iseq) {
                         @branchHint(.likely);
                         const given: usize = info.argc - 1;
+                        if (def._arity == @as(i32, @intCast(given))) {
+                            const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                            self.enterFrameIseq(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, def.code.iseq.cast(RISeq), passed_blk, cursor) catch |err| {
+                                try self.intoHandler(err, cursor, entry_sp);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
+                            };
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
                         if (def.leaf.kind != .none and given >= def.leaf_min and given <= def.leaf_max) {
                             regs[lir.ret] = switch (def.leaf.kind) {
                                 .constant => def.leaf_val,
@@ -4081,16 +4116,6 @@ pub const VM = struct {
                             };
                             returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                             pc += 1;
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        }
-                        if (def._arity == @as(i32, @intCast(given))) {
-                            const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
-                            self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
-                                try self.intoHandler(err, cursor, entry_sp);
-                                word = v.fetch(publish, pc);
-                                continue :vm opOf(word);
-                            };
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
@@ -4434,16 +4459,19 @@ pub const VM = struct {
                 if (fp == entry_sp) break :vm result;
 
                 const done = fp;
-                const fc = self.frameCall(done);
-                fp = @intCast(self.ec.stack[done + frame_prev_fp].toInt());
+                const stack = self.ec.stack;
+                const fc = FrameCall.fromValue(stack[done + frame_ret_pc]);
+                fp = @intCast(stack[done + frame_prev_fp].toInt());
                 pc = fc.pc;
                 self.ec.fp = fp;
                 regs[lir.ret] = result;
-                v.reload(self.ec.stack[fp + frame_method]);
-                if (!fc.flags.caller_has_dropargs and fc.callee_overflow > 0) {
+                v.reload(stack[fp + frame_method]);
+                if (fc.callee_overflow > 0 and !fc.flags.caller_has_dropargs) {
+                    @branchHint(.cold);
                     sp -= @as(usize, fc.callee_overflow) + 1;
                 }
-                returnSavedWord(self.ec.stack, &sp, regs, v.words[pc - 1], savedBefore(v.words, pc));
+                const caller_words = v.words();
+                returnSavedWord(stack, &sp, regs, caller_words[pc - 1], savedBefore(caller_words, pc));
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
@@ -5068,7 +5096,6 @@ fn Views(comptime publish: bool) type {
         const Self = @This();
         const check = std.debug.runtime_safety;
 
-        words: [*]const u64,
         iseq: *RISeq,
         heap: if (check) *const Heap else void,
         allocation_count: if (check) u64 else void,
@@ -5082,16 +5109,23 @@ fn Views(comptime publish: bool) type {
             return v;
         }
 
-        fn reload(v: *Self, method: Value) void {
-            v.iseq = method_mod.codeIseq(method).cast(RISeq);
-            v.words = v.iseq.insns().ptr;
+        inline fn setIseq(v: *Self, iseq: *RISeq) void {
+            v.iseq = iseq;
             if (check) v.allocation_count = v.heap.allocation_count;
+        }
+
+        fn reload(v: *Self, method: Value) void {
+            v.setIseq(method_mod.codeIseq(method).cast(RISeq));
+        }
+
+        inline fn words(v: *const Self) [*]const u64 {
+            return v.iseq.insnsPtr();
         }
 
         inline fn fetch(v: *const Self, comptime _: bool, pc: usize) u64 {
             if (publish) @atomicStore(usize, v.published_pc, pc, .monotonic);
             if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
-            return v.words[pc];
+            return v.iseq.insnsPtr()[pc];
         }
     };
 }

@@ -251,7 +251,8 @@ pub const RMethodDef = struct {
         d.cref = cr.get();
         const iseq_ptr = iseq_val.cast(RISeq);
         const a = iseq_ptr.arity;
-        d._arity = if (a.post == 0 and a.optional == 0 and !a.has_rest and !a.forwards and
+        d._arity = if (iseq_ptr.leaf.kind == .none and
+            a.post == 0 and a.optional == 0 and !a.has_rest and !a.forwards and
             a.keywords() == 0 and !a.kw_rest and !a.no_block)
             @intCast(a.required)
         else
