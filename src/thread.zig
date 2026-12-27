@@ -550,6 +550,11 @@ pub const RProcess = struct {
     }
 
     pub fn primFork(rt: *Runtime) Error!Value {
+        return Value.fromInt(try fork(rt, "fork(2)"));
+    }
+
+    /// Zero in the child.
+    fn fork(rt: *Runtime, what: []const u8) Error!std.c.pid_t {
         if (builtin.os.tag == .windows or builtin.os.tag == .wasi) {
             return rt.raiseWith(rt.eNotImplementedError, "fork is not available on this platform");
         }
@@ -561,16 +566,35 @@ pub const RProcess = struct {
         fork_lock.unlock(rt.io);
         if (pid < 0) {
             rt.afterForkParent();
-            return errno.raise(rt, err, null, "fork(2)");
+            return errno.raise(rt, err, null, what);
         }
         if (pid == 0) {
             rt.afterForkChild();
             try setPidGlobal(rt);
-            return Value.fromInt(0);
         } else {
             rt.afterForkParent();
-            return Value.fromInt(pid);
         }
+        return pid;
+    }
+
+    /// `Primitive.rb_process_daemon(nochdir, noclose)`. Only the child returns, detached from
+    /// the terminal.
+    pub fn primDaemon(rt: *Runtime, nochdir: Value, noclose: Value) Error!Value {
+        if (try fork(rt, "daemon") != 0) std.c._exit(0);
+        // This can't be a group leader, which is all that setsid minds.
+        _ = std.c.setsid();
+        if (!nochdir.isTruthy()) {
+            const rc = std.c.chdir("/");
+            if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "daemon");
+        }
+        if (!noclose.isTruthy()) {
+            const fd = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
+            if (fd >= 0) {
+                for (0..3) |stdio| _ = std.c.dup2(fd, @intCast(stdio));
+                if (fd > 2) _ = std.c.close(fd);
+            }
+        }
+        return Value.fromInt(0);
     }
 
     const WaitpidJob = struct {

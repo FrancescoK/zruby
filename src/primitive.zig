@@ -518,6 +518,7 @@ pub const base_table = [_]Builtin{
     Builtin.of("rb_process_getpgid", @import("thread.zig").RProcess.primGetpgid, .initOne(.fixnum)),
     Builtin.of("rb_process_setpgid", @import("thread.zig").RProcess.primSetpgid, .initOne(.fixnum)),
     Builtin.of("rb_process_getsid", @import("thread.zig").RProcess.primGetsid, .initOne(.fixnum)),
+    Builtin.of("rb_process_daemon", @import("thread.zig").RProcess.primDaemon, .top),
     Builtin.of("rb_process_setsid", @import("thread.zig").RProcess.primSetsid, .initOne(.fixnum)),
     Builtin.of("rb_process_times", @import("thread.zig").RProcess.primTimes, .initOne(.array)),
     Builtin.of("rb_define_method", method.primitiveDefineMethod, .top),
