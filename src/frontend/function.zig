@@ -482,6 +482,18 @@ pub const Function = struct {
         // via `target.name`.
         for (rpo_blocks, 0..) |b, i| b.name = i;
 
+        // `brif` tests truthiness itself, so a `tst` feeding only a `cond` is redundant.
+        for (rpo_blocks) |bb| {
+            const term = bb.finishInsn() orelse continue;
+            if (term.data == .cond) {
+                const cond = term.data.cond.condition.resolve();
+                if (cond.data == .tst) {
+                    term.data.cond.condition = cond.data.tst.in.resolve();
+                    changed = true;
+                }
+            }
+        }
+
         var marked = try BitMap.initEmpty(mem, insn_count);
         defer marked.deinit(mem);
 
@@ -2130,18 +2142,18 @@ test "build intervals" {
     // r10: def → live through the loop → last use in exit (a + acc). With
     // fixpoint seeding, `a` is live-in to every loop block, so the per-block
     // ranges abut and merge into one contiguous range (no seam).
-    try expectRanges(intervals, f.a, &.{.{ .from = 18, .to = 52 }});
+    try expectRanges(intervals, f.a, &.{.{ .from = 18, .to = 50 }});
     // r11: def → dies on the entry→header edge (acc phi seed).
     try expectRanges(intervals, f.b, &.{.{ .from = 20, .to = 26 }});
-    // r12: header phi, last body use at 42, dead through the body tail, revived at
-    // the exit use (52) — the one value with a real lifetime hole [42, 50).
-    try expectRanges(intervals, f.acc, &.{ .{ .from = 26, .to = 42 }, .{ .from = 50, .to = 52 } });
+    // r12: header phi, last body use at 40, dead through the body tail, revived at
+    // the exit use (50) — the one value with a real lifetime hole [40, 48).
+    try expectRanges(intervals, f.acc, &.{ .{ .from = 26, .to = 40 }, .{ .from = 48, .to = 50 } });
     // r13: header phi → last body use (n - 1); no post-loop use, so no hole.
-    try expectRanges(intervals, f.n, &.{.{ .from = 26, .to = 46 }});
+    try expectRanges(intervals, f.n, &.{.{ .from = 26, .to = 44 }});
     // r14: body def → back edge (body.to).
-    try expectRanges(intervals, f.acc_next, &.{.{ .from = 42, .to = 50 }});
+    try expectRanges(intervals, f.acc_next, &.{.{ .from = 40, .to = 48 }});
     // r15: body def → back edge (body.to).
-    try expectRanges(intervals, f.n_next, &.{.{ .from = 46, .to = 50 }});
+    try expectRanges(intervals, f.n_next, &.{.{ .from = 44, .to = 48 }});
 }
 
 test "build intervals records use positions" {
@@ -2162,19 +2174,19 @@ test "build intervals records use positions" {
         }
     }.u;
 
-    // r10: written by getparam at 18, read by `a + acc` at 52.
-    try expectUses(intervals, f.a, &.{ 18, 52 });
+    // r10: written by getparam at 18, read by `a + acc` at 50.
+    try expectUses(intervals, f.a, &.{ 18, 50 });
     // r11: written at 20, and thereafter only feeds the `n` phi. Phi inputs get
     // no use position, so 20 is the whole list even though the interval runs to 26.
     try expectUses(intervals, f.b, &.{20});
     // r12: header phi, so no write position — read in the body (`acc * n`) and
     // again in the exit (`a + acc`). The gap between them is the lifetime hole.
-    try expectUses(intervals, f.acc, &.{ 42, 52 });
+    try expectUses(intervals, f.acc, &.{ 40, 50 });
     // r13: header phi, read by the loop condition and twice in the body.
-    try expectUses(intervals, f.n, &.{ 34, 42, 46 });
+    try expectUses(intervals, f.n, &.{ 34, 40, 44 });
     // r14/r15: written in the body, then only feed back-edge phis.
-    try expectUses(intervals, f.acc_next, &.{42});
-    try expectUses(intervals, f.n_next, &.{46});
+    try expectUses(intervals, f.acc_next, &.{40});
+    try expectUses(intervals, f.n_next, &.{44});
 
     // Ascending after the flip, and Figure 5's two accessors agree with the list.
     for (intervals) |*iv| {
@@ -2194,9 +2206,9 @@ test "build intervals records use positions" {
     }
 
     // r13's uses straddle r12's hole, so this walks past the first entry.
-    try std.testing.expectEqual(42, intervals[f.n.resolve().id].nextUseAfter(35));
+    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(35));
     // A use sitting exactly on the query position counts as "next".
-    try std.testing.expectEqual(42, intervals[f.n.resolve().id].nextUseAfter(42));
+    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(40));
 }
 
 test "loop header detection and loopEnd (Wimmer CFG)" {
@@ -4464,11 +4476,11 @@ test "linearize" {
     const inner = outer_cfg.children[0];
     const insns = try inner.linearize(allocator);
     defer allocator.free(insns);
-    // 18 flat insns: two getparams (x, y — self is unused and DCE'd), the
-    // outer cond (tst+cond) and its else `loadi 3`+jump, the inner `y < 3`
-    // (loadi+call+tst+cond), both inner arms (call+jump each), the inner-merge
+    // 16 flat insns: two getparams (x, y — self is unused and DCE'd), the
+    // outer cond and its else `loadi 3`+jump, the inner `y < 3`
+    // (loadi+call+cond), both inner arms (call+jump each), the inner-merge
     // phi+jump, and the outer-merge phi+leave.
-    try std.testing.expectEqual(18, insns.len);
+    try std.testing.expectEqual(16, insns.len);
 }
 
 fn findBBWithInsn(cfg: *Function, name: ir.InstructionName) !?*BasicBlock {

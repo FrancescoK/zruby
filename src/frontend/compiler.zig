@@ -8180,7 +8180,7 @@ test "the type lattice folds nothing it cannot prove" {
     );
     defer outer.deinit();
     const body = outer.children[0];
-    try testing.expectEqual(1, countInsn(body, .tst));
+    try testing.expectEqual(0, countInsn(body, .tst));
     try testing.expectEqual(1, countInsn(body, .cond));
     try testing.expectEqual(1, countInsn(body, .phi));
 

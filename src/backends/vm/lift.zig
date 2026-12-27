@@ -1389,19 +1389,19 @@ test "lifting follows a value through a spill and back" {
     // The result is used past the merge, which a return-only merge would let lowering
     // duplicate into each arm, leaving nothing live long enough to spill.
     const both = try expectRoundTripWithRegs(mem, vm,
-        \\ def f(a, b, c)
+        \\ def f(a, b, c, d)
         \\   r = if a
         \\     if b
         \\       c
         \\     else
-        \\       a
+        \\       d
         \\     end
         \\   else
         \\     b
         \\   end
-        \\   r.foo(a, b, c)
+        \\   r.foo(a, b, c, d)
         \\ end
-    , 0, 2);
+    , 0, 3);
     defer both.deinit(mem);
 
     try testing.expect(both.sawInsn(.strslot));
