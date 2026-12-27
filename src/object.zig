@@ -434,7 +434,8 @@ pub const ObjectHeader = extern struct {
     pub const Bits = bitpack struct(u64) {
         layout: Layout,
         /// Bit 0 `hash_from_address`, bit 1 `has_hash_field` (see `identityHash`), bit 2
-        /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`.
+        /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`, bit 5
+        /// `exact_builtin_flag`.
         flags: u8 = 0,
         payload: Payload = .{ .raw = 0 },
         shape: ShapeWord = .{ .id = .root, .layout = .none },
@@ -463,6 +464,7 @@ pub const ObjectHeader = extern struct {
     }
 
     pub fn setClass(self: *ObjectHeader, heap: *Heap, klass: Value) void {
+        _ = @atomicRmw(u8, flagsByte(Value.fromHeapPtr(self)), .And, ~exact_builtin_flag, .release);
         heap.publishRef(Value.fromHeapPtr(self), &self.class, klass);
     }
 
@@ -1546,6 +1548,8 @@ const shareable_flag: u8 = 1 << 2;
 const fstring_flag: u8 = 1 << 3;
 /// Set while the object has at least one finalizer registered (CRuby's `FL_FINALIZE`).
 const has_finalizer_flag: u8 = 1 << 4;
+/// Set on direct builtin instances (e.g. `Array`) when `!rt.relaxed`, cleared by `setClass`.
+pub const exact_builtin_flag: u8 = 1 << 5;
 
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
 fn flagsByte(v: Value) *u8 {

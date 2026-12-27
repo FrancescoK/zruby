@@ -492,7 +492,8 @@ pub const RArray = struct {
 
         const arr_words = try rt.heap.allocCell(@sizeOf(RArray));
         const arr: *RArray = @ptrCast(arr_words.ptr);
-        arr.header = .{ .bits = .{ .layout = .array }, .class = cls.get() };
+        const flags: u8 = if (!rt.relaxed and cls.get() == rt.cArray) object.exact_builtin_flag else 0;
+        arr.header = .{ .bits = .{ .layout = .array, .flags = flags }, .class = cls.get() };
         arr.fields = Value.qundef;
         rt.heap.writeRef(Value.fromHeapPtr(arr), &arr.buf, buf_ref.get());
         return Value.fromHeapPtr(arr);

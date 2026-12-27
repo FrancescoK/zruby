@@ -3472,7 +3472,7 @@ pub const VM = struct {
 
     noinline fn writeIvarSlow(self: *VM, fp: usize, sp: usize, pc: usize, recv: Value, val: Value, sym: u16, ic: u16, self_ivar: bool, recv_reg: u8, publish: bool) RtError!void {
         const iseq0 = method_mod.codeIseq(self.ec.stack[fp + frame_method]).cast(RISeq);
-        if (recv.isHeapObject() and ic != no_ic and !object.isMarkedShareable(recv) and !recv.isClass() and !recv.isModule()) {
+        if (recv.isHeapObject() and !object.isMarkedShareable(recv) and !recv.isClass() and !recv.isModule()) {
             const h = recv.header();
             const word = h.shape();
             const guard = word.guard(.write);
@@ -3495,7 +3495,7 @@ pub const VM = struct {
             }
         }
         const name = iseq0.symbolIds()[sym];
-        const pre = prepareIvarWriteCache(self.rt, recv, name, ic);
+        const pre = prepareIvarWriteCache(self.rt, recv, name);
         self.ec.sp = sp;
         if (!publish) self.ec.pc = pc;
         const wrote = recv.writeIvar(self.rt, name, val);
@@ -3513,7 +3513,7 @@ pub const VM = struct {
         const name = iseq.symbolIds()[sym];
         const h = recv.header();
         const layout = h.bits.layout;
-        const val = if (layout == .class or layout == .module or ic_idx == no_ic)
+        const val = if (layout == .class or layout == .module)
             recv.readIvarInternal(self.rt, name)
         else blk: {
             const word = h.shape();
@@ -3620,8 +3620,8 @@ pub const VM = struct {
                 const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
-                if (k0.isFixnum() and !self.rt.relaxed) {
-                    if (r0.isArray() and r0.header().class == self.rt.cArray) {
+                if (k0.isFixnum()) {
+                    if (r0.isExactArray()) {
                         const idx = k0.toInt();
                         if (idx >= 0) {
                             const slice = r0.cast(RArray).slice();
@@ -3631,7 +3631,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         }
-                    } else if (r0.isFixnum()) {
+                    } else if (r0.isFixnum() and !self.rt.relaxed) {
                         const bit_idx = k0.toInt();
                         const n = r0.toInt();
                         regs[x.value] =
@@ -3665,7 +3665,7 @@ pub const VM = struct {
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
                 const v0 = regs[x.value];
-                if (k0.isFixnum() and !self.rt.relaxed and r0.isArray() and r0.header().class == self.rt.cArray and !r0.isFrozen() and r0.header().shape().id == .root) {
+                if (k0.isFixnum() and r0.isExactArray() and !r0.isFrozen() and r0.header().shape().id == .root) {
                     const idx = k0.toInt();
                     if (idx >= 0) {
                         const ary = r0.cast(RArray);
@@ -3746,7 +3746,7 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     }
                 } else if (comptime op == .binop_add) {
-                    if (!self.rt.relaxed and lhs.isArray() and rhs.isArray() and lhs.header().class == self.rt.cArray) {
+                    if (lhs.isExactArray() and rhs.isArray()) {
                         self.ec.sp = sp;
                         regs[x.dst] = RArray.arrayPlusFast(self.rt, lhs, rhs) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
@@ -3759,7 +3759,7 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     }
                 } else if (comptime op == .binop_shl) {
-                    if (!self.rt.relaxed and lhs.isArray() and lhs.header().class == self.rt.cArray and !lhs.isFrozen() and lhs.header().shape().id == .root) {
+                    if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
                         const buf = lhs.cast(RArray).buf.cast(ArrayBuffer);
                         if (buf.start + buf.len < buf.cap) {
                             buf.push(self.rt.heap, rhs);
@@ -3841,7 +3841,7 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     }
                 } else if (comptime op == .binopi_shl) {
-                    if (!self.rt.relaxed and lhs.isArray() and lhs.header().class == self.rt.cArray and !lhs.isFrozen() and lhs.header().shape().id == .root) {
+                    if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
                         const buf = lhs.cast(RArray).buf.cast(ArrayBuffer);
                         if (buf.start + buf.len < buf.cap) {
                             buf.push(self.rt.heap, Value.fromInt(x.rhs));
@@ -4777,8 +4777,20 @@ pub const VM = struct {
                 const recv = self.ec.stack[fp + frame_self];
                 if (tryReadIvarCached(v.iseq, recv, x.ic)) |val| {
                     regs[x.dst] = val;
-                    pc += 1;
-                    word = v.fetch(publish, pc);
+                    var next_pc = pc + 1;
+                    var next_word = v.fetch(publish, next_pc);
+                    if (opOf(next_word) == .brif) {
+                        const br: Brif = @bitCast(next_word);
+                        if (br.cond == x.dst) {
+                            const to: usize = if (val.isTruthy()) br.truthy else br.falsy;
+                            if (to > next_pc) {
+                                next_pc = to;
+                                next_word = v.fetch(publish, to);
+                            }
+                        }
+                    }
+                    pc = next_pc;
+                    word = next_word;
                     continue :vm opOf(word);
                 } else {
                     @branchHint(.cold);
@@ -5432,7 +5444,7 @@ noinline fn readIvarDefSlow(rt: *const Runtime, def: *RMethodDef, recv: Value) V
 }
 
 inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
-    if (!recv.isHeapObject() or ic_idx == no_ic) return null;
+    if (!recv.isHeapObject()) return null;
     const h = recv.header();
     const layout = h.bits.layout;
     if (layout == .class or layout == .module) return null;
@@ -5468,7 +5480,7 @@ const PreWriteIvarCache = struct {
 };
 
 inline fn tryWriteIvarCached(rt: *Runtime, iseq: *RISeq, recv: Value, val: Value, ic_idx: u16) bool {
-    if (!recv.isHeapObject() or ic_idx == no_ic) return false;
+    if (!recv.isHeapObject()) return false;
     const h = recv.header();
     const layout = h.bits.layout;
     if (object.isMarkedShareable(recv) or layout == .class or layout == .module) return false;
@@ -5478,8 +5490,8 @@ inline fn tryWriteIvarCached(rt: *Runtime, iseq: *RISeq, recv: Value, val: Value
     return true;
 }
 
-noinline fn prepareIvarWriteCache(rt: *const Runtime, recv: Value, name: SymbolId, ic_idx: u16) PreWriteIvarCache {
-    if (!recv.isHeapObject() or ic_idx == no_ic) return .{};
+noinline fn prepareIvarWriteCache(rt: *const Runtime, recv: Value, name: SymbolId) PreWriteIvarCache {
+    if (!recv.isHeapObject()) return .{};
     if (object.isMarkedShareable(recv) or recv.isClass() or recv.isModule()) return .{};
     const h = recv.header();
     const word = h.shape();
@@ -6222,8 +6234,8 @@ const Pools = struct {
     const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, final: bool, k: u16 };
     const SelfIvarCache = struct { sym: u16, is_write: bool, ic: u16 };
 
-    fn nextIvarCache(self: *Pools) u16 {
-        if (self.ivar_cache_len >= no_ic) return no_ic;
+    fn nextIvarCache(self: *Pools) !u16 {
+        if (self.ivar_cache_len > std.math.maxInt(u16)) return error.PoolFull;
         const idx: u16 = @intCast(self.ivar_cache_len);
         self.ivar_cache_len += 1;
         return idx;
@@ -6233,7 +6245,7 @@ const Pools = struct {
         for (self.self_ivar_caches.items) |entry| {
             if (entry.sym == sym and entry.is_write == is_write) return entry.ic;
         }
-        const ic = self.nextIvarCache();
+        const ic = try self.nextIvarCache();
         try self.self_ivar_caches.append(self.mem, .{ .sym = sym, .is_write = is_write, .ic = ic });
         return ic;
     }
@@ -6491,14 +6503,14 @@ const Pools = struct {
                 .recv = try p.reg(x.recv),
                 .src = try p.reg(x.src),
                 .sym = try p.symbolIndex(x.name),
-                .ic = p.nextIvarCache(),
+                .ic = try p.nextIvarCache(),
             }),
             .ldrivar => |x| @bitCast(GetIvar{
                 .op = .ldrivar,
                 .dst = try p.reg(x.dst),
                 .recv = try p.reg(x.recv),
                 .sym = try p.symbolIndex(x.name),
-                .ic = p.nextIvarCache(),
+                .ic = try p.nextIvarCache(),
             }),
             .strselfivar => |x| blk: {
                 const sym = try p.symbolIndex(x.name);

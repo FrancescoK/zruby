@@ -127,6 +127,15 @@ pub const Value = enum(u64) {
         return self.isHeapObject() and self.header().bits.layout == .array;
     }
 
+    /// Direct `Array` instance (no subclass or singleton class) in sealed mode.
+    pub inline fn isExactArray(self: Value) bool {
+        if (!self.isHeapObject()) return false;
+        const low: u16 = @truncate(@as(u64, @bitCast(self.header().bits)));
+        const mask: u16 = (@as(u16, object.exact_builtin_flag) << 8) | 0xff;
+        const want: u16 = (@as(u16, object.exact_builtin_flag) << 8) | @backingInt(object.Layout.array);
+        return (low & mask) == want;
+    }
+
     pub inline fn isClass(self: Value) bool {
         return self.isHeapObject() and self.header().bits.layout == .class;
     }
