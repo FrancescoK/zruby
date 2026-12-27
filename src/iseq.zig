@@ -162,7 +162,17 @@ pub const IvarCache = struct {
     }
 
     pub inline fn lookup(self: *IvarCache, guard: u32) ?EntryMeta {
-        inline for (0..width) |i| {
+        const entry = self.loadMeta(0);
+        if (entry.kind == .empty) return null;
+        if (@backingInt(entry.shape_id) == guard) {
+            self.recordHit(0);
+            return entry;
+        }
+        return self.lookupPoly(guard);
+    }
+
+    noinline fn lookupPoly(self: *IvarCache, guard: u32) ?EntryMeta {
+        inline for (1..width) |i| {
             const entry = self.loadMeta(i);
             if (entry.kind == .empty) return null;
             if (@backingInt(entry.shape_id) == guard) {
@@ -279,8 +289,19 @@ pub const MethodCache = struct {
     }
 
     pub inline fn lookup(self: *MethodCache, recv_class: Value) ?Value {
+        const ev = @atomicLoad(Value, &self.entries[0], .acquire);
+        if (ev == Value.absent) return null;
         const serial = recv_class.cast(RClass).methodSerial();
-        inline for (0..width) |i| {
+        const e = ev.cast(RMethodCacheEntry);
+        if (e.recv_class == recv_class and e.serial == serial) {
+            self.recordHit(0);
+            return e.target;
+        }
+        return self.lookupPoly(recv_class, serial);
+    }
+
+    noinline fn lookupPoly(self: *MethodCache, recv_class: Value, serial: u64) ?Value {
+        inline for (1..width) |i| {
             const ev = @atomicLoad(Value, &self.entries[i], .acquire);
             if (ev == Value.absent) return null;
             const e = ev.cast(RMethodCacheEntry);

@@ -3412,6 +3412,25 @@ pub const VM = struct {
         }
     }
 
+    noinline fn readIvarSlow(self: *VM, iseq: *RISeq, recv: Value, sym: u16, ic_idx: u16, sp: usize) RtError!Value {
+        if (!recv.isHeapObject()) return Value.qnil;
+        const name = iseq.symbolIds()[sym];
+        const h = recv.header();
+        const layout = h.bits.layout;
+        const val = if (layout == .class or layout == .module or ic_idx == no_ic)
+            recv.readIvarInternal(self.rt, name)
+        else blk: {
+            const word = h.shape();
+            const cache = &iseq.ivarCaches()[ic_idx];
+            break :blk readIvarMiss(self.rt, cache, h, word, name);
+        };
+        if (self.rt.ivarReadNeedsCheck(recv, val)) {
+            self.ec.sp = sp;
+            return self.rt.checkIvarRead(recv, name, val);
+        }
+        return val;
+    }
+
     /// `run`'s loop from `start_pc` in the frame at `self.ec.fp`.
     fn runLoop(self: *VM, comptime publish: bool, entry_sp: usize, start_pc: usize) (Error || error{Respecialize})!Value {
         @setEvalBranchQuota(8000);
@@ -4489,15 +4508,11 @@ pub const VM = struct {
             .ldrivar => {
                 const x: GetIvar = @bitCast(word);
                 const recv = regs[x.recv];
-                const val = readIvarCached(self.rt, v.iseq, recv, x.sym, x.ic);
-                regs[x.dst] = if (!self.rt.ivarReadNeedsCheck(recv, val)) val else blk: {
-                    self.ec.sp = sp;
-                    break :blk self.rt.checkIvarRead(recv, v.iseq.symbolIds()[x.sym], val) catch |err| {
-                        try self.intoHandler(err, cursor, entry_sp);
-                        word = v.fetch(publish, pc);
-                        continue :vm opOf(word);
-                    };
-                };
+                regs[x.dst] = tryReadIvarCached(v.iseq, recv, x.ic) orelse (self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                });
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -4529,15 +4544,11 @@ pub const VM = struct {
             .ldrselfivar => {
                 const x: GetSelfIvar = @bitCast(word);
                 const recv = self.ec.stack[fp + frame_self];
-                const val = readIvarCached(self.rt, v.iseq, recv, x.sym, x.ic);
-                regs[x.dst] = if (!self.rt.ivarReadNeedsCheck(recv, val)) val else blk: {
-                    self.ec.sp = sp;
-                    break :blk self.rt.checkIvarRead(recv, v.iseq.symbolIds()[x.sym], val) catch |err| {
-                        try self.intoHandler(err, cursor, entry_sp);
-                        word = v.fetch(publish, pc);
-                        continue :vm opOf(word);
-                    };
-                };
+                regs[x.dst] = tryReadIvarCached(v.iseq, recv, x.ic) orelse (self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                });
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -5090,22 +5101,19 @@ inline fn evalFixnumBinOp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) 
     };
 }
 
-inline fn readIvarCached(rt: *const Runtime, iseq: *RISeq, recv: Value, sym: u16, ic_idx: u16) Value {
-    if (!recv.isHeapObject()) return Value.qnil;
+inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
+    if (!recv.isHeapObject() or ic_idx == no_ic) return null;
     const h = recv.header();
+    const layout = h.bits.layout;
+    if (layout == .class or layout == .module) return null;
     const word = h.shape();
-    if (ic_idx != no_ic) {
-        const cache = &iseq.ivarCaches()[ic_idx];
-        if (cache.lookup(word.guard(.read))) |entry| {
-            return switch (entry.kind) {
-                .present => @atomicLoad(Value, &h.fieldsBase()[entry.index], .monotonic),
-                .absent => Value.qnil,
-                else => unreachable,
-            };
-        }
-        return readIvarMiss(rt, cache, h, word, iseq.symbolIds()[sym]);
-    }
-    return recv.readIvarInternal(rt, iseq.symbolIds()[sym]);
+    const cache = &iseq.ivarCaches()[ic_idx];
+    const entry = cache.lookup(word.guard(.read)) orelse return null;
+    return switch (entry.kind) {
+        .present => @atomicLoad(Value, &h.fieldsBase()[entry.index], .monotonic),
+        .absent => Value.qnil,
+        else => unreachable,
+    };
 }
 
 noinline fn readIvarMiss(rt: *const Runtime, cache: *IvarCache, h: *object.ObjectHeader, word: shape_mod.ShapeWord, name: SymbolId) Value {
