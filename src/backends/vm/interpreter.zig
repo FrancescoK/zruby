@@ -765,13 +765,14 @@ pub const VM = struct {
         };
     }
 
-    const Cursor = struct {
-        fp: *usize,
-        pc: *usize,
-        base: *usize,
-        sp: *usize,
-        v: *Views,
-    };
+    fn Cursor(comptime publish: bool) type {
+        return struct {
+            fp: *usize,
+            pc: *usize,
+            sp: *usize,
+            v: *Views(publish),
+        };
+    }
 
     const FrameState = struct {
         fp: usize,
@@ -782,14 +783,12 @@ pub const VM = struct {
     /// An error reported from inside the dispatch loop. A Ruby exception moves the loop
     /// to whichever landing pad claims it; anything else, and an exception no pad in
     /// this `eval` claims, is passed on to the caller.
-    inline fn intoHandler(self: *VM, err: Error, at: Cursor, entry_sp: usize) Error!void {
+    inline fn intoHandler(self: *VM, err: Error, at: anytype, entry_sp: usize) Error!void {
         const st = try self.intoHandlerState(err, at.fp.*, at.pc.*, entry_sp);
         at.fp.* = st.fp;
         at.sp.* = st.sp;
-        at.base.* = st.fp + frame_header_len;
         at.pc.* = st.pc;
-        at.v.method = &self.ec.stack[st.fp + frame_method];
-        at.v.reload();
+        at.v.reload(self.ec.stack[st.fp + frame_method]);
     }
 
     noinline fn intoHandlerState(self: *VM, err: Error, cur_fp: usize, cur_pc: usize, entry_sp: usize) Error!FrameState {
@@ -813,7 +812,7 @@ pub const VM = struct {
     }
 
     /// Push a Ruby frame at `at.sp.*` and switch the dispatch loop's cursor into it.
-    inline fn enterFrame(self: *VM, fc: FrameCall, method: Value, blk: Value, at: Cursor) RtError!void {
+    inline fn enterFrame(self: *VM, fc: FrameCall, method: Value, blk: Value, at: anytype) RtError!void {
         const sp = at.sp.*;
         if (sp + frame_header_len > self.ec.stack.len) {
             self.ec.sp = sp;
@@ -827,24 +826,10 @@ pub const VM = struct {
         self.ec.stack[sp + frame_self] = if (method.isLayout(.block)) method.cast(RBlock).self else self.ec.regs[lir.arg(0)];
         at.fp.* = sp;
         at.sp.* = sp + frame_header_len;
-        at.base.* = sp + frame_header_len;
         self.ec.sp = at.sp.*;
         self.ec.fp = sp;
-        at.v.method = &self.ec.stack[sp + frame_method];
-        at.v.reload();
+        at.v.reload(method);
         at.pc.* = 0;
-    }
-
-    /// `leave`'s steps for a frame other than the running one: resume its caller after
-    /// the call that pushed it, with `result` as that call's value.
-    inline fn leaveFrame(self: *VM, done: usize, result: Value, at: Cursor) void {
-        const st = self.leaveFrameState(done, result);
-        at.fp.* = st.fp;
-        at.sp.* = st.sp;
-        at.base.* = st.fp + frame_header_len;
-        at.pc.* = st.pc;
-        at.v.method = &self.ec.stack[st.fp + frame_method];
-        at.v.reload();
     }
 
     noinline fn leaveFrameState(self: *VM, done: usize, result: Value) FrameState {
@@ -2995,9 +2980,10 @@ pub const VM = struct {
         resume_frame: FrameState,
     };
 
-    noinline fn throwSlow(self: *VM, x: Throw, fp: usize, sp_in: usize, base: usize, pc: usize, entry_sp: usize) Error!ThrowResult {
+    noinline fn throwSlow(self: *VM, x: Throw, fp: usize, sp_in: usize, pc: usize, entry_sp: usize) Error!ThrowResult {
         const regs = &self.ec.regs;
         const result = regs[x.src];
+        const base = fp + frame_header_len;
         const sp = @max(sp_in, base + frameSlots(self.ec.stack[fp + frame_method]));
         self.ec.sp = sp;
 
@@ -3432,10 +3418,9 @@ pub const VM = struct {
         const regs = &self.ec.regs;
         var fp = self.ec.fp.?;
         var sp = self.ec.sp;
-        var base = fp + frame_header_len;
-        var v = Views.init(self.rt.heap, &self.ec.stack[fp + frame_method], &self.ec.pc);
+        var v = Views(publish).init(self.rt.heap, self.ec.stack[fp + frame_method], &self.ec.pc);
         var pc: usize = start_pc;
-        const cursor: Cursor = .{ .fp = &fp, .pc = &pc, .base = &base, .sp = &sp, .v = &v };
+        const cursor: Cursor(publish) = .{ .fp = &fp, .pc = &pc, .sp = &sp, .v = &v };
 
         var word = v.fetch(publish, pc);
         return vm: switch (opOf(word)) {
@@ -3493,7 +3478,7 @@ pub const VM = struct {
                 }) {
                     .next => |new_sp| {
                         sp = new_sp;
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
@@ -3501,10 +3486,8 @@ pub const VM = struct {
                     .enter => |st| {
                         fp = st.fp;
                         sp = st.sp;
-                        base = fp + frame_header_len;
                         pc = st.pc;
-                        v.method = &self.ec.stack[fp + frame_method];
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     },
@@ -3542,14 +3525,14 @@ pub const VM = struct {
                 }) {
                     .done => |new_sp| {
                         sp = new_sp;
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     },
                     .fallback_call => |new_sp| {
                         sp = new_sp;
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         continue :vm .call;
                     },
                 }
@@ -3580,14 +3563,14 @@ pub const VM = struct {
                 }) {
                     .done => |new_sp| {
                         sp = new_sp;
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     },
                     .fallback_call => |new_sp| {
                         sp = new_sp;
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         continue :vm .call;
                     },
                 }
@@ -3627,7 +3610,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         };
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
@@ -3712,7 +3695,7 @@ pub const VM = struct {
                 } else {
                     self.ec.sp = sp;
                     const order = try compareReal(self.rt, lhs, rhs);
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .lt else false);
                 }
                 pc += 1;
@@ -3728,7 +3711,7 @@ pub const VM = struct {
                 } else {
                     self.ec.sp = sp;
                     const order = try compareReal(self.rt, lhs, rhs);
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .gt else false);
                 }
                 pc += 1;
@@ -3744,7 +3727,7 @@ pub const VM = struct {
                 } else {
                     self.ec.sp = sp;
                     const order = try compareReal(self.rt, lhs, rhs);
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .gt else false);
                 }
                 pc += 1;
@@ -3760,7 +3743,7 @@ pub const VM = struct {
                 } else {
                     self.ec.sp = sp;
                     const order = try compareReal(self.rt, lhs, rhs);
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .lt else false);
                 }
                 pc += 1;
@@ -3804,7 +3787,7 @@ pub const VM = struct {
                     continue :vm opOf(word);
                 };
                 regs[x.dst] = result;
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -3830,14 +3813,14 @@ pub const VM = struct {
             },
             .ldrslot => {
                 const x: Load = @bitCast(word);
-                regs[x.dst] = self.ec.stack[base + x.slot];
+                regs[x.dst] = self.ec.stack[fp + frame_header_len + x.slot];
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
             .strslot => {
                 const x: Store = @bitCast(word);
-                self.ec.stack[base + x.slot] = regs[x.src];
+                self.ec.stack[fp + frame_header_len + x.slot] = regs[x.src];
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -3940,7 +3923,7 @@ pub const VM = struct {
                 };
                 regs[lir.ret] = result;
                 returnSaved(self.ec.stack, &sp, regs, x.saved);
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -4008,7 +3991,7 @@ pub const VM = struct {
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     };
-                    if (resolved.reloaded) v.reload();
+                    if (resolved.reloaded) v.reload(self.ec.stack[fp + frame_method]);
                     target = resolved.target;
                     missing = resolved.missing;
                     def = target.cast(RMethod).body();
@@ -4081,7 +4064,7 @@ pub const VM = struct {
                                 self.ec.fp = fp;
                                 self.ec.sp = sp;
                                 regs[lir.ret] = result;
-                                v.reload();
+                                v.reload(self.ec.stack[fp + frame_method]);
                                 returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                                 pc += 1;
                                 word = v.fetch(publish, pc);
@@ -4130,7 +4113,7 @@ pub const VM = struct {
                                 word = v.fetch(publish, pc);
                                 continue :vm opOf(word);
                             };
-                            v.reload();
+                            v.reload(self.ec.stack[fp + frame_method]);
                             regs[lir.ret] = regs[lir.arg(1)];
                             returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                             pc += 1;
@@ -4148,10 +4131,8 @@ pub const VM = struct {
                 };
                 fp = st.fp;
                 sp = st.sp;
-                base = fp + frame_header_len;
                 pc = st.pc;
-                v.method = &self.ec.stack[fp + frame_method];
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
@@ -4229,10 +4210,8 @@ pub const VM = struct {
                 };
                 fp = st.fp;
                 sp = st.sp;
-                base = fp + frame_header_len;
                 pc = st.pc;
-                v.method = &self.ec.stack[fp + frame_method];
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
@@ -4268,7 +4247,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         };
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                     }
                     // A profiler came or went: carry on in the loop that matches.
                     if ((self.rt.profiler != null) != publish) {
@@ -4292,7 +4271,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         };
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                     }
                     if ((self.rt.profiler != null) != publish) {
                         self.ec.sp = sp;
@@ -4323,7 +4302,7 @@ pub const VM = struct {
                 } else cmp: {
                     self.ec.sp = sp;
                     const order = try compareReal(self.rt, lhs, rhs);
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                     const o = order orelse break :cmp false;
                     break :cmp if (comptime std.mem.eql(u8, kind, "lt")) o == .lt else if (comptime std.mem.eql(u8, kind, "lte")) o != .gt else if (comptime std.mem.eql(u8, kind, "gt")) o == .gt else o != .lt;
                 };
@@ -4335,7 +4314,7 @@ pub const VM = struct {
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
                         };
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                     }
                     if ((self.rt.profiler != null) != publish) {
                         self.ec.sp = sp;
@@ -4371,7 +4350,7 @@ pub const VM = struct {
                     continue :vm opOf(word);
                 };
                 regs[x.dst] = result;
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -4390,11 +4369,9 @@ pub const VM = struct {
                 const fc = self.frameCall(done);
                 fp = @intCast(self.ec.stack[done + frame_prev_fp].toInt());
                 pc = fc.pc;
-                base = fp + frame_header_len;
                 self.ec.fp = fp;
                 regs[lir.ret] = result;
-                v.method = &self.ec.stack[fp + frame_method];
-                v.reload();
+                v.reload(self.ec.stack[fp + frame_method]);
                 if (!fc.flags.caller_has_dropargs and fc.callee_overflow > 0) {
                     sp -= @as(usize, fc.callee_overflow) + 1;
                 }
@@ -4404,7 +4381,7 @@ pub const VM = struct {
             },
             .throw => {
                 const x: Throw = @bitCast(word);
-                switch (self.throwSlow(x, fp, sp, base, pc, entry_sp) catch |err| {
+                switch (self.throwSlow(x, fp, sp, pc, entry_sp) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
@@ -4413,10 +4390,8 @@ pub const VM = struct {
                     .resume_frame => |st| {
                         fp = st.fp;
                         sp = st.sp;
-                        base = fp + frame_header_len;
                         pc = st.pc;
-                        v.method = &self.ec.stack[fp + frame_method];
-                        v.reload();
+                        v.reload(self.ec.stack[fp + frame_method]);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     },
@@ -4505,7 +4480,7 @@ pub const VM = struct {
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     };
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                 }
                 pc += 1;
                 word = v.fetch(publish, pc);
@@ -4545,7 +4520,7 @@ pub const VM = struct {
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     };
-                    v.reload();
+                    v.reload(self.ec.stack[fp + frame_method]);
                 }
                 pc += 1;
                 word = v.fetch(publish, pc);
@@ -5002,52 +4977,38 @@ fn frameSlots(method: Value) u16 {
 /// through the frame on every instruction.
 ///
 /// Use this to reload pointers on instructions that allocate
-const Views = struct {
-    const check = std.debug.runtime_safety;
+fn Views(comptime publish: bool) type {
+    return struct {
+        const Self = @This();
+        const check = std.debug.runtime_safety;
 
-    heap: *const Heap,
-    method: *const Value,
+        words: [*]const u64,
+        iseq: *RISeq,
+        heap: if (check) *const Heap else void,
+        allocation_count: if (check) u64 else void,
+        published_pc: if (publish) *usize else void,
 
-    words: []const u64,
-    /// The running sequence, for the pools a few instructions read. Only `words` is
-    /// kept as a slice: every instruction reads it, and `reload` runs on every call
-    /// and return.
-    iseq: *RISeq,
-    /// `heap.allocation_count` as of the last `reload`, for `opAt`'s check.
-    allocation_count: if (check) u64 else void,
-    published_pc: *usize,
+        fn init(heap: *const Heap, method: Value, published_pc: *usize) Self {
+            var v: Self = undefined;
+            if (check) v.heap = heap;
+            if (publish) v.published_pc = published_pc;
+            v.reload(method);
+            return v;
+        }
 
-    fn init(heap: *const Heap, method: *const Value, published_pc: *usize) Views {
-        var v: Views = undefined;
-        v.heap = heap;
-        v.method = method;
-        v.published_pc = published_pc;
-        v.reload();
-        return v;
-    }
+        fn reload(v: *Self, method: Value) void {
+            v.iseq = method_mod.codeIseq(method).cast(RISeq);
+            v.words = v.iseq.insns().ptr;
+            if (check) v.allocation_count = v.heap.allocation_count;
+        }
 
-    fn reload(v: *Views) void {
-        v.iseq = method_mod.codeIseq(v.method.*).cast(RISeq);
-        v.words = v.iseq.insns();
-        if (check) v.allocation_count = v.heap.allocation_count;
-    }
-
-    /// Record a bump-pointer allocation that cannot collect and therefore cannot move `v.iseq`.
-    inline fn syncAlloc(v: *Views) void {
-        if (check) v.allocation_count = v.heap.allocation_count;
-    }
-
-    inline fn opAt(v: *const Views, pc: usize) Op {
-        if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
-        return opOf(v.words[pc]);
-    }
-
-    inline fn fetch(v: *const Views, comptime publish: bool, pc: usize) u64 {
-        if (publish) @atomicStore(usize, v.published_pc, pc, .monotonic);
-        if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
-        return v.words[pc];
-    }
-};
+        inline fn fetch(v: *const Self, comptime _: bool, pc: usize) u64 {
+            if (publish) @atomicStore(usize, v.published_pc, pc, .monotonic);
+            if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
+            return v.words[pc];
+        }
+    };
+}
 
 noinline fn installMethodCache(rt: *Runtime, iseq: *RISeq, ci: u16, recv_class: Value, target: Value, serial: u64) Value {
     const scope = rt.newScope();
