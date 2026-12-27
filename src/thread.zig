@@ -554,10 +554,14 @@ pub const RProcess = struct {
             return rt.raiseWith(rt.eNotImplementedError, "fork is not available on this platform");
         }
         rt.beforeFork();
+        const fork_lock = &@import("child.zig").fork_lock;
+        fork_lock.lockUncancelable(rt.io);
         const pid = std.c.fork();
+        const err = std.c.errno(pid);
+        fork_lock.unlock(rt.io);
         if (pid < 0) {
             rt.afterForkParent();
-            return errno.raise(rt, std.c.errno(pid), null, "fork(2)");
+            return errno.raise(rt, err, null, "fork(2)");
         }
         if (pid == 0) {
             rt.afterForkChild();

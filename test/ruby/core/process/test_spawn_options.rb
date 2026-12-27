@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../../helper"
+require "fcntl"
 require "tmpdir"
 
 class TestProcessSpawnOptions < ZRuby::TestCase
@@ -95,6 +96,41 @@ class TestProcessSpawnOptions < ZRuby::TestCase
     end
   end
 
+  def test_nonblocking
+    r, w = IO.pipe
+    nonblocking = -> { w.fcntl(Fcntl::F_GETFL) & File::NONBLOCK != 0 }
+    before = nonblocking.call
+    Process.wait spawn("true", 9 => w)
+    assert_equal before, nonblocking.call
+    Process.wait spawn("true", out: w)
+    refute nonblocking.call
+  ensure
+    r.close
+    w.close
+  end
+
+  def test_out_of_descriptors
+    pid = fork do
+      Process.setrlimit(:NOFILE, 40)
+      files = []
+      begin
+        loop { files << File.open(__FILE__) }
+      rescue Errno::EMFILE
+      end
+      # Room for the pipe that the child reports to, and those are the numbers it needs.
+      files.pop(2).each(&:close)
+      free = (3..39).select { |fd| (IO.for_fd(fd, autoclose: false); false) rescue true }
+      begin
+        spawn("true", free[0] => 1, free[1] => 1)
+      rescue Errno::EMFILE
+        exit! 3
+      end
+      exit! 4
+    end
+    Process.wait pid
+    assert_equal 3, $?.exitstatus
+  end
+
   def test_redirect_errors
     assert_error(ArgumentError, "fd 1 specified twice") { spawn("true", out: :err, 1 => 2) }
     assert_error(ArgumentError, "cyclic child fd redirection from 9") { spawn("true", 8 => [:child, 9], 9 => [:child, 8]) }
@@ -147,7 +183,10 @@ class TestProcessSpawnOptions < ZRuby::TestCase
       env = { "PATH" => "#{dir}:/bin" }
       assert_equal "ran #{dir}/zruby-script a\n", output(env, "zruby-script a")
       assert_equal "ran #{dir}/zruby-script a\n", output(env, "zruby-script", "a")
-      assert_raise(Errno::ENOENT) { spawn("zruby-script") }
+      assert_raise(Errno::ENOENT) { spawn({ "PATH" => "/bin" }, "zruby-script") }
+      # `popen` only looks in the `PATH` of an env that is part of the command.
+      assert_equal "ran #{dir}/zruby-script\n", IO.popen([env, "zruby-script"], &:read)
+      assert_raise(Errno::ENOENT) { IO.popen(env, "zruby-script") } unless ENV["PATH"].split(":", -1).intersect?(["", "."])
     end
   end
 

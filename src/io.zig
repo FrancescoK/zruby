@@ -3221,9 +3221,10 @@ pub fn builtinIoPopen(rt: *Runtime, klass: Value, path_arg: Value, argv_arg: Val
     options.close = to_close;
     const wants_close_others = close_others.isTruthy();
 
-    // Our pipes are nonblocking, which most children don't expect.
+    // Our pipes are nonblocking, which most children don't expect of their stdio. This is seen
+    // through every copy of the descriptor, so like CRuby, leave the others as they are.
     for (redirects.items) |redirect| {
-        if (redirect.from <= 2) continue;
+        if (redirect.to > 2 or redirect.from <= 2) continue;
         const fl = std.c.fcntl(redirect.from, std.c.F.GETFL);
         const nonblock: c_int = @bitCast(std.c.O{ .NONBLOCK = true });
         if (fl >= 0 and fl & nonblock != 0) _ = std.c.fcntl(redirect.from, std.c.F.SETFL, fl & ~nonblock);

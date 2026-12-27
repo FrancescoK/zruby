@@ -629,6 +629,8 @@ class IO
         h = cmd_args.shift
         inner_env = h.is_a?(Hash) ? h : h.to_hash
         env = env ? env.merge(inner_env) : inner_env
+        # Only looked at in here, not in an env that comes before the command.
+        path = inner_env["PATH"]
       end
       if cmd_args.size >= 2 && (cmd_args[-1].is_a?(Hash) || Primitive.rb_respond_to(cmd_args[-1], :to_hash))
         h = cmd_args.pop
@@ -684,7 +686,7 @@ class IO
     end
 
     env_pairs = __exec_env(env) if env
-    name, program, argv = __exec_command(cmd, cmd_args)
+    name, program, argv = __exec_command(cmd, cmd_args, path)
     exec_opts, opts = opts.partition { |k, _| __exec_option?(k) }.map(&:to_h)
     piped = if Primitive.rb_builtin_is_fixnum(mode)
       [[1], [0], [0, 1]][mode & 3]

@@ -8,9 +8,9 @@
 const std = @import("std");
 const c = std.c;
 
-/// Held from making the pipe a child reports to until the fork, so that no other child gets a
-/// copy of it, which would keep it open.
-var fork_lock: std.Io.Mutex = .init;
+/// Held for as long as this process has the writing end of the pipe that a child reports to, and
+/// by `Process.fork`, so that no other child gets a copy of it, which would keep it open.
+pub var fork_lock: std.Io.Mutex = .init;
 
 /// `to` in the child is what `from` is in this process.
 pub const Redirect = struct { to: c.fd_t, from: c.fd_t };
@@ -121,18 +121,22 @@ pub fn spawn(io: std.Io, command: Command) union(enum) { child: Spawned, err: c.
         resetSignals();
         _ = c.pthread_sigmask(c.SIG.SETMASK, &old_mask, &ignored);
         _ = c.close(pipe[0]);
-        const report = command.options.copyAside(pipe[1]) orelse c._exit(127);
-        _ = c.close(pipe[1]);
-        const failure = run(command);
+        // Without a copy, nothing has been changed yet and the pipe is still good for saying so.
+        const aside = if (command.options.mentions(pipe[1])) command.options.copyAside(pipe[1]) else pipe[1];
+        const report = aside orelse pipe[1];
+        const failure: Failure = if (aside == null) .last(.dup2) else failure: {
+            if (report != pipe[1]) _ = c.close(pipe[1]);
+            break :failure run(command);
+        };
         const message = [2]c_int{ @backingInt(failure.step), @backingInt(failure.err) };
         _ = c.write(report, std.mem.asBytes(&message), @sizeOf(@TypeOf(message)));
         c._exit(127);
     }
     const fork_err = c.errno(pid);
+    _ = c.close(pipe[1]);
     fork_lock.unlock(io);
     locked = false;
     _ = c.pthread_sigmask(c.SIG.SETMASK, &old_mask, &ignored);
-    _ = c.close(pipe[1]);
     defer _ = c.close(pipe[0]);
     if (pid < 0) return .{ .err = fork_err };
 
