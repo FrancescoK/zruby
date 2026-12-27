@@ -2530,6 +2530,48 @@ pub const VM = struct {
         var missing = missing_in;
         var sp = sp_in;
 
+        // Fast path for `send(:sym, ...)` and `send(*ary)` to fixed-arity `.iseq` methods.
+        if ((def.kind == .send or def.kind == .public_send) and missing == null and
+            !info.flags.has_forward and !info.flags.has_kw and !info.flags.has_kwsplat)
+        {
+            if (!info.flags.has_splat and info.argc >= 2 and info.argc <= lir.max_args and regs[1].isSymbol()) {
+                const target_id = regs[1].toSymbolId();
+                if (self.rt.findMethodWithCref(regs[0], target_id, frame_cref)) |entry| {
+                    if (def.kind == .send or entry.cast(RMethod).visibility == .public) {
+                        const inner_def = entry.cast(RMethod).body();
+                        const new_given: usize = info.argc - 2;
+                        if (inner_def.kind == .iseq and inner_def._arity == @as(i32, @intCast(new_given))) {
+                            for (0..new_given) |i| regs[1 + i] = regs[2 + i];
+                            const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                            return self.enterFrameState(.{ .pc = @intCast(pc + 1), .argc = @intCast(new_given + 1) }, entry, passed_blk, fp, sp);
+                        }
+                    }
+                }
+            } else if (info.flags.has_splat and info.argc == 2 and regs[1].isArray()) {
+                const elems = regs[1].cast(RArray).buf.cast(ArrayBuffer).slice();
+                if (elems.len >= 1 and elems.len <= lir.max_args and elems[0].isSymbol() and sp + 1 + frame_header_len <= self.ec.stack.len) {
+                    const target_id = elems[0].toSymbolId();
+                    if (self.rt.findMethodWithCref(regs[0], target_id, frame_cref)) |entry| {
+                        if (def.kind == .send or entry.cast(RMethod).visibility == .public) {
+                            const inner_def = entry.cast(RMethod).body();
+                            const new_given: usize = elems.len - 1;
+                            if (inner_def.kind == .iseq and inner_def._arity == @as(i32, @intCast(new_given))) {
+                                self.ec.stack[sp] = Value.fromInt(0);
+                                sp += 1;
+                                for (0..new_given) |i| regs[1 + i] = elems[1 + i];
+                                const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                                return self.enterFrameState(.{
+                                    .pc = @intCast(pc + 1),
+                                    .argc = @intCast(new_given + 1),
+                                    .flags = .{ .caller_has_dropargs = true },
+                                }, entry, passed_blk, fp, sp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         var cc = CallConv.init(self, sp, info.argc - 1);
 
         if (info.flags.has_forward) {
