@@ -1406,11 +1406,15 @@ const LirAssembler = struct {
                 const binop_kind: ?BinOpKind = if (x.params.len == 1 and x.block == null and !x.flags.self_call and
                     !x.flags.super and !x.flags.has_splat and !x.flags.has_forward and
                     !x.flags.has_kwsplat and x.flags.kw_names.len == 0 and
-                    (x.flags.static == null or std.mem.eql(u8, x.flags.static.?, "Integer")) and x.flags.final == null and
+                    x.flags.final == null and
                     !x.flags.dispatch and !x.flags.vcall)
-                    BinOpKind.fromName(x.name)
-                else
-                    null;
+                blk: {
+                    const kind = BinOpKind.fromName(x.name) orelse break :blk null;
+                    if (x.flags.static) |cls| {
+                        if (!std.mem.eql(u8, cls, "Integer") and !(kind == .shl and std.mem.eql(u8, cls, "Array"))) break :blk null;
+                    }
+                    break :blk kind;
+                } else null;
                 if (binop_kind) |kind| {
                     const lhs = try site.read(x.recv);
                     const rhs = try site.read(x.params[0]);
