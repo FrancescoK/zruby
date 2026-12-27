@@ -545,7 +545,7 @@ const Lifter = struct {
 
         // Before the write, so a result landing in a register the call clobbered
         // survives, and after the reads, which happened while it still held them.
-        if (insn == .binop or insn == .cget or insn == .cset) {
+        if (insn == .binop or insn == .binopi or insn == .cget or insn == .cset) {
             self.killRegisters(insn.clobbered() & ~insn.savedMask());
             const result = try self.build(insn, args);
             if (roles.write) |reg| try self.write(b, reg, result orelse unreachable);
@@ -643,6 +643,10 @@ const Lifter = struct {
             },
             .cget => try scope.pushCget(args[0], args[1]),
             .binop => |x| try scope.pushCallWithBlock(args[0], x.kind.methodName(), args[1..2], null, .{ .self_call = false }),
+            .binopi => |x| blk: {
+                const rhs = try self.immediate(Value.fromInt(x.imm));
+                break :blk try scope.pushCallWithBlock(args[0], x.kind.methodName(), &.{rhs}, null, .{ .self_call = false });
+            },
             .cset => blk: {
                 try scope.pushCset(args[0], args[1], args[2]);
                 break :blk null;

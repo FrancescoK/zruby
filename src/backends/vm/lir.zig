@@ -313,6 +313,7 @@ pub const LirInsn = union(enum) {
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
     cget: struct { dst: Reg, recv: Reg, key: Reg, saved: u16 = 0 },
     binop: struct { dst: Reg, lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
+    binopi: struct { dst: Reg, lhs: Reg, imm: u8, kind: BinOpKind, saved: u16 = 0 },
     alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
     strivar: struct { recv: Reg, name: []const u8, src: Reg },
     ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
@@ -343,7 +344,7 @@ pub const LirInsn = union(enum) {
 
     pub fn savedMask(self: LirInsn) u16 {
         return switch (self) {
-            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .binop => |x| x.saved,
+            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .binop, .binopi => |x| x.saved,
             else => 0,
         };
     }
@@ -388,6 +389,10 @@ pub const LirInsn = union(enum) {
             .binop => |x| {
                 op.read(x.lhs);
                 op.read(x.rhs);
+                op.writes(x.dst);
+            },
+            .binopi => |x| {
+                op.read(x.lhs);
                 op.writes(x.dst);
             },
             .cset => |x| {
@@ -638,6 +643,7 @@ pub const LirInsn = union(enum) {
             .cset,
             .cget,
             .binop,
+            .binopi,
             .defclass,
             .defsclass,
             .defmodule,
@@ -1403,24 +1409,16 @@ const LirAssembler = struct {
             .invokeblock => |x| try self.emitInvokeBlock(mem, insn, x),
             .invokebuiltin => |x| try self.emitInvokeBuiltin(mem, insn, x),
             .call => |x| {
-                const binop_kind: ?BinOpKind = if (x.params.len == 1 and x.block == null and !x.flags.self_call and
-                    !x.flags.super and !x.flags.has_splat and !x.flags.has_forward and
-                    !x.flags.has_kwsplat and x.flags.kw_names.len == 0 and
-                    x.flags.final == null and
-                    !x.flags.dispatch and !x.flags.vcall)
-                blk: {
-                    const kind = BinOpKind.fromName(x.name) orelse break :blk null;
-                    if (x.flags.static) |cls| {
-                        if (!std.mem.eql(u8, cls, "Integer") and !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array"))) break :blk null;
-                    }
-                    break :blk kind;
-                } else null;
-                if (binop_kind) |kind| {
+                if (callBinOpKind(x)) |kind| {
                     const lhs = try site.read(x.recv);
-                    const rhs = try site.read(x.params[0]);
                     const saved = self.save_sets.get(insn.resolve().id);
                     const dst = self.lazyDst(insn, saved);
-                    try self.append(mem, insn, .{ .binop = .{ .dst = dst, .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
+                    if (immediate(u8, x.params[0])) |imm| {
+                        try self.append(mem, insn, .{ .binopi = .{ .dst = dst, .lhs = lhs, .imm = imm, .kind = kind, .saved = @intCast(saved) } });
+                    } else {
+                        const rhs = try site.read(x.params[0]);
+                        try self.append(mem, insn, .{ .binop = .{ .dst = dst, .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
+                    }
                     try self.emitLazyResultTail(mem, insn, dst);
                 } else {
                     try self.emitCall(mem, insn, x);
@@ -2256,6 +2254,19 @@ fn immediate(comptime T: type, op: *Insn) ?T {
     return std.math.cast(T, @as(i64, @bitCast(def.data.loadi.val)));
 }
 
+fn callBinOpKind(x: anytype) ?BinOpKind {
+    if (x.params.len != 1 or x.block != null or x.flags.self_call or
+        x.flags.super or x.flags.has_splat or x.flags.has_forward or
+        x.flags.has_kwsplat or x.flags.kw_names.len != 0 or
+        x.flags.final != null or
+        x.flags.dispatch or x.flags.vcall) return null;
+    const kind = BinOpKind.fromName(x.name) orelse return null;
+    if (x.flags.static) |cls| {
+        if (!std.mem.eql(u8, cls, "Integer") and !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array"))) return null;
+    }
+    return kind;
+}
+
 const Fusion = struct {
     uses: []u8 = &.{},
     imm_uses: []u8 = &.{},
@@ -2286,6 +2297,7 @@ const Fusion = struct {
                 defer prev = insn;
                 switch (insn.data) {
                     .add, .sub => |x| out.immediateUse(i16, x.rhs),
+                    .call => |x| if (callBinOpKind(x) != null) out.immediateUse(u8, x.params[0]),
                     .cond => |x| {
                         const p = prev orelse continue;
                         if (!p.isComparison() or x.condition.resolve() != p or out.uses[p.id] != 1) continue;
@@ -2363,7 +2375,7 @@ fn verify(insns: []const LirInsn) !void {
                 if (arg_depth < x.count + 1) return error.DropWithoutPush;
                 arg_depth -= x.count + 1;
             },
-            .binop, .cget, .cset => {},
+            .binop, .binopi, .cget, .cset => {},
             else => if (insn.savedMask() != 0) try popSurvivors(&pushed, insn.savedMask(), arg_depth),
         }
     }
@@ -2688,7 +2700,7 @@ const Checker = struct {
                         if (stack.items.len < x.count + 1) return error.DropWithoutPush;
                         stack.items.len -= x.count + 1;
                     },
-                    .binop, .cget, .cset => {
+                    .binop, .binopi, .cget, .cset => {
                         const lost = insn.clobbered() & ~insn.savedMask();
                         for (regs, 0..) |*r, i| {
                             if ((lost >> @intCast(i)) & 1 != 0) r.* = .unknown;
@@ -2702,7 +2714,7 @@ const Checker = struct {
                     },
                 }
 
-                if (insn == .binop or insn == .cget or insn == .cset) {
+                if (insn == .binop or insn == .binopi or insn == .cget or insn == .cset) {
                     if (op.write) |w| regs[w.reg] = self.sym(w.orig);
                 } else {
                     if (op.write) |w| regs[w.reg] = self.sym(w.orig);
@@ -3352,6 +3364,13 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.lhs, w);
             try w.print(", ", .{});
             try writeReg(x.rhs, w);
+        },
+        .binopi => |x| {
+            try w.print("{s}, ", .{x.kind.methodName()});
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.lhs, w);
+            try w.print(", {d}", .{x.imm});
         },
         .cset => |x| {
             try writeReg(x.recv, w);
@@ -4180,7 +4199,7 @@ test "a spilled call result is stored from ret_scratch once the call restores ov
 
     var with_pops: usize = 0;
     for (insns, 0..) |insn, i| {
-        if ((insn != .call and insn != .binop) or i + 1 == insns.len) continue;
+        if ((insn != .call and insn != .binop and insn != .binopi) or i + 1 == insns.len) continue;
         const next = insns[i + 1];
         if (next != .strslot) continue;
         if (insn.savedMask() & (1 << ret) != 0) {
@@ -4568,6 +4587,7 @@ test "a lowered call reports the position of the call it came from" {
     for (compiled.insns, compiled.origins) |insn, id| {
         switch (insn) {
             .binop => |b| if (b.kind != .add) continue,
+            .binopi => |b| if (b.kind != .add) continue,
             else => continue,
         }
         found = true;
