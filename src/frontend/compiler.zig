@@ -1652,18 +1652,26 @@ pub const Compiler = struct {
         }
 
         // A bare `super` forwards this frame's keywords as the values their locals hold
-        // now, under the sorted names the parent declares them by. Forwarding none
-        // would quietly hand the parent its own defaults instead. Behind a `**kw` they
-        // all go as one Hash, the swept ones first, the way CRuby orders it.
-        var kw_flags: ir.CallFlags = .{ .kw_names = method.kw_names };
+        // now, in the order they are declared, as CRuby does. Forwarding none would
+        // quietly hand the parent its own defaults instead. Behind a `**kw` they all
+        // go as one Hash, the swept ones first, the way CRuby orders it.
+        const kw_declared = try scope.arena.allocator().alloc([]const u8, method.kw_names.len);
+        const kw_declared_vars = try cc.allocator.alloc(Var, method.kw_names.len);
+        defer cc.allocator.free(kw_declared_vars);
+        for (kw_declared, kw_declared_vars, 0..) |*name, *v, i| {
+            const j = if (method.kw_order.len > 0) method.kw_order[i] else i;
+            name.* = method.kw_names[j];
+            v.* = method.kw_vars[j];
+        }
+        var kw_flags: ir.CallFlags = .{ .kw_names = kw_declared };
         var kw_values: std.ArrayList(*Insn) = .empty;
         defer kw_values.deinit(cc.allocator);
         if (method.kwrest_var) |kwrest_var| {
             const swept = try at.read(kwrest_var, method.kwrest_name.?);
             var all = swept;
-            if (method.kw_names.len > 0) {
-                const built = try scope.pushNewHash(try scope.pushLoadi(method.kw_names.len));
-                for (method.kw_names, method.kw_vars) |name, v| {
+            if (kw_declared.len > 0) {
+                const built = try scope.pushNewHash(try scope.pushLoadi(kw_declared.len));
+                for (kw_declared, kw_declared_vars) |name, v| {
                     try scope.pushHset(built, try scope.pushLoadSymbol(name), try at.read(v, name));
                 }
                 const merge = comptime primitive.indexOf(&primitive.table, "rb_builtin_kwsplat_merge").?;
@@ -1672,7 +1680,7 @@ pub const Compiler = struct {
             try kw_values.append(cc.allocator, all);
             kw_flags = .{ .has_kwsplat = true };
         } else {
-            for (method.kw_vars, method.kw_names) |v, name| {
+            for (kw_declared_vars, kw_declared) |v, name| {
                 try kw_values.append(cc.allocator, try at.read(v, name));
             }
         }
@@ -2439,33 +2447,32 @@ pub const Compiler = struct {
             return &.{};
         }
 
-        const Pair = struct { name: []const u8, value: *Insn };
-        const pairs = try cc.allocator.alloc(Pair, elements.len);
-        defer cc.allocator.free(pairs);
-
-        for (elements, pairs) |elem, *pair| {
+        // Left in written order, not sorted: a callee taking them as a Hash (`**kw`,
+        // or none declared) gets them in the order the caller wrote them.
+        const names = try scope.arena.allocator().alloc([]const u8, elements.len);
+        for (elements, names) |elem, *name| {
             if (c.PM_NODE_TYPE(elem) != c.PM_ASSOC_NODE) return cc.notImplemented(elem, null);
             const assoc: *const c.pm_assoc_node_t = @ptrCast(@alignCast(elem));
             const key: *const c.pm_symbol_node_t = @ptrCast(@alignCast(assoc.*.key));
-            pair.* = .{
-                .name = prism.Prism.unwrapSymbol(key),
-                .value = try cc.compileNode(scope, assoc.*.value),
-            };
+            name.* = prism.Prism.unwrapSymbol(key);
         }
 
-        const Ctx = struct {
-            fn lessThan(_: void, a: Pair, b: Pair) bool {
-                return std.mem.lessThan(u8, a.name, b.name);
-            }
-        };
-        std.mem.sort(Pair, pairs, {}, Ctx.lessThan);
-
-        const names = try scope.arena.allocator().alloc([]const u8, pairs.len);
-        for (pairs, names) |pair, *slot| {
-            slot.* = pair.name;
-            try params.append(cc.allocator, pair.value);
+        // A repeated name passes only its last occurrence, which also decides its
+        // position: `foo(b: 1, a: 2, b: 3)` passes `a: 2, b: 3`. Every value still
+        // runs, in written order.
+        var kept: usize = 0;
+        for (elements, names, 0..) |elem, name, i| {
+            const assoc: *const c.pm_assoc_node_t = @ptrCast(@alignCast(elem));
+            const value = try cc.compileNode(scope, assoc.*.value);
+            const repeated = for (names[i + 1 ..]) |later| {
+                if (std.mem.eql(u8, later, name)) break true;
+            } else false;
+            if (repeated) continue;
+            names[kept] = name;
+            kept += 1;
+            try params.append(cc.allocator, value);
         }
-        return names;
+        return names[0..kept];
     }
 
     fn coerceToBlock(cc: *Compiler, scope: *Scope, value: *Insn) !*Insn {
@@ -3545,8 +3552,8 @@ pub const Compiler = struct {
                 (if (!has_real_rest) params.*.posts.size else 0);
 
             // Keyword parameters (`def foo(a:, b: 1)`), required and optional alike:
-            // both sides sort the whole set by name, so a keyword's slot is its index
-            // in that sorted list.
+            // the callee sorts the whole set by name, so a keyword's slot is its index
+            // in that sorted list. Callers pass theirs in written order, matched by name.
             if (params.*.keywords.size > 0) {
                 const kws = params.*.keywords.nodes[0..params.*.keywords.size];
                 // Keyword binding tracks the declared set in a 64-bit mask.
@@ -3611,8 +3618,16 @@ pub const Compiler = struct {
                 scope.arity.kw_required = @intCast(kws.len - kw_optional);
                 scope.arity.kw_optional = kw_optional;
                 scope.arity.kw_req_mask = mask;
+                const kw_order = try scope.arena.allocator().alloc(u16, kws.len);
+                for (kws, kw_order) |knode, *slot| {
+                    var j: u16 = 0;
+                    while (sorted[j] != knode) j += 1;
+                    slot.* = j;
+                }
+
                 scope.kw_names = kw_names;
                 scope.kw_vars = kw_vars;
+                scope.kw_order = kw_order;
             }
 
             // `def foo(**kw)`: the Hash the dispatch swept the undeclared keywords into,

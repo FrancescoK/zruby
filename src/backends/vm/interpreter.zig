@@ -5547,8 +5547,8 @@ inline fn opOf(word: u64) Op {
 /// allocation. `consts` therefore stores a *description* of each entry — an immediate,
 /// or the borrowed bytes of a string literal — and publishing is where the strings
 /// become cells.
-/// A call site: the call's name, argument count, and flags, plus the sorted
-/// keyword names for a keyword site.
+/// A call site: the call's name, argument count, and flags, plus the keyword
+/// names for a keyword site, in written order.
 pub const CallInfoEntry = struct {
     name: []const u8,
     argc: u15,
@@ -7871,7 +7871,9 @@ test "call sites with the same keywords share one call info object" {
     try testing.expectEqual(4, cis.len);
     try testing.expect(cis[0].isHeapObject());
     try testing.expectEqual(cis[0], cis[1]);
-    try testing.expectEqual(cis[0], cis[2]);
+    // Names keep their written order, so `b:, a:` is a site of its own.
+    try testing.expect(cis[2].isHeapObject());
+    try testing.expect(cis[0] != cis[2]);
     try testing.expect(!cis[3].isHeapObject());
 }
 
@@ -12534,7 +12536,7 @@ test "required keyword arguments bind by name regardless of call order" {
         \\ end
         \\ foo(a: 1, b: 2)
     ));
-    // Call order reversed from declaration: both sides sort by name, so the values
+    // Call order reversed from declaration: keywords bind by name, so the values
     // still land on the right parameters. `a - b` catches a swap the sum would hide.
     try testing.expectEqual(Value.fromInt(8), try evalSource(mem,
         \\ def foo(a:, b:)
@@ -12909,6 +12911,9 @@ test "keywords to a method that declares none arrive as one positional Hash" {
 
     // Reordered keywords still land under their own names.
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, def ++ "h = foo(1, b: 1, a: 2)[1]; h[:a] == 2 && h[:b] == 1"));
+    // ...and in the order the caller wrote them.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, def ++ "foo(1, c: 1, b: 2, a: 3)[1].keys == [:c, :b, :a]"));
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def r(*a); a; end; r(z: 1, y: 2)[0].keys == [:z, :y]"));
 
     // `**h` passes a copy, and an empty one is no argument at all.
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, def ++ "h = { v: 1 }; x = foo(1, **h)[1]; x.keys == [:v] && x[:v] == 1 && !x.equal?(h)"));
@@ -12918,6 +12923,36 @@ test "keywords to a method that declares none arrive as one positional Hash" {
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def r(*a); a; end; a = r(1, q: 2); a.size == 2 && a[0] == 1 && a[1][:q] == 2"));
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, def ++ "def fwd(...); foo(...); end; a, b = fwd(1, k: 2); a == 1 && b.keys == [:k] && b[:k] == 2"));
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, def ++ "a, b = send(:foo, 1, k: 2); a == 1 && b.keys == [:k] && b[:k] == 2"));
+}
+
+test "a `**kw` method collects keywords in the order the caller wrote them" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(**kw) = kw; g(size: 1, keys: 2, d: 3).keys == [:size, :keys, :d]"));
+    // The declared ones are taken out; the rest keep their order.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(b:, **kw) = kw; g(z: 1, b: 2, a: 3).keys == [:z, :a]"));
+    // Through `...` and `send`, which carry the call site's names along.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(**kw) = kw; def f(...) = g(...); f(c: 1, a: 2).keys == [:c, :a]"));
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(**kw) = kw; send(:g, c: 1, a: 2).keys == [:c, :a]"));
+    // A repeated name goes where its last occurrence is, unlike in a Hash literal,
+    // but every value still runs.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(**kw) = kw; g(b: 1, a: 2, b: 3).to_a == [[:a, 2], [:b, 3]]"));
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "def g(**kw) = kw; $x = 0; g(b: ($x += 1), a: 2, b: ($x += 10)); $x == 11"));
+}
+
+test "a bare super forwards keywords in the order they are declared" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const parent = "class P; def m(**kw) = kw; end; ";
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, parent ++ "class C < P; def m(b:, a:) = super; end; C.new.m(a: 1, b: 2).to_a == [[:b, 2], [:a, 1]]"));
+    // Behind a `**rest`, the swept ones come first.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, parent ++ "class C < P; def m(b:, a: 0, **r) = super; end; C.new.m(z: 9, b: 2).to_a == [[:z, 9], [:b, 2], [:a, 0]]"));
+    // From a block inside the method, too.
+    try testing.expectEqual(Value.qtrue, try vm.evalString(mem, parent ++ "class C < P; def m(b:, a:) = [1].map { super }.first; end; C.new.m(a: 1, b: 2).keys == [:b, :a]"));
 }
 
 test "a bare super forwards an optional keyword's current value" {
