@@ -126,6 +126,9 @@ pub const RClass = extern struct {
     /// Kept out of the fields, where adding it would change the shape: any Ractor may
     /// ask, but only the owner may change the shape.
     object_id: Value = Value.absent,
+    /// Bumped whenever a method lookup on this class (or an ancestor) may change.
+    /// Starts at 1 so 0 is an uninitialized cache sentinel.
+    method_serial: u64 = 1,
 
     comptime {
         std.debug.assert(@offsetOf(RClass, "fields") == @sizeOf(ObjectHeader));
@@ -146,6 +149,14 @@ pub const RClass = extern struct {
 
     pub fn constTable(self: *const RClass) Value {
         return @atomicLoad(Value, &self.constants, .acquire);
+    }
+
+    pub inline fn methodSerial(self: *const RClass) u64 {
+        return @atomicLoad(u64, &self.method_serial, .acquire);
+    }
+
+    pub inline fn bumpMethodSerial(self: *RClass) void {
+        _ = @atomicRmw(u64, &self.method_serial, .Add, 1, .release);
     }
 
     /// Slots in a class's initial `RFields`

@@ -1307,6 +1307,7 @@ pub const Runtime = struct {
         }
 
         // The chain just grew, so a module's `initialize` may now be on it.
+        self.invalidateMethodsLocked(cls.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -1397,6 +1398,7 @@ pub const Runtime = struct {
                 if (ic.isHeapObject()) try self.spliceBefore(ic, held_mod.get());
             }
         }
+        self.invalidateMethodsLocked(cls.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -2659,6 +2661,7 @@ pub const Runtime = struct {
             try self.saveShadowedBuiltin(&self.shared.shadowed_builtin_methods, cls.get(), id, own.?);
         }
         _ = cls.get().cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
+        self.invalidateMethods(cls.get());
         if (id == .initialize) self.recomputeIvarEstimate(cls.get());
         return self.methodHook(cls.get(), .removed, id);
     }
@@ -2933,7 +2936,47 @@ pub const Runtime = struct {
             },
         };
 
+        self.invalidateMethods(cls.get());
         if (id == .initialize) self.recomputeIvarEstimate(cls.get());
+    }
+
+    pub fn invalidateMethods(self: *Runtime, class: Value) void {
+        if (self.booting) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        self.lockHierarchy();
+        defer self.unlockHierarchy();
+        invalidateMethodsWalk(cls.get());
+    }
+
+    fn invalidateMethodsLocked(self: *Runtime, class: Value) void {
+        if (self.booting) return;
+        std.debug.assert(self.shared.hierarchy.heldBy(self));
+        invalidateMethodsWalk(class);
+    }
+
+    fn invalidateMethodsWalk(class: Value) void {
+        const cls = class.cast(RClass);
+        cls.bumpMethodSerial();
+        if (cls.is_refinement and cls.refined_class.isHeapObject()) {
+            invalidateMethodsWalk(cls.refined_class);
+        }
+        const subs = cls.weakList("subclasses");
+        if (subs.isHeapObject()) {
+            for (subs.cast(WeakList).slots()) |sub| {
+                if (sub.isHeapObject()) invalidateMethodsWalk(sub);
+            }
+        }
+        const includers = cls.weakList("includers");
+        if (includers.isHeapObject()) {
+            for (includers.cast(WeakList).slots()) |ic| {
+                if (ic.isHeapObject()) {
+                    const attached = ic.cast(RClass).attached;
+                    if (attached.isHeapObject()) invalidateMethodsWalk(attached);
+                }
+            }
+        }
     }
 
     pub fn recomputeIvarEstimate(_: *Runtime, class: Value) void {
@@ -5831,4 +5874,143 @@ test "at_exit needs a block, and answers the Proc it registered" {
     try testing.expectEqualStrings("called without a block", ex.getMessage().?.slice());
 
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "at_exit { }.is_a?(Proc)"));
+}
+
+test "method_serial bumps on class mutations and propagates downward" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.runtime().newScope();
+    defer scope.release();
+
+    _ = try vm.evalString(mem,
+        \\ class Parent; end
+        \\ class Child < Parent; end
+        \\ class GrandChild < Child; end
+        \\ class Sibling; end
+        \\ $obj = Child.new
+        \\ $sclass = $obj.singleton_class
+        \\ $grand_meta = GrandChild.singleton_class
+        \\ $dup_child = Child.dup
+    );
+
+    const parent = scope.holdRef(try vm.evalString(mem, "Parent"));
+    const child = scope.holdRef(try vm.evalString(mem, "Child"));
+    const grand = scope.holdRef(try vm.evalString(mem, "GrandChild"));
+    const sibling = scope.holdRef(try vm.evalString(mem, "Sibling"));
+    const sclass = scope.holdRef(try vm.evalString(mem, "$sclass"));
+    const grand_meta = scope.holdRef(try vm.evalString(mem, "$grand_meta"));
+    const dup_child = scope.holdRef(try vm.evalString(mem, "$dup_child"));
+
+    const s_sibling = sibling.get().cast(RClass).methodSerial();
+    try testing.expect(parent.get().cast(RClass).methodSerial() >= 1);
+
+    // def, alias_method, private, undef_method, remove_method on Parent
+    for ([_][]const u8{
+        "class Parent; def foo; 1; end; end",
+        "class Parent; alias_method :bar, :foo; end",
+        "class Parent; private :bar; end",
+        "class Parent; undef_method :bar; end",
+        "class Parent; remove_method :foo; end",
+    }) |code| {
+        const p0 = parent.get().cast(RClass).methodSerial();
+        const c0 = child.get().cast(RClass).methodSerial();
+        const g0 = grand.get().cast(RClass).methodSerial();
+        const sc0 = sclass.get().cast(RClass).methodSerial();
+        const d0 = dup_child.get().cast(RClass).methodSerial();
+
+        _ = try vm.evalString(mem, code);
+
+        try testing.expect(parent.get().cast(RClass).methodSerial() > p0);
+        try testing.expect(child.get().cast(RClass).methodSerial() > c0);
+        try testing.expect(grand.get().cast(RClass).methodSerial() > g0);
+        try testing.expect(sclass.get().cast(RClass).methodSerial() > sc0);
+        try testing.expect(dup_child.get().cast(RClass).methodSerial() > d0);
+        try testing.expectEqual(s_sibling, sibling.get().cast(RClass).methodSerial());
+    }
+
+    // Class method on Parent bumps subclass metaclasses
+    const gm0 = grand_meta.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "def Parent.cm; 1; end");
+    try testing.expect(grand_meta.get().cast(RClass).methodSerial() > gm0);
+    try testing.expectEqual(s_sibling, sibling.get().cast(RClass).methodSerial());
+}
+
+test "method_serial bumps across include, prepend, dynamic module inclusion, and refinements" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.runtime().newScope();
+    defer scope.release();
+
+    _ = try vm.evalString(mem,
+        \\ module M1; end
+        \\ module M2; end
+        \\ module MP; end
+        \\ class Host; end
+        \\ class SubHost < Host; end
+        \\ class Unrelated; end
+    );
+
+    const host = scope.holdRef(try vm.evalString(mem, "Host"));
+    const sub_host = scope.holdRef(try vm.evalString(mem, "SubHost"));
+    const unrelated = scope.holdRef(try vm.evalString(mem, "Unrelated"));
+    const unrel0 = unrelated.get().cast(RClass).methodSerial();
+
+    // include M1 bumps Host and SubHost
+    var h0 = host.get().cast(RClass).methodSerial();
+    var sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "Host.include M1");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // mutating M1 bumps Host and SubHost
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module M1; def m1; 1; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // dynamic module-into-module: M1 includes M2, then M2 is mutated
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "M1.include M2");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module M2; def m2; 2; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // prepend MP and mutating MP bumps Host and SubHost
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "Host.prepend MP");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module MP; def mp; 3; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // Refinement mutation bumps refined_class and its subclasses
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem,
+        \\ module RefMod
+        \\   refine Host do
+        \\     def refined_m; 4; end
+        \\   end
+        \\ end
+    );
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    try testing.expectEqual(unrel0, unrelated.get().cast(RClass).methodSerial());
 }
