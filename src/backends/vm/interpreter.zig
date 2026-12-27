@@ -3665,9 +3665,22 @@ pub const VM = struct {
                 const r0 = regs[x.recv];
                 if (r0.isExactArray()) {
                     const slice = r0.cast(RArray).slice();
-                    regs[x.value] = if (x.key < slice.len) slice[x.key] else Value.qnil;
-                    pc += 1;
-                    word = v.fetch(publish, pc);
+                    const val = if (x.key < slice.len) slice[x.key] else Value.qnil;
+                    regs[x.value] = val;
+                    var next_pc = pc + 1;
+                    var next_word = v.fetch(publish, next_pc);
+                    if (opOf(next_word) == .brif) {
+                        const br: Brif = @bitCast(next_word);
+                        if (br.cond == x.value) {
+                            const to: usize = if (val.isTruthy()) br.truthy else br.falsy;
+                            if (to > next_pc) {
+                                next_pc = to;
+                                next_word = v.fetch(publish, to);
+                            }
+                        }
+                    }
+                    pc = next_pc;
+                    word = next_word;
                     continue :vm opOf(word);
                 } else if (r0.isFixnum() and !self.rt.relaxed) {
                     const n = r0.toInt();
@@ -4203,7 +4216,6 @@ pub const VM = struct {
                         v.iseq.constSlice()[x.k + 1];
                     break :blk if (!cached.isSymbol()) cached else null;
                 } else null;
-                self.ec.sp = sp;
                 // `cget`, `cset`, and `binop_*` arrive here with their own layouts.
                 if (x.recv_self and x.op != .cget and x.op != .cgeti and x.op != .cset and !isBinOp(x.op)) regs[0] = self.ec.stack[fp + frame_self];
 
@@ -4245,6 +4257,7 @@ pub const VM = struct {
                     def = target.cast(RMethod).body();
                 } else {
                     @branchHint(.cold);
+                    self.ec.sp = sp;
                     const resolved = self.resolveCallMiss(v.iseq, x, info, static_target, fp, use_mc, mc_recv_class, has_refs) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
                         word = v.fetch(publish, pc);
@@ -4399,6 +4412,7 @@ pub const VM = struct {
                     }
                 }
 
+                self.ec.sp = sp;
                 const st = self.callSlow(word, x, info, target, null, fp, sp, pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     word = v.fetch(publish, pc);
@@ -4632,7 +4646,14 @@ pub const VM = struct {
                     sp -= @as(usize, fc.callee_overflow) + 1;
                 }
                 const caller_words = v.words();
-                returnSavedWord(stack, &sp, regs, caller_words[pc - 1], savedBefore(caller_words, pc));
+                const call_word = caller_words[pc - 1];
+                if (opOf(call_word) == .call) {
+                    @branchHint(.likely);
+                    returnSaved(stack, &sp, regs, @truncate(call_word >> 48));
+                } else {
+                    @branchHint(.cold);
+                    sp = returnSavedWordCold(stack, sp, regs, call_word);
+                }
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
@@ -5170,6 +5191,19 @@ inline fn returnSavedWord(stack: []const Value, sp: *usize, regs: *[lir.total_re
         const idx: Index = @bitCast(word);
         regs[idx.value] = regs[if (saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret];
     }
+}
+
+noinline fn returnSavedWordCold(stack: []const Value, sp_in: usize, regs: *[lir.total_regs]Value, call_word: u64) usize {
+    var sp = sp_in;
+    const op = opOf(call_word);
+    const saved: u16 = if (isBinOp(op))
+        @truncate(call_word >> 48)
+    else switch (op) {
+        .call, .callstatic, .callfinal, .invokeblock, .cget, .cgeti, .cset => @truncate(call_word >> 48),
+        else => 0,
+    };
+    returnSavedWord(stack, &sp, regs, call_word, saved);
+    return sp;
 }
 
 /// What the frame-pushing op just before `pc` saved. Class bodies have no room in

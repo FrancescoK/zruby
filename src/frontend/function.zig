@@ -769,6 +769,7 @@ pub const Function = struct {
 
             const changed = try cleanPass(mem, rpo, insn_count, false);
             if (!changed and forwarded == 0 and deduped == 0 and stores_removed == 0 and folded == 0 and mem_stores_removed == 0) {
+                if (try sinkEntryLoads(mem, rpo)) try log.record("sink entry loads", rpo);
                 if (std.debug.runtime_safety) assertNoEmptyPhis(rpo);
                 return current;
             }
@@ -778,6 +779,82 @@ pub const Function = struct {
             // The clean can free blocks, so it's recorded from the new order.
             if (changed) try log.record("clean", current.numbered.blocks);
         }
+    }
+
+    /// Sink frame-invariant entry loads (`loadcref`, `loadself`, `loadfrozencore`,
+    /// `loadrootcbase`) into a single non-loop basic block when all their uses live
+    /// there, keeping hot paths free of cold-branch setup and live registers.
+    fn sinkEntryLoads(mem: std.mem.Allocator, rpo: []const *BasicBlock) !bool {
+        if (rpo.len <= 1) return false;
+        const entry = rpo[0];
+
+        var candidates: std.ArrayList(*Insn) = .empty;
+        defer candidates.deinit(mem);
+        var entry_it = entry.instructionIter(.{});
+        while (entry_it.next()) |insn| switch (insn.data) {
+            .loadcref, .loadself, .loadfrozencore, .loadrootcbase => try candidates.append(mem, insn),
+            else => {},
+        };
+        if (candidates.items.len == 0) return false;
+
+        // Track each candidate's single use block: null = unseen, `entry` = disqualified.
+        const use_blocks = try mem.alloc(?*BasicBlock, candidates.items.len);
+        defer mem.free(use_blocks);
+        @memset(use_blocks, null);
+
+        for (rpo) |b| {
+            var it = b.instructionIter(.{});
+            while (it.next()) |insn| {
+                const is_phi = insn.data == .phi;
+                var inputs = insn.data.inputIter();
+                while (inputs.next()) |raw| {
+                    const op = raw.resolve();
+                    for (candidates.items, 0..) |cand, i| {
+                        if (op != cand) continue;
+                        if (is_phi or b == entry) {
+                            use_blocks[i] = entry;
+                        } else if (use_blocks[i] == null) {
+                            use_blocks[i] = b;
+                        } else if (use_blocks[i] != b) {
+                            use_blocks[i] = entry;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conservative in-loop check: any block inside a back-edge span [header, latch] in RPO.
+        var in_loop = try std.DynamicBitSetUnmanaged.initEmpty(mem, rpo.len);
+        defer in_loop.deinit(mem);
+        for (rpo) |b| {
+            for (b.predecessors.items) |p| {
+                if (p.name >= b.name) {
+                    var k = b.name;
+                    while (k <= p.name) : (k += 1) in_loop.set(k);
+                }
+            }
+        }
+
+        var sunk = false;
+        for (candidates.items, use_blocks) |cand, maybe_target| {
+            const target = maybe_target orelse continue;
+            if (target == entry or in_loop.isSet(target.name)) continue;
+
+            // Place right after any leading phis in `target`.
+            var first_non_phi: ?*Insn = null;
+            var tit = target.instructionIter(.{});
+            while (tit.next()) |insn| {
+                if (insn.data != .phi) {
+                    first_non_phi = insn;
+                    break;
+                }
+            }
+            const anchor = first_non_phi orelse continue;
+            entry.insns.remove(&cand.node);
+            target.insns.insertBefore(&anchor.node, &cand.node);
+            sunk = true;
+        }
+        return sunk;
     }
 
     pub fn init(
