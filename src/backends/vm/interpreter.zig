@@ -784,6 +784,7 @@ pub const VM = struct {
     /// to whichever landing pad claims it; anything else, and an exception no pad in
     /// this `eval` claims, is passed on to the caller.
     inline fn intoHandler(self: *VM, err: Error, at: anytype, entry_sp: usize) Error!void {
+        @branchHint(.cold);
         const st = try self.intoHandlerState(err, at.fp.*, at.pc.*, entry_sp);
         at.fp.* = st.fp;
         at.sp.* = st.sp;
@@ -4038,6 +4039,7 @@ pub const VM = struct {
                     target = hit;
                     def = target.cast(RMethod).body();
                 } else {
+                    @branchHint(.cold);
                     const resolved = self.resolveCallMiss(v.iseq, x, info, static_target, fp, use_mc, mc_recv_class, has_refs) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
                         word = v.fetch(publish, pc);
@@ -4523,29 +4525,42 @@ pub const VM = struct {
                 const x: SetIvar = @bitCast(word);
                 const recv = regs[x.recv];
                 const val = regs[x.src];
-                if (!tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
+                if (tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                } else {
+                    @branchHint(.cold);
                     self.writeIvarSlow(fp, sp, pc, recv, val, x.sym, x.ic, false, x.recv, publish) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     };
                     v.reload(self.ec.stack[fp + frame_method]);
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
             },
             .ldrivar => {
                 const x: GetIvar = @bitCast(word);
                 const recv = regs[x.recv];
-                regs[x.dst] = tryReadIvarCached(v.iseq, recv, x.ic) orelse (self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
-                    try self.intoHandler(err, cursor, entry_sp);
+                if (tryReadIvarCached(v.iseq, recv, x.ic)) |val| {
+                    regs[x.dst] = val;
+                    pc += 1;
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
-                });
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
+                } else {
+                    @branchHint(.cold);
+                    regs[x.dst] = self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
+                        try self.intoHandler(err, cursor, entry_sp);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    };
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }
             },
             .ldrboundtype, .ldrselfboundtype => {
                 const x: BoundTypeLoad = @bitCast(word);
@@ -4559,29 +4574,42 @@ pub const VM = struct {
                 const x: SetSelfIvar = @bitCast(word);
                 const recv = self.ec.stack[fp + frame_self];
                 const val = regs[x.src];
-                if (!tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
+                if (tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                } else {
+                    @branchHint(.cold);
                     self.writeIvarSlow(fp, sp, pc, recv, val, x.sym, x.ic, true, 0, publish) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     };
                     v.reload(self.ec.stack[fp + frame_method]);
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
             },
             .ldrselfivar => {
                 const x: GetSelfIvar = @bitCast(word);
                 const recv = self.ec.stack[fp + frame_self];
-                regs[x.dst] = tryReadIvarCached(v.iseq, recv, x.ic) orelse (self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
-                    try self.intoHandler(err, cursor, entry_sp);
+                if (tryReadIvarCached(v.iseq, recv, x.ic)) |val| {
+                    regs[x.dst] = val;
+                    pc += 1;
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
-                });
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
+                } else {
+                    @branchHint(.cold);
+                    regs[x.dst] = self.readIvarSlow(v.iseq, recv, x.sym, x.ic, sp) catch |err| {
+                        try self.intoHandler(err, cursor, entry_sp);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    };
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                }
             },
             .pusharg => {
                 const x: PushArg = @bitCast(word);

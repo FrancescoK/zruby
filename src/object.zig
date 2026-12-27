@@ -524,7 +524,9 @@ pub const ObjectHeader = extern struct {
 
     /// Its owner replaces the `RFields` with `publishRef` when it grows.
     fn spilledFields(self: *ObjectHeader) Value {
-        return @atomicLoad(Value, &self.fieldSlots()[0], .acquire);
+        const base: [*]u8 = @ptrCast(self);
+        const items: [*]Value = @ptrCast(@alignCast(base + @sizeOf(ObjectHeader)));
+        return @atomicLoad(Value, &items[0], .acquire);
     }
 
     /// Whether this object was bound with type arguments.
