@@ -27,6 +27,7 @@ const c = @import("prism_c");
 /// `%`-prefixed so it can't collide with a Ruby identifier, like `%cref`/`%ep`.
 const primitive = @import("../primitive.zig");
 const coverage = @import("../coverage.zig");
+const SymbolId = @import("../symbol.zig").SymbolId;
 const line_coverage = @import("line_coverage.zig");
 const branch_coverage = @import("branch_coverage.zig");
 const source = @import("../source.zig");
@@ -79,7 +80,11 @@ pub const Compiler = struct {
     line_counters: std.AutoHashMapUnmanaged(u32, *coverage.Counter) = .empty,
     /// The counter for each arm of what branches, by Prism `node_id`.
     branch_counters: std.AutoHashMapUnmanaged(u32, []coverage.Counter) = .empty,
+    /// Set instead of `line_counters` if `Coverage` only lists the lines that run.
+    oneshot_lines: ?struct { rt: *Runtime, file: *coverage.File, lines: line_coverage.Lines } = null,
     coverage_enabled: bool = false,
+    /// Set if `Coverage` counts calls to methods.
+    method_coverage: ?struct { rt: *Runtime, path: SymbolId } = null,
 
     /// The file being compiled
     file: source.FileId,
@@ -272,7 +277,7 @@ pub const Compiler = struct {
         cc.top_label = opts.top_label;
         cc.command_line_loop = opts.command_line.loop or opts.command_line.print;
         if (opts.coverage_for) |rt| {
-            cc.coverage_enabled = rt.shared.coverage.enabled.load(.acquire);
+            try cc.startCoverage(rt, path);
             if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser), .file)) |file| try cc.addCounters(rt, file, code, root_node);
         }
 
@@ -331,7 +336,7 @@ pub const Compiler = struct {
         cc.sealed = !rt.relaxed;
         cc.frozen_string_literal = rt.frozen_string_literal;
         cc.eval_binding = through_binding;
-        cc.coverage_enabled = rt.shared.coverage.enabled.load(.acquire);
+        try cc.startCoverage(rt, path);
         if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser) + line - 1, .eval)) |file| {
             if (counted) try cc.addCounters(rt, file, code, root_node);
         }
@@ -376,8 +381,15 @@ pub const Compiler = struct {
         return @as(i64, @intCast(c.pm_parser_line_offsets(parser).*.size)) - 1;
     }
 
+    fn startCoverage(cc: *Compiler, rt: *Runtime, path: []const u8) !void {
+        cc.coverage_enabled = rt.shared.coverage.enabled.load(.acquire);
+        // Even an `eval` that isn't covered can define a method in a file that is.
+        if (rt.shared.coverage.listing_methods.load(.acquire)) cc.method_coverage = .{ .rt = rt, .path = try rt.intern(path) };
+    }
+
     fn addCounters(cc: *Compiler, rt: *Runtime, file: *coverage.File, code: []const u8, root: *const c.pm_node_t) !void {
         if (file.modes.lines) try cc.countLines(file, root);
+        if (file.modes.oneshot_lines) cc.oneshot_lines = .{ .rt = rt, .file = file, .lines = try line_coverage.find(cc.allocator, cc.parser, root) };
         if (file.modes.branches) try cc.countBranches(rt, file, code, root);
     }
 
@@ -400,10 +412,34 @@ pub const Compiler = struct {
         }
     }
 
+    /// Counts the line `node` starts, if `Coverage` counts it there.
+    fn countLine(cc: *const Compiler, scope: *Scope, node: *const c.pm_node_t) !void {
+        const id = node.*.node_id;
+        if (cc.line_counters.get(id)) |counter| try countHit(scope, counter);
+        const on = cc.oneshot_lines orelse return;
+        const line = on.lines.by_node.get(id) orelse return;
+        const shot = try on.rt.shared.coverage.trackShot(on.rt, on.file, line) orelse return;
+        const index = comptime primitive.indexOf(&primitive.table, "rb_coverage_hit_once").?;
+        _ = try scope.pushInvokeBuiltin(index, "rb_coverage_hit_once", &.{try scope.pushLoadi(@intFromPtr(shot))});
+    }
+
     fn countHit(scope: *Scope, counter: *coverage.Counter) !void {
         const index = comptime primitive.indexOf(&primitive.table, "rb_coverage_hit").?;
         const address = try scope.pushLoadi(@intFromPtr(counter));
         _ = try scope.pushInvokeBuiltin(index, "rb_coverage_hit", &.{address});
+    }
+
+    /// Counts a call to `scope`, if `Coverage` counts methods and it can be the body of one.
+    fn countCall(cc: *const Compiler, scope: *Scope, node: *const c.pm_node_t) !void {
+        const on = cc.method_coverage orelse return;
+        switch (c.PM_NODE_TYPE(node)) {
+            c.PM_DEF_NODE, c.PM_BLOCK_NODE, c.PM_LAMBDA_NODE => {},
+            else => return,
+        }
+        const site = try on.rt.shared.coverage.methodSite(on.rt, on.path, .of(cc.parser, node)) orelse return;
+        scope.method_site = site;
+        const index = comptime primitive.indexOf(&primitive.table, "rb_coverage_call").?;
+        _ = try scope.pushInvokeBuiltin(index, "rb_coverage_call", &.{try scope.pushLoadi(@intFromPtr(site))});
     }
 
     /// Counts an arm of `node`, if `Coverage` counts its branches. `index` is the arm's
@@ -511,6 +547,7 @@ pub const Compiler = struct {
         self.sym_procs.deinit(allocator);
         self.sym_procs_set.deinit(allocator);
         self.line_counters.deinit(allocator);
+        if (self.oneshot_lines) |*on| on.lines.deinit(allocator);
         self.branch_counters.deinit(allocator);
         var finals = self.finals.keyIterator();
         while (finals.next()) |key| allocator.free(key.*);
@@ -590,7 +627,7 @@ pub const Compiler = struct {
         const saved_origin = scope.current_origin;
         defer scope.current_origin = saved_origin;
         if (scope.origins != null) scope.current_origin = try cc.originOf(node);
-        if (cc.line_counters.get(node.*.node_id)) |counter| try countHit(scope, counter);
+        try cc.countLine(scope, node);
 
         const opnd = switch (node.*.type) {
             c.PM_ALIAS_GLOBAL_VARIABLE_NODE => try cc.compileAliasGlobalVariableNode(scope, @ptrCast(@alignCast(node))),
@@ -3862,6 +3899,8 @@ pub const Compiler = struct {
 
         var overloads: Overloads = .{ .optionals = optionals.items, .positionals = opt_slots.len, .node = node };
         if (declared.shapes.len > 0 and overloads.copies(declared.shapes) <= max_overload_copies) {
+            // Each copy has its own defaults, so this can't wait for them.
+            try cc.countCall(scope, ast_node);
             const union_ret = scope.return_check;
             try cc.checkShapes(scope, declared.shapes, overloads);
             scope.return_check = union_ret;
@@ -3874,6 +3913,7 @@ pub const Compiler = struct {
         for (optionals.items) |o| try cc.compileOptionalBranch(scope, o.v, o.raw, o.passed, o.value);
 
         // Every parameter has its value by now, a default's included.
+        try cc.countCall(scope, ast_node);
         try cc.checkParams(scope, declared.params);
         if (declared.shapes.len > 0) {
             const done = try scope.newBlock();

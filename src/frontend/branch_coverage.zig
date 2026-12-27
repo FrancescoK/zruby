@@ -23,6 +23,16 @@ pub const Location = struct {
     first_column: u32,
     last_line: i32,
     last_column: u32,
+
+    pub fn of(parser: *const c.pm_parser_t, node: *const Node) Location {
+        return between(parser, node.location.start, node.location.start + node.location.length);
+    }
+
+    fn between(parser: *const c.pm_parser_t, start: u32, end: u32) Location {
+        const first = prism.lineColumnAt(parser, start);
+        const last = prism.lineColumnAt(parser, end);
+        return .{ .first_line = first.line, .first_column = first.column, .last_line = last.line, .last_column = last.column };
+    }
 };
 
 /// `name` is what the result calls it, such as `then`.
@@ -392,8 +402,6 @@ const Walker = struct {
     }
 
     fn between(self: *const Walker, start: u32, end: u32) Location {
-        const first = prism.lineColumnAt(self.parser, start);
-        const last = prism.lineColumnAt(self.parser, end);
-        return .{ .first_line = first.line, .first_column = first.column, .last_line = last.line, .last_column = last.column };
+        return .between(self.parser, start, end);
     }
 };
