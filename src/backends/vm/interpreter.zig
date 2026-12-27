@@ -2528,10 +2528,21 @@ pub const VM = struct {
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
                     if (evalFixnumBinOp(x.kind, lhs, rhs)) |res| {
-                        regs[lir.ret] = res;
-                        returnSaved(self.ec.stack, &sp, regs, x.saved);
+                        regs[if (x.saved & (1 << lir.ret) != 0) lir.ret_scratch else lir.ret] = res;
                         pc += 1;
                         continue :vm v.step(publish, pc);
+                    }
+                }
+                if (x.saved != 0) {
+                    if (sp + @popCount(x.saved) > self.ec.stack.len) {
+                        self.ec.sp = sp;
+                        try self.intoHandler(self.overflow(), cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    }
+                    var m = x.saved;
+                    while (m != 0) : (m &= m - 1) {
+                        self.ec.stack[sp] = regs[@ctz(m)];
+                        sp += 1;
                     }
                 }
                 regs[lir.arg(0)] = lhs;

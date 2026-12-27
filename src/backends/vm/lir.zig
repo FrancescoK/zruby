@@ -1405,7 +1405,6 @@ const LirAssembler = struct {
                     const lhs = try site.read(x.recv);
                     const rhs = try site.read(x.params[0]);
                     const saved = self.save_sets.get(insn.resolve().id);
-                    try self.emitPushRun(mem, saved);
                     try self.append(mem, insn, .{ .binop = .{ .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
                     try self.emitSavedResultTail(mem, insn, saved);
                 } else {
@@ -2221,6 +2220,7 @@ fn verify(insns: []const LirInsn) !void {
                 if (arg_depth < x.count + 1) return error.DropWithoutPush;
                 arg_depth -= x.count + 1;
             },
+            .binop => {},
             else => if (insn.savedMask() != 0) try popSurvivors(&pushed, insn.savedMask(), arg_depth),
         }
     }
@@ -2545,6 +2545,12 @@ const Checker = struct {
                         if (stack.items.len < x.count + 1) return error.DropWithoutPush;
                         stack.items.len -= x.count + 1;
                     },
+                    .binop => |x| {
+                        const lost = insn.clobbered() & ~x.saved;
+                        for (regs, 0..) |*r, i| {
+                            if ((lost >> @intCast(i)) & 1 != 0) r.* = .unknown;
+                        }
+                    },
                     else => {
                         const lost = insn.clobbered();
                         for (regs, 0..) |*r, i| {
@@ -2553,10 +2559,17 @@ const Checker = struct {
                     },
                 }
 
-                if (op.write) |w| regs[w.reg] = self.sym(w.orig);
-                if (insn.savedMask() != 0) {
-                    if (insn.savedMask() & (1 << ret) != 0) regs[ret_scratch] = regs[ret];
-                    try popRegs(stack, regs, insn.savedMask());
+                if (insn == .binop) {
+                    if (op.write) |w| {
+                        const dst = if (insn.binop.saved & (1 << ret) != 0) ret_scratch else w.reg;
+                        regs[dst] = self.sym(w.orig);
+                    }
+                } else {
+                    if (op.write) |w| regs[w.reg] = self.sym(w.orig);
+                    if (insn.savedMask() != 0) {
+                        if (insn.savedMask() & (1 << ret) != 0) regs[ret_scratch] = regs[ret];
+                        try popRegs(stack, regs, insn.savedMask());
+                    }
                 }
             },
         }
@@ -3900,7 +3913,7 @@ test "dump renders scratch registers, register sets, and branch targets" {
     const cfg = try function_mod.compileScope(allocator, "test",
         \\ a = 1
         \\ b = 2
-        \\ while a > 0
+        \\ while a.gt?(0)
         \\   t = a
         \\   a = b
         \\   b = t
