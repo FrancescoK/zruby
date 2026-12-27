@@ -545,10 +545,7 @@ const Lifter = struct {
         if (insn == .binop or insn == .cget or insn == .cset) {
             self.killRegisters(insn.clobbered() & ~insn.savedMask());
             const result = try self.build(insn, args);
-            if (roles.write) |reg| {
-                const dst: lir.Reg = if (insn.savedMask() & (1 << lir.ret) != 0) lir.ret_scratch else reg;
-                try self.write(b, dst, result orelse unreachable);
-            }
+            if (roles.write) |reg| try self.write(b, reg, result orelse unreachable);
             return;
         }
 

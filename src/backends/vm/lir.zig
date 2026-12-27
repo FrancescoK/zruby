@@ -305,8 +305,8 @@ pub const LirInsn = union(enum) {
     hset: Store,
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
-    cget: Fetch,
-    binop: struct { lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
+    cget: struct { dst: Reg, recv: Reg, key: Reg, saved: u16 = 0 },
+    binop: struct { dst: Reg, lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
     alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
     strivar: struct { recv: Reg, name: []const u8, src: Reg },
     ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
@@ -369,15 +369,20 @@ pub const LirInsn = union(enum) {
                 op.read(x.key);
                 op.writes(x.dst);
             },
-            .hget, .cget => |x| {
+            .hget => |x| {
                 op.read(x.recv);
                 op.read(x.key);
                 op.writes(ret);
             },
+            .cget => |x| {
+                op.read(x.recv);
+                op.read(x.key);
+                op.writes(x.dst);
+            },
             .binop => |x| {
                 op.read(x.lhs);
                 op.read(x.rhs);
-                op.writes(ret);
+                op.writes(x.dst);
             },
             .cset => |x| {
                 op.read(x.recv);
@@ -1028,8 +1033,9 @@ const LirAssembler = struct {
                 const key = try site.read(x.key);
 
                 const saved = self.save_sets.get(insn.resolve().id);
-                try self.append(mem, insn, .{ .cget = .{ .recv = recv, .key = key, .saved = @intCast(saved) } });
-                try self.emitSavedResultTail(mem, insn, saved);
+                const dst = self.lazyDst(insn, saved);
+                try self.append(mem, insn, .{ .cget = .{ .dst = dst, .recv = recv, .key = key, .saved = @intCast(saved) } });
+                try self.emitLazyResultTail(mem, insn, dst);
             },
             .cset => |x| {
                 const recv = try site.read(x.recv);
@@ -1403,8 +1409,9 @@ const LirAssembler = struct {
                     const lhs = try site.read(x.recv);
                     const rhs = try site.read(x.params[0]);
                     const saved = self.save_sets.get(insn.resolve().id);
-                    try self.append(mem, insn, .{ .binop = .{ .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
-                    try self.emitSavedResultTail(mem, insn, saved);
+                    const dst = self.lazyDst(insn, saved);
+                    try self.append(mem, insn, .{ .binop = .{ .dst = dst, .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
+                    try self.emitLazyResultTail(mem, insn, dst);
                 } else {
                     try self.emitCall(mem, insn, x);
                 }
@@ -1804,6 +1811,31 @@ const LirAssembler = struct {
                 try out.appendSpill(mem, .{ .strslot = .{ .slot = slot, .src = ret } });
                 try out.emitPopRun(mem, saved);
             },
+            .incoming => unreachable,
+        }
+    }
+
+    fn lazyDst(out: *LirAssembler, insn: *Insn, saved: regalloc.RegSet) Reg {
+        if (!resultLive(out.layout.intervals, insn.resolve().id)) {
+            return if (saved & (@as(regalloc.RegSet, 1) << ret) != 0) ret_scratch else ret;
+        }
+        return switch (out.layout.homeOf(insn)) {
+            .reg => |dst| dst,
+            .slot => if (saved & (@as(regalloc.RegSet, 1) << ret) != 0) ret_scratch else ret,
+            .incoming => unreachable,
+        };
+    }
+
+    fn emitLazyResultTail(
+        out: *LirAssembler,
+        mem: std.mem.Allocator,
+        insn: *Insn,
+        dst: Reg,
+    ) !void {
+        if (!resultLive(out.layout.intervals, insn.resolve().id)) return;
+        switch (out.layout.homeOf(insn)) {
+            .reg => {},
+            .slot => |slot| try out.appendSpill(mem, .{ .strslot = .{ .slot = slot, .src = dst } }),
             .incoming => unreachable,
         }
     }
@@ -2558,10 +2590,7 @@ const Checker = struct {
                 }
 
                 if (insn == .binop or insn == .cget or insn == .cset) {
-                    if (op.write) |w| {
-                        const dst = if (insn.savedMask() & (1 << ret) != 0) ret_scratch else w.reg;
-                        regs[dst] = self.sym(w.orig);
-                    }
+                    if (op.write) |w| regs[w.reg] = self.sym(w.orig);
                 } else {
                     if (op.write) |w| regs[w.reg] = self.sym(w.orig);
                     if (insn.savedMask() != 0) {
@@ -3191,13 +3220,22 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             try writeReg(x.key, w);
         },
-        .hget, .cget => |x| {
+        .hget => |x| {
+            try writeReg(x.recv, w);
+            try w.print(", ", .{});
+            try writeReg(x.key, w);
+        },
+        .cget => |x| {
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
             try writeReg(x.recv, w);
             try w.print(", ", .{});
             try writeReg(x.key, w);
         },
         .binop => |x| {
             try w.print("{s}, ", .{x.kind.methodName()});
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
             try writeReg(x.lhs, w);
             try w.print(", ", .{});
             try writeReg(x.rhs, w);
@@ -3480,7 +3518,7 @@ test "compile sequentializes a phi swap through parcopy_spare" {
         }
     }
     try std.testing.expectEqual(4, spare_uses);
-    try std.testing.expectEqual(8, movs);
+    try std.testing.expectEqual(7, movs);
 }
 
 test "compile splits a critical edge into a stub" {
