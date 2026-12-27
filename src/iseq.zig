@@ -16,6 +16,7 @@ const node_program = @import("node_program.zig");
 const symbol = @import("symbol.zig");
 const SymbolId = symbol.SymbolId;
 const ShapeId = @import("shape.zig").ShapeId;
+const RClass = @import("class.zig").RClass;
 
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
@@ -242,6 +243,136 @@ pub const RIvarCacheTable = struct {
     }
 };
 
+pub const RMethodCacheEntry = struct {
+    header: ObjectHeader,
+    recv_class: Value = Value.absent,
+    target: Value = Value.absent,
+    serial: u64,
+
+    pub fn init(rt: *Runtime, recv_class: Value, target: Value, serial: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const rc = scope.holdRef(recv_class);
+        const tgt = scope.holdRef(target);
+        const cell = try rt.heap.allocCell(@sizeOf(RMethodCacheEntry));
+        const obj: *RMethodCacheEntry = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .method_cache_entry } },
+            .serial = serial,
+        };
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.recv_class, rc.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
+        return Value.fromHeapPtr(obj);
+    }
+};
+
+pub const MethodCache = struct {
+    pub const width = 4;
+
+    entries: [width]Value = @splat(Value.absent),
+    hits: [width]u32 = @splat(0),
+    overflow_hits: u32 = 0,
+    _pad: u32 = 0,
+
+    comptime {
+        std.debug.assert(@alignOf(MethodCache) == 8);
+    }
+
+    pub inline fn lookup(self: *MethodCache, recv_class: Value) ?Value {
+        const serial = recv_class.cast(RClass).methodSerial();
+        inline for (0..width) |i| {
+            const ev = @atomicLoad(Value, &self.entries[i], .acquire);
+            if (ev == Value.absent) return null;
+            const e = ev.cast(RMethodCacheEntry);
+            if (e.recv_class == recv_class and e.serial == serial) {
+                self.recordHit(i);
+                return e.target;
+            }
+        }
+        return null;
+    }
+
+    /// Find an empty or stale slot without allocating. Returns `null` if all
+    /// slots hold live entries (megamorphic), bumping `overflow_hits`.
+    fn findInstallSlot(self: *MethodCache, recv_class: Value) ?usize {
+        var stale_slot: ?usize = null;
+        for (0..width) |i| {
+            const ev = @atomicLoad(Value, &self.entries[i], .acquire);
+            if (ev == Value.absent) return i;
+            const e = ev.cast(RMethodCacheEntry);
+            if (e.recv_class == recv_class) return i;
+            if (stale_slot == null and e.recv_class.cast(RClass).methodSerial() != e.serial) {
+                stale_slot = i;
+            }
+        }
+        if (stale_slot) |i| return i;
+        self.recordOverflow();
+        return null;
+    }
+
+    inline fn recordHit(self: *MethodCache, i: usize) void {
+        const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
+        @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
+    }
+
+    inline fn recordOverflow(self: *MethodCache) void {
+        const cur = @atomicLoad(u32, &self.overflow_hits, .monotonic);
+        @atomicStore(u32, &self.overflow_hits, cur +% 1, .monotonic);
+    }
+};
+
+pub const RMethodCacheTable = struct {
+    header: ObjectHeader,
+    len: u32,
+    _pad: u32 = 0,
+
+    comptime {
+        std.debug.assert(@sizeOf(RMethodCacheTable) % @alignOf(MethodCache) == 0);
+    }
+
+    pub fn init(mem: *Heap, len: usize) !Value {
+        const cell = try mem.allocCell(RMethodCacheTable.cellSize(len));
+        const obj: *RMethodCacheTable = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .method_cache_table } },
+            .len = @intCast(len),
+        };
+        @memset(obj.slots(), .{});
+        return Value.fromHeapPtr(obj);
+    }
+
+    pub fn cellSize(len: usize) usize {
+        return std.mem.alignForward(
+            usize,
+            @sizeOf(RMethodCacheTable) + len * @sizeOf(MethodCache),
+            @alignOf(RMethodCacheTable),
+        );
+    }
+
+    pub fn slots(self: *RMethodCacheTable) []MethodCache {
+        const bytes: [*]u8 = @ptrCast(self);
+        const items: [*]MethodCache = @ptrCast(@alignCast(bytes + @sizeOf(RMethodCacheTable)));
+        return items[0..self.len];
+    }
+
+    pub fn install(rt: *Runtime, table_in: Value, ci: usize, recv_class_in: Value, target_in: Value, serial: u64) void {
+        if (!table_in.isHeapObject()) return;
+        const rc_cls = recv_class_in.cast(RClass);
+        // Skip ordinary-object singleton classes so caches don't pin ephemeral objects;
+        // class/module metaclasses (`attached` is a Class/Module) are still cached.
+        if (rc_cls.attached.isHeapObject() and !rc_cls.attached.isClass() and !rc_cls.attached.isModule()) return;
+
+        const slot_idx = table_in.cast(RMethodCacheTable).slots()[ci].findInstallSlot(recv_class_in) orelse return;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const tbl = scope.holdRef(table_in);
+        const entry = RMethodCacheEntry.init(rt, recv_class_in, target_in, serial) catch return;
+        const cache = &tbl.get().cast(RMethodCacheTable).slots()[ci];
+        rt.heap.publishRef(tbl.get(), &cache.entries[slot_idx], entry);
+    }
+};
+
 // Function metadata.  Insns don't tell us any of this stuff, so we'll
 // store it in here.
 pub const Meta = struct {
@@ -287,6 +418,7 @@ pub const RISeq = extern struct {
     call_infos: Value = Value.absent,
     kw_names: Value = Value.absent,
     ivar_caches: Value = Value.absent,
+    method_caches: Value = Value.absent,
     /// Immediate return value for `.imm` leaf bodies (never a heap reference).
     leaf_val: Value = Value.absent,
     insn_len: usize,
@@ -418,6 +550,11 @@ pub const RISeq = extern struct {
             Value.absent
         else
             try RIvarCacheTable.init(rt.heap, meta.ivar_cache_len));
+        const call_info_len: usize = if (ci.get().isHeapObject()) ci.get().cast(ArrayBuffer).len else 0;
+        const mc_table = scope.holdRef(if (call_info_len == 0)
+            Value.absent
+        else
+            try RMethodCacheTable.init(rt.heap, call_info_len));
 
         const cell = try rt.heap.allocCell(RISeq.cellSize(
             words.len,
@@ -467,6 +604,7 @@ pub const RISeq = extern struct {
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.call_infos, ci.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.kw_names, kw.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.ivar_caches, ic_table.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.method_caches, mc_table.get());
         return obj;
     }
 
@@ -622,6 +760,11 @@ pub const RISeq = extern struct {
     pub inline fn ivarCaches(self: *RISeq) []IvarCache {
         if (!self.ivar_caches.isHeapObject()) return &.{};
         return self.ivar_caches.cast(RIvarCacheTable).slots();
+    }
+
+    pub inline fn methodCaches(self: *RISeq) []MethodCache {
+        if (!self.method_caches.isHeapObject()) return &.{};
+        return self.method_caches.cast(RMethodCacheTable).slots();
     }
 
     pub fn toValue(self: *RISeq) Value {

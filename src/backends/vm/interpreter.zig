@@ -101,6 +101,8 @@ const RException = @import("../../exception.zig").RException;
 const ArrayBuffer = @import("../../array.zig").ArrayBuffer;
 const RISeq = @import("../../iseq.zig").RISeq;
 const IvarCache = @import("../../iseq.zig").IvarCache;
+const MethodCache = @import("../../iseq.zig").MethodCache;
+const RMethodCacheTable = @import("../../iseq.zig").RMethodCacheTable;
 const CatchEntry = @import("../../iseq.zig").CatchEntry;
 const CallInfo = @import("../../iseq.zig").CallInfo;
 const RCallInfo = @import("../../iseq.zig").RCallInfo;
@@ -2468,12 +2470,12 @@ pub const VM = struct {
             },
             .cget => {
                 const x: Index = @bitCast(v.words[pc]);
-                const recv = regs[x.recv];
-                const key = regs[x.key];
-                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const mv = self.rt.findMethodWithCref(recv, CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]).name, frame_cref);
                 self.ec.sp = sp;
                 self.ec.fp = fp;
+                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+                const mv = lookupIndexMethod(self.rt, &v, x.ci, regs[x.recv], frame_cref);
+                const recv = regs[x.recv];
+                const key = regs[x.key];
                 const got = if (Runtime.isNativeEntry(mv, RArray.arrayAref))
                     RArray.arrayGet(self.rt, recv, key)
                 else if (Runtime.isNativeEntry(mv, RHash.aref))
@@ -2494,13 +2496,13 @@ pub const VM = struct {
             },
             .cset => {
                 const x: Index = @bitCast(v.words[pc]);
+                self.ec.sp = sp;
+                self.ec.fp = fp;
+                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
+                const mv = lookupIndexMethod(self.rt, &v, x.ci, regs[x.recv], frame_cref);
                 const recv = regs[x.recv];
                 const key = regs[x.key];
                 const value = regs[x.value];
-                const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const mv = self.rt.findMethodWithCref(recv, CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]).name, frame_cref);
-                self.ec.sp = sp;
-                self.ec.fp = fp;
                 const got = if (Runtime.isNativeEntry(mv, RArray.arraySet))
                     RArray.arraySet(self.rt, recv, key, value)
                 else if (Runtime.isNativeEntry(mv, RHash.hashAset))
@@ -3060,88 +3062,110 @@ pub const VM = struct {
 
                 var missing: ?SymbolId = null;
 
-                var mv = if (static_target) |m| static: {
-                    if (m.isNil()) {
-                        const err = self.rt.raiseNoMethod(regs[0], info.name);
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    }
-                    break :static m;
-                } else if (info.flags.is_super) sup: {
-                    var running = self.ec.stack[fp + frame_method];
-                    if (running.isLayout(.block)) running = running.cast(RBlock).home;
-                    if (!running.isLayout(.method)) {
-                        const err = self.rt.raiseSuperOutsideMethod();
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    }
+                const use_mc = static_target == null and !has_refs and !info.flags.is_super;
+                const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
+                const cached_target: ?Value = if (use_mc)
+                    v.iseq.methodCaches()[x.ci].lookup(mc_recv_class)
+                else
+                    null;
 
-                    const recv_class = self.rt.classOf(regs[0]);
-                    const start = self.rt.superStartInChain(recv_class, running) orelse {
-                        const err = self.rt.raiseSuperOutsideMethod();
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    };
-                    // Look up the original definition name in case the method was aliased.
-                    const rm = running.cast(RMethod);
-                    const id = rm.body().original_id;
-                    const found = if (self.rt.findInstanceMethodWithCref(start, id, frame_cref, rm.def)) |entry|
-                        if (entry.cast(RMethod).body().kind == .zsuper)
-                            self.rt.resolveZSuper(recv_class, entry)
-                        else
-                            entry
-                    else
-                        null;
-                    break :sup found orelse mm: {
-                        if (id != .method_missing) {
-                            if (self.rt.findMethodMissing(regs[0])) |m| {
-                                missing = id;
-                                break :mm m;
-                            }
-                        }
-                        const err = self.rt.raiseNoSuperMethod(regs[0], id);
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    };
-                } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
-                    missing = info.name;
-                    break :mm self.rt.findMethodMissing(regs[0]) orelse {
-                        const err = if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    };
-                };
+                var target: Value = undefined;
+                var def: *RMethodDef = undefined;
 
-                // Check visibility before resolving zsuper or checking arity.
-                if (static_target == null and missing == null and !info.flags.self_call) hidden: {
-                    const found = mv.cast(RMethod);
-                    switch (found.visibility) {
-                        .public => break :hidden,
-                        .private => {},
-                        .protected => if (self.ec.stack[fp + frame_self] != Value.absent and self.rt.isKindOf(self.ec.stack[fp + frame_self], found.owner)) break :hidden,
-                    }
-                    if (self.rt.findMethodMissing(regs[0])) |m| {
-                        missing = info.name;
-                        mv = m;
-                        break :hidden;
-                    }
-                    const err = self.rt.raiseHiddenMethod(regs[0], info.name, found.visibility);
-                    try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
-                }
-
-                // `target` is not rooted until pushed in a frame; paths that allocate reload it.
-                var target = mv;
-                var def = target.cast(RMethod).body();
-                if (static_target == null and def.kind == .zsuper) {
-                    target = self.rt.resolveZSuper(self.rt.classOf(regs[0]), mv) orelse {
-                        const err = self.rt.raiseNoMethod(regs[0], info.name);
-                        try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
-                    };
+                if (cached_target) |hit| {
+                    target = hit;
                     def = target.cast(RMethod).body();
+                } else {
+                    const pre_serial: u64 = if (use_mc) mc_recv_class.cast(RClass).methodSerial() else 0;
+                    var mv = if (static_target) |m| static: {
+                        if (m.isNil()) {
+                            const err = self.rt.raiseNoMethod(regs[0], info.name);
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        }
+                        break :static m;
+                    } else if (info.flags.is_super) sup: {
+                        var running = self.ec.stack[fp + frame_method];
+                        if (running.isLayout(.block)) running = running.cast(RBlock).home;
+                        if (!running.isLayout(.method)) {
+                            const err = self.rt.raiseSuperOutsideMethod();
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        }
+
+                        const recv_class = self.rt.classOf(regs[0]);
+                        const start = self.rt.superStartInChain(recv_class, running) orelse {
+                            const err = self.rt.raiseSuperOutsideMethod();
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        };
+                        // Look up the original definition name in case the method was aliased.
+                        const rm = running.cast(RMethod);
+                        const id = rm.body().original_id;
+                        const found = if (self.rt.findInstanceMethodWithCref(start, id, frame_cref, rm.def)) |entry|
+                            if (entry.cast(RMethod).body().kind == .zsuper)
+                                self.rt.resolveZSuper(recv_class, entry)
+                            else
+                                entry
+                        else
+                            null;
+                        break :sup found orelse mm: {
+                            if (id != .method_missing) {
+                                if (self.rt.findMethodMissing(regs[0])) |m| {
+                                    missing = id;
+                                    break :mm m;
+                                }
+                            }
+                            const err = self.rt.raiseNoSuperMethod(regs[0], id);
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        };
+                    } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
+                        missing = info.name;
+                        break :mm self.rt.findMethodMissing(regs[0]) orelse {
+                            const err = if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        };
+                    };
+
+                    // Check visibility before resolving zsuper or checking arity.
+                    if (static_target == null and missing == null and !info.flags.self_call) hidden: {
+                        const found = mv.cast(RMethod);
+                        switch (found.visibility) {
+                            .public => break :hidden,
+                            .private => {},
+                            .protected => if (self.ec.stack[fp + frame_self] != Value.absent and self.rt.isKindOf(self.ec.stack[fp + frame_self], found.owner)) break :hidden,
+                        }
+                        if (self.rt.findMethodMissing(regs[0])) |m| {
+                            missing = info.name;
+                            mv = m;
+                            break :hidden;
+                        }
+                        const err = self.rt.raiseHiddenMethod(regs[0], info.name, found.visibility);
+                        try self.intoHandler(err, cursor, entry_sp);
+                        continue :vm v.step(publish, pc);
+                    }
+
+                    const cacheable_vis = use_mc and missing == null and (info.flags.self_call or mv.cast(RMethod).visibility == .public);
+
+                    // `target` is not rooted until pushed in a frame; paths that allocate reload it.
+                    target = mv;
+                    def = target.cast(RMethod).body();
+                    if (static_target == null and def.kind == .zsuper) {
+                        target = self.rt.resolveZSuper(self.rt.classOf(regs[0]), mv) orelse {
+                            const err = self.rt.raiseNoMethod(regs[0], info.name);
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        };
+                        def = target.cast(RMethod).body();
+                    }
+                    if (x.op == .callfinal and static_target == null and missing == null and !has_refs) bindFinal(self.rt, &v, x, info.argc - 1, target);
+                    if (cacheable_vis) {
+                        target = installMethodCache(self.rt, &v, x.ci, mc_recv_class, target, pre_serial);
+                        def = target.cast(RMethod).body();
+                    }
                 }
-                if (x.op == .callfinal and static_target == null and missing == null and !has_refs) bindFinal(self.rt, &v, x, info.argc - 1, target);
 
                 if (def.leaf.kind != .none and missing == null and info.argc <= lir.max_args and
                     !info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat)
@@ -3198,6 +3222,22 @@ pub const VM = struct {
                         returnSaved(self.ec.stack, &sp, regs, x.saved);
                         v.reload();
                         pc += 1;
+                        continue :vm v.step(publish, pc);
+                    }
+                }
+
+                if (def.kind == .iseq and missing == null and info.argc <= lir.max_args and
+                    !info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat)
+                {
+                    const a = def.arity();
+                    if (a.required == info.argc - 1 and a.post == 0 and a.optional == 0 and !a.has_rest and
+                        !a.forwards and a.keywords() == 0 and !a.kw_rest and (!info.flags.has_block or !a.no_block))
+                    {
+                        const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                        self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
+                            try self.intoHandler(err, cursor, entry_sp);
+                            continue :vm v.step(publish, pc);
+                        };
                         continue :vm v.step(publish, pc);
                     }
                 }
@@ -4881,6 +4921,34 @@ const Views = struct {
         return v.opAt(pc);
     }
 };
+
+noinline fn installMethodCache(rt: *Runtime, v: *Views, ci: u16, recv_class: Value, target: Value, serial: u64) Value {
+    const scope = rt.newScope();
+    defer scope.release();
+    const held_target = scope.holdRef(target);
+    RMethodCacheTable.install(rt, v.iseq.method_caches, ci, recv_class, held_target.get(), serial);
+    v.reload();
+    return held_target.get();
+}
+
+inline fn lookupIndexMethod(rt: *Runtime, v: *Views, ci: u16, recv: Value, frame_cref: Value) ?Value {
+    const has_refs = frame_cref.isCref() and frame_cref.cast(RCRef).has_refinements;
+    if (!has_refs) {
+        const recv_class = rt.classOf(recv);
+        if (v.iseq.methodCaches()[ci].lookup(recv_class)) |hit| return hit;
+        return lookupIndexMethodMiss(rt, v, ci, recv, recv_class, frame_cref);
+    }
+    return rt.findMethodWithCref(recv, CallInfo.fromValue(v.iseq.callInfoSlice()[ci]).name, frame_cref);
+}
+
+noinline fn lookupIndexMethodMiss(rt: *Runtime, v: *Views, ci: u16, recv: Value, recv_class: Value, frame_cref: Value) ?Value {
+    const pre_serial = recv_class.cast(RClass).methodSerial();
+    const mv = rt.findMethodWithCref(recv, CallInfo.fromValue(v.iseq.callInfoSlice()[ci]).name, frame_cref) orelse return null;
+    if (mv.cast(RMethod).visibility == .public and mv.cast(RMethod).body().kind != .zsuper) {
+        return installMethodCache(rt, v, ci, recv_class, mv, pre_serial);
+    }
+    return mv;
+}
 
 inline fn readIvarCached(rt: *const Runtime, iseq: *RISeq, recv: Value, sym: u16, ic_idx: u16) Value {
     if (!recv.isHeapObject()) return Value.qnil;

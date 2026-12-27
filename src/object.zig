@@ -38,6 +38,8 @@ const RBlock = @import("method.zig").RBlock;
 const RISeq = @import("iseq.zig").RISeq;
 const RCallInfo = @import("iseq.zig").RCallInfo;
 const RIvarCacheTable = @import("iseq.zig").RIvarCacheTable;
+const RMethodCacheTable = @import("iseq.zig").RMethodCacheTable;
+const RMethodCacheEntry = @import("iseq.zig").RMethodCacheEntry;
 const RException = @import("exception.zig").RException;
 const RData = @import("data.zig").RData;
 const RStruct = @import("struct.zig").RStruct;
@@ -71,6 +73,8 @@ pub const Layout = enum(u8) {
     iseq,
     call_info,
     ivar_cache_table,
+    method_cache_table,
+    method_cache_entry,
     cref,
     block,
     object,
@@ -1733,6 +1737,8 @@ fn baseSizeOf(v: Value) usize {
         ),
         .call_info => RCallInfo.cellSize(v.cast(RCallInfo).kw_len),
         .ivar_cache_table => RIvarCacheTable.cellSize(v.cast(RIvarCacheTable).len),
+        .method_cache_table => RMethodCacheTable.cellSize(v.cast(RMethodCacheTable).len),
+        .method_cache_entry => @sizeOf(RMethodCacheEntry),
         // The hash handle is fixed-size; its entries/bins live in the store below.
         .hash => comptime blk: {
             // Every table with this layout answers to the one size.
@@ -2007,8 +2013,21 @@ fn forEachReferenceEx(
             if (iseq.call_infos.isHeapObject()) visit(ctx, &iseq.call_infos);
             if (iseq.kw_names.isHeapObject()) visit(ctx, &iseq.kw_names);
             if (iseq.ivar_caches.isHeapObject()) visit(ctx, &iseq.ivar_caches);
+            if (iseq.method_caches.isHeapObject()) visit(ctx, &iseq.method_caches);
         },
         .call_info, .ivar_cache_table => {},
+        .method_cache_table => {
+            for (v.cast(RMethodCacheTable).slots()) |*slot| {
+                for (&slot.entries) |*e| {
+                    if (e.isHeapObject()) visit(ctx, e);
+                }
+            }
+        },
+        .method_cache_entry => {
+            const e = v.cast(RMethodCacheEntry);
+            if (e.recv_class.isHeapObject()) visit(ctx, &e.recv_class);
+            if (e.target.isHeapObject()) visit(ctx, &e.target);
+        },
     }
 }
 
@@ -2066,7 +2085,7 @@ pub fn forEachWeakReference(
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),
