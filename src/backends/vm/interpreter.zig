@@ -3983,11 +3983,13 @@ pub const VM = struct {
             },
             .call, .callstatic, .callfinal => {
                 const x: Call = @bitCast(word);
-                const site_val = v.iseq.callInfoSlice()[x.ci];
+                const site_val = v.iseq.callInfoAt(x.ci);
                 const info = CallInfo.fromValue(site_val);
                 const frame_cref = method_mod.codeCref(self.ec.stack[fp + frame_method]);
-                const has_refs = frame_cref.isCref() and frame_cref.cast(RCRef).has_refinements;
+                std.debug.assert(frame_cref == .qnil or frame_cref.isCref());
+                const has_refs = frame_cref != .qnil and frame_cref.cast(RCRef).has_refinements;
                 const static_target: ?Value = if (!has_refs and (x.op == .callstatic or x.op == .callfinal)) blk: {
+                    @branchHint(.cold);
                     // `.callstatic` pairs are linked once before publication and never shared
                     // with `.callfinal`, so only `.callfinal` needs an acquire load.
                     const cached = if (x.op == .callfinal)
@@ -4023,8 +4025,6 @@ pub const VM = struct {
                     continue :vm opOf(word);
                 };
 
-                var missing: ?SymbolId = null;
-
                 const use_mc = static_target == null and !has_refs and !info.flags.is_super;
                 const mc_recv_class = if (use_mc) self.rt.classOf(regs[0]) else Value.absent;
                 const cached_target: ?Value = if (use_mc)
@@ -4046,136 +4046,149 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     };
                     if (resolved.reloaded) v.reload(self.ec.stack[fp + frame_method]);
+                    if (resolved.missing != null) {
+                        const st = self.callSlow(word, x, info, resolved.target, resolved.missing, fp, sp, pc) catch |err| {
+                            try self.intoHandler(err, cursor, entry_sp);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        };
+                        fp = st.fp;
+                        sp = st.sp;
+                        pc = st.pc;
+                        v.reload(self.ec.stack[fp + frame_method]);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
+                    }
                     target = resolved.target;
-                    missing = resolved.missing;
                     def = target.cast(RMethod).body();
                 }
 
-                if (missing == null and info.argc <= lir.max_args and
+                if (info.argc <= lir.max_args and
                     !info.flags.has_forward and !info.flags.has_splat and !info.flags.has_kw and !info.flags.has_kwsplat)
                 {
-                    switch (def.kind) {
-                        .iseq => {
-                            const given: usize = info.argc - 1;
-                            if (def.leaf.kind != .none and given >= def.leaf_min and given <= def.leaf_max) {
-                                regs[lir.ret] = switch (def.leaf.kind) {
-                                    .constant => def.leaf_val,
-                                    .self_ => regs[0],
-                                    .param => regs[def.leaf.param],
-                                    .none => unreachable,
-                                };
-                                returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
-                                pc += 1;
+                    if (def.kind == .iseq) {
+                        const given: usize = info.argc - 1;
+                        if (def.leaf.kind != .none and given >= def.leaf_min and given <= def.leaf_max) {
+                            regs[lir.ret] = switch (def.leaf.kind) {
+                                .constant => def.leaf_val,
+                                .self_ => regs[0],
+                                .param => regs[def.leaf.param],
+                                .none => unreachable,
+                            };
+                            returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
+                            pc += 1;
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
+                        if (def._arity >= 0 and given == @as(usize, @intCast(def._arity))) {
+                            const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                            self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
+                                try self.intoHandler(err, cursor, entry_sp);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
+                            };
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
+                    } else if (def.kind == .native) {
+                        const given: usize = info.argc - 1;
+                        const arity_ok = if (def._arity >= 0)
+                            given == @as(usize, @intCast(def._arity))
+                        else
+                            given >= @as(usize, @intCast(-def._arity - 1));
+                        if (arity_ok) {
+                            if (sp + frame_header_len > self.ec.stack.len) {
+                                self.ec.sp = sp;
+                                try self.intoHandler(self.overflow(), cursor, entry_sp);
                                 word = v.fetch(publish, pc);
                                 continue :vm opOf(word);
                             }
-                            if (def._arity >= 0 and given == @as(usize, @intCast(def._arity))) {
-                                const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
-                                self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
-                                    try self.intoHandler(err, cursor, entry_sp);
-                                    word = v.fetch(publish, pc);
-                                    continue :vm opOf(word);
-                                };
+                            self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(fp));
+                            self.ec.stack[sp + frame_ret_pc] = (FrameCall{ .pc = @intCast(pc + 1), .argc = info.argc }).toValue();
+                            self.ec.stack[sp + frame_method] = target;
+                            self.ec.stack[sp + frame_block] = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                            self.ec.stack[sp + frame_env] = Value.fromInt(@intCast(sp + frame_header_len));
+                            self.ec.stack[sp + frame_self] = regs[lir.arg(0)];
+                            const nfp = sp;
+                            self.ec.fp = nfp;
+                            self.ec.sp = nfp + frame_header_len;
+                            self.ec.passed_block = self.ec.stack[nfp + frame_block];
+
+                            const func: NativeFn = @ptrFromInt(def.func());
+                            const result = func(self.rt, regs[0], regs[1..info.argc]) catch |err| {
+                                self.ec.fp = fp;
+                                self.ec.sp = sp;
+                                try self.intoHandler(err, cursor, entry_sp);
                                 word = v.fetch(publish, pc);
                                 continue :vm opOf(word);
-                            }
-                        },
-                        .native => {
-                            const given: usize = info.argc - 1;
-                            const arity_ok = if (def._arity >= 0)
-                                given == @as(usize, @intCast(def._arity))
-                            else
-                                given >= @as(usize, @intCast(-def._arity - 1));
-                            if (arity_ok) {
-                                if (sp + frame_header_len > self.ec.stack.len) {
-                                    self.ec.sp = sp;
-                                    try self.intoHandler(self.overflow(), cursor, entry_sp);
+                            };
+                            self.ec.fp = fp;
+                            self.ec.sp = sp;
+                            regs[lir.ret] = result;
+                            v.reload(self.ec.stack[fp + frame_method]);
+                            returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
+                            pc += 1;
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
+                    } else {
+                        @branchHint(.cold);
+                        switch (def.kind) {
+                            .block_call => {
+                                const blk = regs[lir.arg(0)];
+                                const b = blk.cast(RBlock);
+                                const iseq = b.iseq.cast(RISeq);
+                                const given: usize = info.argc - 1;
+                                if (isSimpleBlockCall(iseq.arity, b.isLambda(), given)) {
+                                    if (iseq.leaf.kind != .none) {
+                                        regs[lir.ret] = leafBlockValue(iseq, b, regs);
+                                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
+                                        pc += 1;
+                                        word = v.fetch(publish, pc);
+                                        continue :vm opOf(word);
+                                    }
+                                    const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
+                                    self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, blk, passed_blk, cursor) catch |err| {
+                                        try self.intoHandler(err, cursor, entry_sp);
+                                        word = v.fetch(publish, pc);
+                                        continue :vm opOf(word);
+                                    };
+                                    regs[lir.arg(0)] = b.self;
                                     word = v.fetch(publish, pc);
                                     continue :vm opOf(word);
                                 }
-                                self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(fp));
-                                self.ec.stack[sp + frame_ret_pc] = (FrameCall{ .pc = @intCast(pc + 1), .argc = info.argc }).toValue();
-                                self.ec.stack[sp + frame_method] = target;
-                                self.ec.stack[sp + frame_block] = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
-                                self.ec.stack[sp + frame_env] = Value.fromInt(@intCast(sp + frame_header_len));
-                                self.ec.stack[sp + frame_self] = regs[lir.arg(0)];
-                                const nfp = sp;
-                                self.ec.fp = nfp;
-                                self.ec.sp = nfp + frame_header_len;
-                                self.ec.passed_block = self.ec.stack[nfp + frame_block];
-
-                                const func: NativeFn = @ptrFromInt(def.func());
-                                const result = func(self.rt, regs[0], regs[1..info.argc]) catch |err| {
-                                    self.ec.fp = fp;
-                                    self.ec.sp = sp;
-                                    try self.intoHandler(err, cursor, entry_sp);
-                                    word = v.fetch(publish, pc);
-                                    continue :vm opOf(word);
-                                };
-                                self.ec.fp = fp;
-                                self.ec.sp = sp;
-                                regs[lir.ret] = result;
-                                v.reload(self.ec.stack[fp + frame_method]);
-                                returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
-                                pc += 1;
-                                word = v.fetch(publish, pc);
-                                continue :vm opOf(word);
-                            }
-                        },
-                        .block_call => {
-                            const blk = regs[lir.arg(0)];
-                            const b = blk.cast(RBlock);
-                            const iseq = b.iseq.cast(RISeq);
-                            const given: usize = info.argc - 1;
-                            if (isSimpleBlockCall(iseq.arity, b.isLambda(), given)) {
-                                if (iseq.leaf.kind != .none) {
-                                    regs[lir.ret] = leafBlockValue(iseq, b, regs);
+                            },
+                            .ivar_get => if (info.argc == 1) {
+                                const recv = regs[lir.arg(0)];
+                                const val = recv.readIvarInternal(self.rt, def.ivar());
+                                if (!self.rt.ivarReadNeedsCheck(recv, val)) {
+                                    regs[lir.ret] = val;
                                     returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                                     pc += 1;
                                     word = v.fetch(publish, pc);
                                     continue :vm opOf(word);
                                 }
-                                const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
-                                self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, blk, passed_blk, cursor) catch |err| {
+                            },
+                            .ivar_set => if (info.argc == 2) {
+                                self.ec.sp = sp;
+                                regs[lir.arg(0)].writeIvar(self.rt, def.ivar(), regs[lir.arg(1)]) catch |err| {
                                     try self.intoHandler(err, cursor, entry_sp);
                                     word = v.fetch(publish, pc);
                                     continue :vm opOf(word);
                                 };
-                                regs[lir.arg(0)] = b.self;
-                                word = v.fetch(publish, pc);
-                                continue :vm opOf(word);
-                            }
-                        },
-                        .ivar_get => if (info.argc == 1) {
-                            const recv = regs[lir.arg(0)];
-                            const val = recv.readIvarInternal(self.rt, def.ivar());
-                            if (!self.rt.ivarReadNeedsCheck(recv, val)) {
-                                regs[lir.ret] = val;
+                                v.reload(self.ec.stack[fp + frame_method]);
+                                regs[lir.ret] = regs[lir.arg(1)];
                                 returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                                 pc += 1;
                                 word = v.fetch(publish, pc);
                                 continue :vm opOf(word);
-                            }
-                        },
-                        .ivar_set => if (info.argc == 2) {
-                            self.ec.sp = sp;
-                            regs[lir.arg(0)].writeIvar(self.rt, def.ivar(), regs[lir.arg(1)]) catch |err| {
-                                try self.intoHandler(err, cursor, entry_sp);
-                                word = v.fetch(publish, pc);
-                                continue :vm opOf(word);
-                            };
-                            v.reload(self.ec.stack[fp + frame_method]);
-                            regs[lir.ret] = regs[lir.arg(1)];
-                            returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
-                            pc += 1;
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        },
-                        else => {},
+                            },
+                            else => {},
+                        }
                     }
                 }
 
-                const st = self.callSlow(word, x, info, target, missing, fp, sp, pc) catch |err| {
+                const st = self.callSlow(word, x, info, target, null, fp, sp, pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);

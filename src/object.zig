@@ -2036,7 +2036,8 @@ fn forEachReferenceEx(
         .call_info, .ivar_cache_table => {},
         .method_cache_table => {
             for (v.cast(RMethodCacheTable).slots()) |*slot| {
-                for (&slot.entries) |*e| {
+                if (slot.entry0.isHeapObject()) visit(ctx, &slot.entry0);
+                for (&slot.entries_poly) |*e| {
                     if (e.isHeapObject()) visit(ctx, e);
                 }
             }
