@@ -2380,18 +2380,20 @@ pub const VM = struct {
         var pc: usize = start_pc;
         const cursor: Cursor = .{ .fp = &fp, .pc = &pc, .base = &base, .sp = &sp, .v = &v };
 
-        return vm: switch (v.step(publish, pc)) {
+        var word = v.fetch(publish, pc);
+        return vm: switch (opOf(word)) {
             .alen => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 const ary = regs[x.src];
                 std.debug.assert(ary.isArray());
 
                 regs[x.dst] = try RArray.arrayLength(self.rt, ary);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .alias => {
-                const x: Alias = @bitCast(v.words[pc]);
+                const x: Alias = @bitCast(word);
                 self.ec.sp = sp;
                 const scope = self.rt.newScope();
                 defer scope.release();
@@ -2407,18 +2409,21 @@ pub const VM = struct {
                 // raises, and a raise that skips the rescue table is uncatchable.
                 const alias_target = cr.get().cast(RCRef).definitionTarget(self.rt) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 self.rt.aliasMethodWithLock(alias_target, new_v.get().toSymbolId(), old_v.get().toSymbolId(), x.lock) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .aset => {
-                const x: Aset = @bitCast(v.words[pc]);
+                const x: Aset = @bitCast(word);
                 std.debug.assert(regs[x.recv].isArray());
                 // Storing past the end grows the array, which allocates: publish `sp`,
                 // and hold the array and value across it (they may move).
@@ -2430,10 +2435,11 @@ pub const VM = struct {
                 _ = try a.ptr().put(self.rt, regs[x.key], val.get());
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .hset => {
-                const x: Aset = @bitCast(v.words[pc]);
+                const x: Aset = @bitCast(word);
                 std.debug.assert(regs[x.recv].isHash());
                 // Setting a key can grow the table, which allocates: the same holds
                 // as `aset`, the way `Hash#[]=` does.
@@ -2445,25 +2451,28 @@ pub const VM = struct {
                 try h.ptr().put(self.rt, regs[x.key], val.get());
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .hget => {
-                const x: Hget = @bitCast(v.words[pc]);
+                const x: Hget = @bitCast(word);
                 std.debug.assert(regs[x.recv].isHash());
                 self.ec.sp = sp;
                 self.ec.fp = fp;
                 const result = RHash.aref(self.rt, regs[x.recv], regs[x.key]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[lir.ret] = result;
                 returnSaved(self.ec.stack, &sp, regs, x.saved);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .cget => {
-                const x: Index = @bitCast(v.words[pc]);
+                const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
                 if (k0.isFixnum() and !self.rt.relaxed) {
@@ -2474,7 +2483,8 @@ pub const VM = struct {
                             const u_idx: usize = @intCast(idx);
                             regs[x.value] = if (u_idx < slice.len) slice[u_idx] else Value.qnil;
                             pc += 1;
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                     } else if (r0.isFixnum()) {
                         const bit_idx = k0.toInt();
@@ -2482,14 +2492,16 @@ pub const VM = struct {
                         regs[x.value] =
                             Value.fromInt(if (bit_idx < 0) 0 else if (bit_idx >= 63) @intFromBool(n < 0) else (n >> @as(u6, @intCast(bit_idx))) & 1);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 if (x.saved != 0) {
                     if (sp + @popCount(x.saved) > self.ec.stack.len) {
                         self.ec.sp = sp;
                         try self.intoHandler(self.overflow(), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     var m = x.saved;
                     while (m != 0) : (m &= m - 1) {
@@ -2520,15 +2532,17 @@ pub const VM = struct {
                 };
                 regs[lir.ret] = got catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
-                returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .cset => {
-                const x: Index = @bitCast(v.words[pc]);
+                const x: Index = @bitCast(word);
                 const r0 = regs[x.recv];
                 const k0 = regs[x.key];
                 const v0 = regs[x.value];
@@ -2541,7 +2555,8 @@ pub const VM = struct {
                         if (u_idx < slice.len) {
                             self.rt.heap.writeRef(ary.buf, &slice[u_idx], v0);
                             pc += 1;
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                     }
                 }
@@ -2549,7 +2564,8 @@ pub const VM = struct {
                     if (sp + @popCount(x.saved) > self.ec.stack.len) {
                         self.ec.sp = sp;
                         try self.intoHandler(self.overflow(), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     var m = x.saved;
                     while (m != 0) : (m &= m - 1) {
@@ -2582,29 +2598,33 @@ pub const VM = struct {
                 };
                 regs[lir.ret] = got catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 returnSaved(self.ec.stack, &sp, regs, x.saved);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .binop => {
-                const x: BinOp = @bitCast(v.words[pc]);
+                const x: BinOp = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
                     if (evalFixnumBinOp(x.kind, lhs, rhs)) |res| {
                         regs[x.dst] = res;
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 if (x.saved != 0) {
                     if (sp + @popCount(x.saved) > self.ec.stack.len) {
                         self.ec.sp = sp;
                         try self.intoHandler(self.overflow(), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     var m = x.saved;
                     while (m != 0) : (m &= m - 1) {
@@ -2617,38 +2637,43 @@ pub const VM = struct {
                 continue :vm .call;
             },
             .aget => {
-                const x: Aget = @bitCast(v.words[pc]);
+                const x: Aget = @bitCast(word);
                 const ary = regs[x.recv];
                 std.debug.assert(ary.isArray());
 
                 regs[x.dst] = ary.cast(RArray).get(regs[x.key].toInt()) catch |err| {
                     self.ec.sp = sp;
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .mov => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 regs[x.dst] = regs[x.src];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .tst => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 regs[x.dst] = Value.fromBool(regs[x.src].isTruthy());
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .eql => {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 regs[x.dst] = Value.fromBool(regs[x.lhs] == regs[x.rhs]);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .gte => {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
@@ -2660,10 +2685,11 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .lt else false);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .gt => {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
@@ -2675,10 +2701,11 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .gt else false);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .lte => {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
@@ -2690,10 +2717,11 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(if (order) |o| o != .gt else false);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .lt => {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if (lhs.isFixnum() and rhs.isFixnum()) {
@@ -2705,16 +2733,18 @@ pub const VM = struct {
                     regs[x.dst] = Value.fromBool(if (order) |o| o == .lt else false);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .not => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 regs[x.dst] = Value.fromBool(!regs[x.src].isTruthy());
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .intern => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 const src = regs[x.src];
                 std.debug.assert(src.isString());
                 self.ec.sp = sp;
@@ -2722,10 +2752,11 @@ pub const VM = struct {
                 v.reload();
                 regs[x.dst] = sym.toValue();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .allocate => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 const src = regs[x.src];
                 std.debug.assert(src.isClass());
                 const cls = src.cast(RClass);
@@ -2736,51 +2767,58 @@ pub const VM = struct {
                         regs[x.dst] = object.RObject.initCell(words, room, src);
                         v.syncAlloc();
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 self.ec.sp = sp;
                 self.ec.fp = fp;
                 regs[x.dst] = alloc(self.rt, src) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .istype => {
-                const x: IsType = @bitCast(v.words[pc]);
+                const x: IsType = @bitCast(word);
                 const src = regs[x.src];
                 regs[x.dst] = Value.fromBool(object.TypeSet.atomIn(src, x.types) or
                     (x.class != IsType.no_class and self.rt.isKindOf(src, regs[x.class])));
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .bindtype => {
-                const x: BindType = @bitCast(v.words[pc]);
+                const x: BindType = @bitCast(word);
                 self.ec.sp = sp;
                 const class = if (x.class == BindType.no_class) null else regs[x.class];
                 shape_mod.bindType(self.rt, regs[x.obj], class, x.atoms, x.index, x.count) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .isbuiltin => {
-                const x: IsBuiltin = @bitCast(v.words[pc]);
+                const x: IsBuiltin = @bitCast(word);
                 const owner = switch (x.owner) {
                     .Class => self.rt.cClass,
                 };
                 const found = self.rt.findMethod(regs[x.recv], v.iseq.symbolIds()[x.sym]);
                 regs[x.dst] = Value.fromBool(if (found) |m| m.cast(RMethod).builtin and m.cast(RMethod).owner == owner else false);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .checktype => {
-                const x: CheckType = @bitCast(v.words[pc]);
+                const x: CheckType = @bitCast(word);
                 const src = regs[x.src];
                 // A value whose layout has no atom is in no set, so it misses.
                 if (!object.TypeSet.atomIn(src, x.types)) {
@@ -2794,38 +2832,44 @@ pub const VM = struct {
                             coerceTargetName(x.types),
                         });
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 regs[x.dst] = src;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .checkcmp => {
-                const x: CheckCmp = @bitCast(v.words[pc]);
+                const x: CheckCmp = @bitCast(word);
                 const src = regs[x.src];
                 if (src.isNil()) {
                     self.ec.sp = sp;
                     try self.intoHandler(compar.cmperr(self.rt, regs[x.lhs], regs[x.rhs]), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 regs[x.dst] = src;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .checkenc => {
-                const x: CheckEnc = @bitCast(v.words[pc]);
+                const x: CheckEnc = @bitCast(word);
                 const src = regs[x.src];
                 if (encoding.compatible(src, regs[x.other]) == null) {
                     self.ec.sp = sp;
                     try self.intoHandler(encoding.raiseIncompatible(self.rt, src, regs[x.other]), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 regs[x.dst] = src;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .checkdecl => {
-                const x: CheckDecl = @bitCast(v.words[pc]);
+                const x: CheckDecl = @bitCast(word);
                 const src = regs[x.src];
                 const class = if (x.class == CheckDecl.no_class) null else regs[x.class];
                 const bound_type = if (x.bound_type == CheckDecl.no_class) null else regs[x.bound_type];
@@ -2835,14 +2879,16 @@ pub const VM = struct {
                 if (!unbound and !self.rt.fitsDeclared(src, x.types, class) and !(arg != null and shape_mod.fitsBoundType(self.rt, src, arg.?))) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.declaredMismatch(src, x.types, class, arg, fp, pc), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 regs[x.dst] = src;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             inline .add, .sub, .mul, .div => |op| {
-                const x: Eql = @bitCast(v.words[pc]);
+                const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 std.debug.assert(lhs.isInteger() and rhs.isInteger());
@@ -2859,7 +2905,8 @@ pub const VM = struct {
                     if (n) |int| if (int >= Value.FIXNUM_MIN and int <= Value.FIXNUM_MAX) {
                         regs[x.dst] = Value.fromInt(@intCast(int));
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 }
                 // A Bignum on either side or out, or a zero divisor: the native's way.
@@ -2874,32 +2921,36 @@ pub const VM = struct {
                 };
                 const result = native(self.rt, lhs, rhs) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[x.dst] = result;
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .fixsign => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 const src = regs[x.src];
                 std.debug.assert(src.isFixnum());
                 regs[x.dst] = Value.fromInt(std.math.sign(src.toInt()));
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .satadd => {
-                const x: SatAdd = @bitCast(v.words[pc]);
+                const x: SatAdd = @bitCast(word);
                 const src = regs[x.src];
                 std.debug.assert(src.isFixnum());
                 const sum = src.toInt() + @as(i64, x.imm);
                 regs[x.dst] = Value.fromInt(std.math.clamp(sum, Value.FIXNUM_MIN, Value.FIXNUM_MAX));
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .newhash => {
-                const x: NewHash = @bitCast(v.words[pc]);
+                const x: NewHash = @bitCast(word);
                 // Allocates, so publish `sp` first and reload the cached views
                 // after. `size` is the literal's pair count, used to pre-size the table.
                 self.ec.sp = sp;
@@ -2907,10 +2958,11 @@ pub const VM = struct {
                 regs[x.dst] = try self.rt.newHash(cap);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .newarray => {
-                const x: NewArray = @bitCast(v.words[pc]);
+                const x: NewArray = @bitCast(word);
                 // Allocates, so publish `sp` first and reload the cached views
                 // after. `size` is the literal's pair count, used to pre-size the table.
                 self.ec.sp = sp;
@@ -2918,10 +2970,11 @@ pub const VM = struct {
                 regs[x.dst] = try self.rt.newArray(cap);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .newrange => {
-                const x: NewRange = @bitCast(v.words[pc]);
+                const x: NewRange = @bitCast(word);
                 // Operands read before the allocation, which can move the heap.
                 self.ec.sp = sp;
                 const begin = regs[x.begin];
@@ -2929,64 +2982,74 @@ pub const VM = struct {
                 regs[x.dst] = try self.rt.newRange(begin, end, x.exclude != 0);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrslot => {
-                const x: Load = @bitCast(v.words[pc]);
+                const x: Load = @bitCast(word);
                 regs[x.dst] = self.ec.stack[base + x.slot];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strslot => {
-                const x: Store = @bitCast(v.words[pc]);
+                const x: Store = @bitCast(word);
                 self.ec.stack[base + x.slot] = regs[x.src];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrcref => {
-                const x: CrefLoad = @bitCast(v.words[pc]);
+                const x: CrefLoad = @bitCast(word);
                 regs[x.dst] = method_mod.codeCref(self.ec.stack[fp + frame_method]);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrself => {
-                const x: CrefLoad = @bitCast(v.words[pc]);
+                const x: CrefLoad = @bitCast(word);
                 regs[x.dst] = self.ec.stack[fp + frame_self];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrfrozencore => {
-                const x: CrefLoad = @bitCast(v.words[pc]);
+                const x: CrefLoad = @bitCast(word);
                 regs[x.dst] = self.rt.frozen_core;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrrootcbase => {
-                const x: CrefLoad = @bitCast(v.words[pc]);
+                const x: CrefLoad = @bitCast(word);
                 regs[x.dst] = self.rt.cObject;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrblock => {
-                const x: BlockLoad = @bitCast(v.words[pc]);
+                const x: BlockLoad = @bitCast(word);
                 regs[x.dst] = if (x.maybe_bmethod == 1) self.yieldBlock(fp) else self.ec.stack[fp + frame_block];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrimm => {
-                const x: Const = @bitCast(v.words[pc]);
+                const x: Const = @bitCast(word);
                 regs[x.dst] = v.iseq.constSlice()[x.k];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldri => {
-                const x: LoadImm = @bitCast(v.words[pc]);
+                const x: LoadImm = @bitCast(word);
                 regs[x.dst] = x.value();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .dup => {
-                const x: Dup = @bitCast(v.words[pc]);
+                const x: Dup = @bitCast(word);
                 self.ec.sp = sp;
                 regs[x.dst] = switch (x.layout) {
                     .string => try self.rt.dupString(regs[x.src]),
@@ -2995,24 +3058,27 @@ pub const VM = struct {
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .toregexp => {
-                const x: ToRegexp = @bitCast(v.words[pc]);
+                const x: ToRegexp = @bitCast(word);
                 self.ec.sp = sp;
                 // Through `intoHandler`: a pattern Onigmo rejects is a `RegexpError`
                 // a `rescue` around the literal can catch.
                 const enc: ?encoding.Enc = if (x.enc == 0) null else @fromBackingInt(@intCast(x.enc - 1));
                 regs[x.dst] = buildRegexp(self.rt, regs[x.src], x.options, enc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .anytostring => {
-                const x: AnyToString = @bitCast(v.words[pc]);
+                const x: AnyToString = @bitCast(word);
                 if (regs[x.str].isString()) {
                     regs[x.dst] = regs[x.str];
                 } else {
@@ -3023,68 +3089,79 @@ pub const VM = struct {
                     v.reload();
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .concatstring => {
-                const x: ConcatString = @bitCast(v.words[pc]);
+                const x: ConcatString = @bitCast(word);
                 self.ec.sp = sp;
                 regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs]);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrsym => {
-                const x: Sym = @bitCast(v.words[pc]);
+                const x: Sym = @bitCast(word);
                 regs[x.dst] = Value.fromSymbolId(v.iseq.symbolIds()[x.sym]);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrconst => {
-                const x: GetConstant = @bitCast(v.words[pc]);
+                const x: GetConstant = @bitCast(word);
                 self.ec.sp = sp;
                 regs[x.dst] = self.rt.constLookup(regs[x.owner], v.iseq.symbolIds()[x.sym], pc) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strconst => {
-                const x: SetConstant = @bitCast(v.words[pc]);
+                const x: SetConstant = @bitCast(word);
                 self.ec.sp = sp;
                 const setter: Runtime.ConstSetter = if (x.line == 0) .statement else .{ .at = .{ .path = v.iseq.origin_path, .line = x.line } };
                 self.rt.constAssign(regs[x.owner], v.iseq.symbolIds()[x.sym], regs[x.src], pc, setter) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrcbase => {
-                const x: CbaseGet = @bitCast(v.words[pc]);
+                const x: CbaseGet = @bitCast(word);
                 regs[x.dst] = regs[x.cref].cast(RCRef).lexical().crefClass();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .defined => {
-                const x: Defined = @bitCast(v.words[pc]);
+                const x: Defined = @bitCast(word);
                 self.ec.sp = sp;
                 regs[x.dst] = definedValue(self.rt, x.kind, regs[x.on], regs[x.caller], v.iseq.symbolIds()[x.sym], self.ec.stack[fp + frame_method]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .pushregs => {
-                const x: RegMask = @bitCast(v.words[pc]);
+                const x: RegMask = @bitCast(word);
                 if (sp + @popCount(x.mask) > self.ec.stack.len) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.overflow(), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 var m = x.mask;
                 while (m != 0) : (m &= m - 1) {
@@ -3092,30 +3169,34 @@ pub const VM = struct {
                     sp += 1;
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .popregs => {
-                const x: RegMask = @bitCast(v.words[pc]);
+                const x: RegMask = @bitCast(word);
                 restoreRegs(self.ec.stack, &sp, regs, x.mask);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .invokebuiltin => {
-                const x: InvokeBuiltin = @bitCast(v.words[pc]);
+                const x: InvokeBuiltin = @bitCast(word);
                 self.ec.sp = sp;
                 self.ec.fp = fp;
                 const result = primitive.table[x.index].func(self.rt, regs[0..x.argc]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[lir.ret] = result;
                 returnSaved(self.ec.stack, &sp, regs, x.saved);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .call, .callstatic, .callfinal => {
-                const x: Call = @bitCast(v.words[pc]);
+                const x: Call = @bitCast(word);
                 const site_val = v.iseq.callInfoSlice()[x.ci];
                 var info = CallInfo.fromValue(site_val);
                 // Unlinked slots still hold a Symbol while builtins load.
@@ -3145,13 +3226,16 @@ pub const VM = struct {
                         };
                         returnSaved(self.ec.stack, &sp, regs, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, .qnil, cursor) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
 
                 var missing: ?SymbolId = null;
@@ -3175,7 +3259,8 @@ pub const VM = struct {
                         if (m.isNil()) {
                             const err = self.rt.raiseNoMethod(regs[0], info.name);
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         break :static m;
                     } else if (info.flags.is_super) sup: {
@@ -3184,14 +3269,16 @@ pub const VM = struct {
                         if (!running.isLayout(.method)) {
                             const err = self.rt.raiseSuperOutsideMethod();
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
 
                         const recv_class = self.rt.classOf(regs[0]);
                         const start = self.rt.superStartInChain(recv_class, running) orelse {
                             const err = self.rt.raiseSuperOutsideMethod();
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         // Look up the original definition name in case the method was aliased.
                         const rm = running.cast(RMethod);
@@ -3212,14 +3299,16 @@ pub const VM = struct {
                             }
                             const err = self.rt.raiseNoSuperMethod(regs[0], id);
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                     } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
                         missing = info.name;
                         break :mm self.rt.findMethodMissing(regs[0]) orelse {
                             const err = if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                     };
 
@@ -3238,7 +3327,8 @@ pub const VM = struct {
                         }
                         const err = self.rt.raiseHiddenMethod(regs[0], info.name, found.visibility);
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
 
                     const cacheable_vis = use_mc and missing == null and (info.flags.self_call or mv.cast(RMethod).visibility == .public);
@@ -3250,7 +3340,8 @@ pub const VM = struct {
                         target = self.rt.resolveZSuper(self.rt.classOf(regs[0]), mv) orelse {
                             const err = self.rt.raiseNoMethod(regs[0], info.name);
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         def = target.cast(RMethod).body();
                     }
@@ -3273,9 +3364,10 @@ pub const VM = struct {
                             .param => regs[def.leaf.param],
                             .none => unreachable,
                         };
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
 
@@ -3291,7 +3383,8 @@ pub const VM = struct {
                         if (sp + frame_header_len > self.ec.stack.len) {
                             self.ec.sp = sp;
                             try self.intoHandler(self.overflow(), cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(fp));
                         self.ec.stack[sp + frame_ret_pc] = (FrameCall{ .pc = @intCast(pc + 1), .argc = info.argc }).toValue();
@@ -3309,15 +3402,17 @@ pub const VM = struct {
                             self.ec.fp = fp;
                             self.ec.sp = sp;
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         self.ec.fp = fp;
                         self.ec.sp = sp;
                         regs[lir.ret] = result;
                         v.reload();
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
 
@@ -3331,9 +3426,11 @@ pub const VM = struct {
                         const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
                         self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, target, passed_blk, cursor) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
 
@@ -3347,17 +3444,20 @@ pub const VM = struct {
                     if (isSimpleBlockCall(iseq.arity, b.isLambda(), given)) {
                         if (iseq.leaf.kind != .none) {
                             regs[lir.ret] = leafBlockValue(iseq, b, regs);
-                            returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                            returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                             pc += 1;
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         const passed_blk = if (info.flags.has_block) regs[lir.blk_transfer] else .qnil;
                         self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = info.argc }, blk, passed_blk, cursor) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         regs[lir.arg(0)] = b.self;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
 
@@ -3374,7 +3474,8 @@ pub const VM = struct {
                     sp = cc.sp;
                     res catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 } else if (info.flags.has_splat) {
                     const scope = self.rt.newScope();
@@ -3387,7 +3488,8 @@ pub const VM = struct {
                     sp = cc.sp;
                     res catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 }
 
@@ -3402,7 +3504,8 @@ pub const VM = struct {
                             v.reload();
                             prep catch |e| {
                                 try self.intoHandler(e, cursor, entry_sp);
-                                continue :vm v.step(publish, pc);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
                             };
                             info = CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]);
                             self.ec.sp = cc.sp;
@@ -3412,7 +3515,8 @@ pub const VM = struct {
                                 RMethodObj.checkBindable(self.rt, regs[0], cc.get(0));
                             checked catch |e| {
                                 try self.intoHandler(e, cursor, entry_sp);
-                                continue :vm v.step(publish, pc);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
                             };
                             target = regs[0].cast(RMethodObj).entry;
                             regs[0] = cc.get(0);
@@ -3426,7 +3530,8 @@ pub const VM = struct {
                                 self.ec.sp = cc.sp;
                                 const err = self.rt.raiseNoMethod(regs[0], missing_id);
                                 try self.intoHandler(err, cursor, entry_sp);
-                                continue :vm v.step(publish, pc);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
                             };
                             def = target.cast(RMethod).body();
                         }
@@ -3437,7 +3542,8 @@ pub const VM = struct {
                     v.reload();
                     prep catch |e| {
                         try self.intoHandler(e, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                     info = CallInfo.fromValue(v.iseq.callInfoSlice()[x.ci]);
                     if (cc.given == 0) {
@@ -3450,7 +3556,8 @@ pub const VM = struct {
                             self.captureBacktrace(fp, pc, held_target.get()) catch {};
                         }
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     self.ec.sp = cc.sp;
                     const target_id = blk: {
@@ -3462,7 +3569,8 @@ pub const VM = struct {
                                 self.captureBacktrace(fp, pc, held_target.get()) catch {};
                             }
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                     };
                     v.reload();
@@ -3475,7 +3583,8 @@ pub const VM = struct {
                             self.ec.sp = cc.sp;
                             const err = self.rt.raiseNoMethod(regs[0], target_id);
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                     };
                     var resolved = entry;
@@ -3488,13 +3597,15 @@ pub const VM = struct {
                         self.ec.sp = cc.sp;
                         const err = self.rt.raiseHiddenMethod(regs[0], target_id, entry.cast(RMethod).visibility);
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     target = self.rt.resolveZSuper(self.rt.classOf(regs[0]), resolved) orelse {
                         self.ec.sp = cc.sp;
                         const err = self.rt.raiseNoMethod(regs[0], target_id);
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                     def = target.cast(RMethod).body();
                 }
@@ -3510,14 +3621,16 @@ pub const VM = struct {
                     v.reload();
                     res catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 }
 
                 if (def.kind == .bmethod) def.checkRactor(self.rt) catch |err| {
                     self.ec.sp = cc.sp;
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
 
                 const bound_res = cc.bindForCallee(fp, info, v.iseq.callInfoSlice()[x.ci], &target, &def);
@@ -3525,7 +3638,8 @@ pub const VM = struct {
                 bound_res catch |err| {
                     sp = cc.sp;
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 sp = cc.sp;
                 const given = cc.given;
@@ -3539,7 +3653,8 @@ pub const VM = struct {
                         if (sp + need > self.ec.stack.len) {
                             self.ec.sp = sp;
                             try self.intoHandler(self.overflow(), cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(fp));
                         self.ec.stack[sp + frame_ret_pc] = (FrameCall{ .pc = @intCast(pc + 1), .argc = given + 1 }).toValue();
@@ -3572,15 +3687,17 @@ pub const VM = struct {
                             self.ec.fp = fp;
                             self.ec.sp = sp;
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         self.ec.fp = fp;
                         self.ec.sp = sp;
                         regs[lir.ret] = result;
                         v.reload();
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .cext => {
                         const g: usize = @intCast(given);
@@ -3589,7 +3706,8 @@ pub const VM = struct {
                         if (sp + need > self.ec.stack.len) {
                             self.ec.sp = sp;
                             try self.intoHandler(self.overflow(), cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         self.ec.stack[sp + frame_prev_fp] = Value.fromInt(@intCast(fp));
                         self.ec.stack[sp + frame_ret_pc] = (FrameCall{ .pc = @intCast(pc + 1), .argc = given + 1 }).toValue();
@@ -3618,15 +3736,17 @@ pub const VM = struct {
                             self.ec.fp = fp;
                             self.ec.sp = sp;
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         self.ec.fp = fp;
                         self.ec.sp = sp;
                         regs[lir.ret] = result;
                         v.reload();
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     // No frame is pushed, so `fp` is still the *calling* method's
                     // frame — exactly the frame the question asks about. A block
@@ -3635,9 +3755,10 @@ pub const VM = struct {
                     // the same routing `yield` gets. Nothing allocates; no reload.
                     .block_given => {
                         regs[lir.ret] = Value.fromBool(self.yieldBlock(fp).isTruthy());
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .block_call => {
                         self.ec.sp = sp;
@@ -3655,16 +3776,19 @@ pub const VM = struct {
                         if (fast) |f| {
                             self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = @intCast(given + 1) }, f, .qnil, cursor) catch |err| {
                                 try self.intoHandler(err, cursor, entry_sp);
-                                continue :vm v.step(publish, pc);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
                             };
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         }
                         const b_lambda = br.isLambda();
                         const kw_info = if (info.flags.has_forward) CallInfo.fromValue(self.forwardedCall(fp)) else info;
                         const kwsplat = !cc.kw_consumed and (kw_info.flags.has_kw or kw_info.flags.has_kwsplat);
                         const bound = self.bindBlockArgs(cc.base_sp, sp, regs[lir.arg(0)], b_lambda, given, kwsplat) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                         sp = bound.sp;
@@ -3682,10 +3806,12 @@ pub const VM = struct {
                         };
                         self.enterFrame(fc, blk, passed_blk, cursor) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         regs[lir.arg(0)] = b.self;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .iseq, .bmethod => {
                         const is_bm = def.kind == .bmethod;
@@ -3708,9 +3834,11 @@ pub const VM = struct {
                         };
                         self.enterFrame(fc, target, passed_blk, cursor) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .binding => {
                         self.ec.sp = sp;
@@ -3723,13 +3851,15 @@ pub const VM = struct {
                         const made = if (self_call or kernel_call) eval_mod.frameBinding(self.rt, self_v, fp, line) else self.rt.raiseLocalsEscape("binding");
                         const result = made catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                         regs[lir.ret] = result;
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .ivar_get => {
                         const recv = regs[lir.arg(0)];
@@ -3738,53 +3868,61 @@ pub const VM = struct {
                             self.ec.sp = sp;
                             break :blk self.rt.checkIvarRead(recv, def.ivar(), val) catch |err| {
                                 try self.intoHandler(err, cursor, entry_sp);
-                                continue :vm v.step(publish, pc);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
                             };
                         };
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .ivar_set => {
                         const name = def.ivar();
                         self.ec.sp = sp;
                         regs[lir.arg(0)].writeIvar(self.rt, name, regs[lir.arg(1)]) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                         regs[lir.ret] = regs[lir.arg(1)];
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .struct_aref => {
                         self.ec.sp = sp;
                         regs[lir.ret] = struct_mod.aref(self.rt, regs[lir.arg(0)], def.structIndex()) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .struct_aset => {
                         self.ec.sp = sp;
                         regs[lir.ret] = struct_mod.aset(self.rt, regs[lir.arg(0)], def.structIndex(), regs[lir.arg(1)]) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
-                        returnSavedWord(self.ec.stack, &sp, regs, v.words[pc], x.saved);
+                        returnSavedWord(self.ec.stack, &sp, regs, word, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     },
                     .zsuper => unreachable,
                     .send, .public_send, .method_call, .bind_call, .missing => unreachable,
                 }
             },
             .defmethod => {
-                const x: Def = @bitCast(v.words[pc]);
+                const x: Def = @bitCast(word);
                 self.ec.sp = sp;
                 // Every operand is read out before the call, because the call allocates
                 // the method cells and can grow the method table: `v.iseq.childSlice()` would be
@@ -3798,14 +3936,16 @@ pub const VM = struct {
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .defsmethod => {
-                const x: DefS = @bitCast(v.words[pc]);
+                const x: DefS = @bitCast(word);
                 self.ec.sp = sp;
                 // Defines on `recv`'s singleton class; `cref` is the method body's
                 // lexical scope. Both read before the allocating call.
@@ -3814,14 +3954,16 @@ pub const VM = struct {
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .defmodule => {
-                const x: DefModule = @bitCast(v.words[pc]);
+                const x: DefModule = @bitCast(word);
                 self.ec.sp = sp;
 
                 // `const_added` reports this line.
@@ -3835,21 +3977,24 @@ pub const VM = struct {
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 const mv = defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
 
                 self.enterFrame(.{ .pc = @intCast(pc + 1) }, mv, .qnil, cursor) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 // Nothing allocates between `defineModuleISeq` returning and this
                 // read, so the by-value `mv` is still good.
                 regs[lir.arg(0)] = method_mod.codeCref(mv).cast(RCRef).crefClass();
                 self.ec.stack[fp + frame_self] = regs[lir.arg(0)];
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .defclass => {
-                const x: DefClass = @bitCast(v.words[pc]);
+                const x: DefClass = @bitCast(word);
                 self.ec.sp = sp;
 
                 // `const_added` and `inherited` report this line.
@@ -3864,21 +4009,24 @@ pub const VM = struct {
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 const mv = defined catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
 
                 self.enterFrame(.{ .pc = @intCast(pc + 1) }, mv, .qnil, cursor) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 // Nothing allocates between `defineClassISeq` returning and this
                 // read, so the by-value `mv` is still good.
                 regs[lir.arg(0)] = method_mod.codeCref(mv).cast(RCRef).crefClass();
                 self.ec.stack[fp + frame_self] = regs[lir.arg(0)];
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .defsclass => {
-                const x: DefSClass = @bitCast(v.words[pc]);
+                const x: DefSClass = @bitCast(word);
                 self.ec.sp = sp;
 
                 const mv = self.rt.defineSingletonClassISeq(
@@ -3887,19 +4035,22 @@ pub const VM = struct {
                     v.iseq.childSlice()[x.child],
                 ) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
 
                 self.enterFrame(.{ .pc = @intCast(pc + 1) }, mv, .qnil, cursor) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[lir.arg(0)] = method_mod.codeCref(mv).cast(RCRef).crefClass();
                 self.ec.stack[fp + frame_self] = regs[lir.arg(0)];
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .makeblock => {
-                const x: MakeBlock = @bitCast(v.words[pc]);
+                const x: MakeBlock = @bitCast(word);
                 self.ec.sp = sp;
                 const captured_block = self.yieldBlock(fp);
                 // Operands read out before the allocation, which can move anything
@@ -3919,19 +4070,21 @@ pub const VM = struct {
                 self.rt.heap.writeRef(regs[x.dst], &regs[x.dst].cast(RBlock).home, home);
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .escape_env => {
-                const x: EscapeEnv = @bitCast(v.words[pc]);
+                const x: EscapeEnv = @bitCast(word);
                 self.ec.sp = sp;
                 const buf = try self.escapeFrame(fp);
                 v.reload();
                 regs[x.dst] = buf;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .escape_block => {
-                const x: EscapeEnv = @bitCast(v.words[pc]);
+                const x: EscapeEnv = @bitCast(word);
                 // Binding a block to a `&b` parameter reifies it as a value, which is
                 // the first moment it can outlive the frame that created it — so this
                 // is where its env stops being stack-resident. `yield` and
@@ -3945,10 +4098,11 @@ pub const VM = struct {
                     v.reload();
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .checkblock => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 const bv = regs[x.src];
                 // `yield` with no block. The qnil is the same one `block_given?`
                 // tests, arriving here through `ldrblock`.
@@ -3956,21 +4110,24 @@ pub const VM = struct {
                     self.ec.sp = sp;
                     const err = self.rt.raiseWith(self.rt.eLocalJumpError, "no block given (yield)");
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 std.debug.assert(bv.header().bits.layout == .block);
                 regs[x.dst] = bv;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrblockself => {
-                const x: Mov = @bitCast(v.words[pc]);
+                const x: Mov = @bitCast(word);
                 regs[x.dst] = regs[x.src].cast(RBlock).self;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .invokeblock => {
-                const x: InvokeBlock = @bitCast(v.words[pc]);
+                const x: InvokeBlock = @bitCast(word);
                 self.ec.sp = sp;
 
                 var blk0 = regs[lir.blk_transfer];
@@ -3999,13 +4156,16 @@ pub const VM = struct {
                         regs[lir.ret] = leafBlockValue(iseq0, b0, regs);
                         returnSaved(self.ec.stack, &sp, regs, x.saved);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     self.enterFrame(.{ .pc = @intCast(pc + 1), .argc = x.argc }, blk0, .qnil, cursor) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
 
                 if (x.splat == 1) {
@@ -4015,7 +4175,8 @@ pub const VM = struct {
                     const items = regs[lir.arg(@intCast(given))].cast(RArray).slice();
                     if (lead + items.len + 1 > lir.max_args) {
                         try self.intoHandler(self.rt.raisef(self.rt.eNotImplementedError, "a `yield` splat wider than {d} arguments is not supported yet", .{lir.max_args - 1}), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     var staged: [lir.max_args]Value = undefined;
                     for (items, 0..) |item, i| staged[i] = item;
@@ -4029,7 +4190,8 @@ pub const VM = struct {
                     const last_val = regs[lir.arg(@intCast(given))];
                     if (!last_val.isHash()) {
                         try self.intoHandler(self.rt.raiseWith(self.rt.eNotImplementedError, "`**` on a non-Hash is not supported yet"), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                     if (!kw_callee and last_val.cast(RHash).size() == 0) {
                         given -= 1;
@@ -4056,7 +4218,8 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 const bound = self.bindBlockArgs(sp, sp, regs[lir.blk_transfer], lambda, given, yield_kwsplat) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 sp = bound.sp;
@@ -4073,37 +4236,43 @@ pub const VM = struct {
                 };
                 self.enterFrame(fc, blk, .qnil, cursor) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .pushframe => {
-                const x: FrameOp = @bitCast(v.words[pc]);
+                const x: FrameOp = @bitCast(word);
                 // `base` is `fp + frame_header_len`, set when // the frame was pushed.
                 if (sp + x.slots > self.ec.stack.len) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.overflow(), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 // Fill the stack with undef
                 if (x.slots != 0) @memset(std.mem.sliceAsBytes(self.ec.stack[sp..][0..x.slots]), Value.undef_fill_byte);
                 sp += x.slots;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .popframe => {
-                const x: FrameOp = @bitCast(v.words[pc]);
+                const x: FrameOp = @bitCast(word);
                 sp -= x.slots;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .jump => {
-                const x: Jump = @bitCast(v.words[pc]);
+                const x: Jump = @bitCast(word);
                 if (x.target <= pc) {
                     if (self.rt.interruptPending()) {
                         self.backEdge(sp, fp) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                     }
@@ -4116,16 +4285,18 @@ pub const VM = struct {
                     }
                 }
                 pc = x.target;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .brif => {
-                const x: Brif = @bitCast(v.words[pc]);
+                const x: Brif = @bitCast(word);
                 const to = if (regs[x.cond].isTruthy()) x.truthy else x.falsy;
                 if (to <= pc) {
                     if (self.rt.interruptPending()) {
                         self.backEdge(sp, fp) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                     }
@@ -4137,16 +4308,17 @@ pub const VM = struct {
                     }
                 }
                 pc = to;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .brcmp, .brcmpi => unreachable,
             inline .brlt, .brlte, .brgt, .brgte, .brlti, .brltei, .brgti, .brgtei => |op| {
                 const imm_form = comptime std.mem.endsWith(u8, @tagName(op), "i");
                 const lhs, const rhs, const truthy, const falsy = if (imm_form) blk: {
-                    const x: BrCmpImm = @bitCast(v.words[pc]);
+                    const x: BrCmpImm = @bitCast(word);
                     break :blk .{ regs[x.lhs], Value.fromInt(x.imm), x.truthy, x.falsy };
                 } else blk: {
-                    const x: BrCmp = @bitCast(v.words[pc]);
+                    const x: BrCmp = @bitCast(word);
                     break :blk .{ regs[x.lhs], regs[x.rhs], x.truthy, x.falsy };
                 };
                 const kind = comptime @tagName(op)[2..if (imm_form) @tagName(op).len - 1 else @tagName(op).len];
@@ -4166,7 +4338,8 @@ pub const VM = struct {
                     if (self.rt.interruptPending()) {
                         self.backEdge(sp, fp) catch |err| {
                             try self.intoHandler(err, cursor, entry_sp);
-                            continue :vm v.step(publish, pc);
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
                         };
                         v.reload();
                     }
@@ -4178,10 +4351,11 @@ pub const VM = struct {
                     }
                 }
                 pc = to;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             inline .addi, .subi => |op| {
-                const x: ArithImm = @bitCast(v.words[pc]);
+                const x: ArithImm = @bitCast(word);
                 const src = regs[x.src];
                 std.debug.assert(src.isInteger());
                 if (src.isFixnum()) {
@@ -4190,7 +4364,8 @@ pub const VM = struct {
                     if (Value.fixnumFits(n)) {
                         regs[x.dst] = Value.fromInt(n);
                         pc += 1;
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 self.ec.sp = sp;
@@ -4198,15 +4373,17 @@ pub const VM = struct {
                 const native = if (op == .addi) numeric.intPlus else numeric.intMinus;
                 const result = native(self.rt, src, Value.fromInt(x.imm)) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[x.dst] = result;
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .leave => {
-                const x: Leave = @bitCast(v.words[pc]);
+                const x: Leave = @bitCast(word);
                 const result = regs[x.src];
                 sp = fp;
 
@@ -4228,10 +4405,11 @@ pub const VM = struct {
                     sp -= @as(usize, fc.callee_overflow) + 1;
                 }
                 returnSavedWord(self.ec.stack, &sp, regs, v.words[pc - 1], savedBefore(v.words, pc));
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .throw => {
-                const x: Throw = @bitCast(v.words[pc]);
+                const x: Throw = @bitCast(word);
                 const result = regs[x.src];
                 // The `popframe` before a throw dropped this frame's slots, but a
                 // throw that crosses a handler can land on a pad in this same frame,
@@ -4248,7 +4426,8 @@ pub const VM = struct {
                     if (running.isLayout(.method) or running.cast(RBlock).isLambda()) break :blk fp;
                     break :blk self.breakTarget(fp, running) orelse {
                         try self.intoHandler(self.rt.raiseWith(self.rt.eLocalJumpError, "break from proc-closure"), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 } else blk: {
                     // `return` from inside a block: walk out to the frame that created
@@ -4293,25 +4472,29 @@ pub const VM = struct {
                     break :blk (env orelse {
                         // The method that made it has already returned.
                         try self.intoHandler(self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return"), cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }) - frame_header_len;
                 };
 
                 if (!x.is_break and self.topLevelReturnBlocked(fp, target)) {
                     try self.intoHandler(self.rt.raiseWith(self.rt.eLocalJumpError, "unexpected return"), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
 
                 if (self.crossesHandler(fp, pc, target, entry_sp)) {
                     try self.intoHandler(self.throwLeave(target, result), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 if (target == entry_sp) break :vm result;
                 self.leaveFrame(target, result, cursor);
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrep => {
-                const x: GetEp = @bitCast(v.words[pc]);
+                const x: GetEp = @bitCast(word);
                 // Depth 0 is this frame's own env handle, read from the header rather
                 // than recomputed from `base`. That indirection is the whole point: an
                 // escape rewrites the slot, so a frame that is *still running* follows
@@ -4336,10 +4519,11 @@ pub const VM = struct {
                 }
                 regs[x.dst] = env;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrlocal => {
-                const x: GetLocal = @bitCast(v.words[pc]);
+                const x: GetLocal = @bitCast(word);
                 // `ep` is the env handle `ldrep` resolved: a stack base, or an escaped
                 // frame copy whose env area starts past the mirrored header. Resolved
                 // again here because the handle in the register may predate an escape.
@@ -4349,10 +4533,11 @@ pub const VM = struct {
                 else
                     self.ec.stack[@as(usize, @intCast(ep.toInt())) + x.offset];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strlocal => {
-                const x: SetLocal = @bitCast(v.words[pc]);
+                const x: SetLocal = @bitCast(word);
                 const ep = self.liveEnv(regs[x.ep]);
                 if (ep.isHeapObject()) {
                     const slots = ep.cast(ArrayBuffer).slice();
@@ -4361,30 +4546,34 @@ pub const VM = struct {
                     self.ec.stack[@as(usize, @intCast(ep.toInt())) + x.offset] = regs[x.src];
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrexc => {
-                const x: GetException = @bitCast(v.words[pc]);
+                const x: GetException = @bitCast(word);
                 // A peek: `errinfo` stays set for as long as the handler runs, which
                 // is what makes a bare `raise` in there re-raise. `strexc` on the
                 // handler's way out puts back whatever was in flight before.
                 regs[x.dst] = self.ec.errinfo;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strexc => {
-                const x: SetException = @bitCast(v.words[pc]);
+                const x: SetException = @bitCast(word);
                 self.ec.errinfo = regs[x.src];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrglobal, .ldrrglobal => |op| {
-                const x: GetGlobal = @bitCast(v.words[pc]);
+                const x: GetGlobal = @bitCast(word);
                 const sym = v.iseq.symbolIds()[x.sym];
                 if (op == .ldrglobal and self.rt.ractor_id != 0) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.rt.raiseGlobalAccess(sym), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 if (self.rt.globalAliasTarget(sym)) |target| if (target != sym) {
                     self.ec.sp = sp;
@@ -4393,32 +4582,37 @@ pub const VM = struct {
                     if (!publish) self.ec.pc = ExecutionContext.no_pc;
                     regs[x.dst] = val catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                     v.reload();
                     pc += 1;
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 regs[x.dst] = self.rt.globalGetRaw(sym);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strglobal => {
-                const x: SetGlobal = @bitCast(v.words[pc]);
+                const x: SetGlobal = @bitCast(word);
                 self.ec.sp = sp;
                 if (!publish) self.ec.pc = pc;
                 const wrote = self.rt.rubyGlobalSet(v.iseq.symbolIds()[x.sym], regs[x.src]);
                 if (!publish) self.ec.pc = ExecutionContext.no_pc;
                 wrote catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strivar => {
-                const x: SetIvar = @bitCast(v.words[pc]);
+                const x: SetIvar = @bitCast(word);
                 const recv = regs[x.recv];
                 const val = regs[x.src];
                 if (!tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
@@ -4431,16 +4625,18 @@ pub const VM = struct {
                     if (!publish) self.ec.pc = ExecutionContext.no_pc;
                     wrote catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                     v.reload();
                     if (pre.can_cache) finishIvarWriteCache(self.rt, v.iseq, regs[x.recv], v.iseq.symbolIds()[x.sym], x.ic, pre);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrivar => {
-                const x: GetIvar = @bitCast(v.words[pc]);
+                const x: GetIvar = @bitCast(word);
                 // No `sp` publish and no reload: the read cannot allocate, so nothing
                 // can move under it, and an unset name is nil rather than raising. Only
                 // another Ractor's class can raise, which publishes `sp` first.
@@ -4450,21 +4646,24 @@ pub const VM = struct {
                     self.ec.sp = sp;
                     break :blk self.rt.checkIvarRead(recv, v.iseq.symbolIds()[x.sym], val) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 };
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrboundtype, .ldrselfboundtype => {
-                const x: BoundTypeLoad = @bitCast(v.words[pc]);
+                const x: BoundTypeLoad = @bitCast(word);
                 const recv = if (x.op == .ldrselfboundtype) self.ec.stack[fp + frame_self] else regs[x.recv];
                 regs[x.dst] = shape_mod.boundTypeOf(self.rt, recv, x.index);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strselfivar => {
-                const x: SetSelfIvar = @bitCast(v.words[pc]);
+                const x: SetSelfIvar = @bitCast(word);
                 const recv = self.ec.stack[fp + frame_self];
                 const val = regs[x.src];
                 if (!tryWriteIvarCached(self.rt, v.iseq, recv, val, x.ic)) {
@@ -4476,99 +4675,114 @@ pub const VM = struct {
                     if (!publish) self.ec.pc = ExecutionContext.no_pc;
                     wrote catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                     v.reload();
                     if (pre.can_cache) finishIvarWriteCache(self.rt, v.iseq, self.ec.stack[fp + frame_self], v.iseq.symbolIds()[x.sym], x.ic, pre);
                 }
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrselfivar => {
-                const x: GetSelfIvar = @bitCast(v.words[pc]);
+                const x: GetSelfIvar = @bitCast(word);
                 const recv = self.ec.stack[fp + frame_self];
                 const val = readIvarCached(self.rt, v.iseq, recv, x.sym, x.ic);
                 regs[x.dst] = if (!self.rt.ivarReadNeedsCheck(recv, val)) val else blk: {
                     self.ec.sp = sp;
                     break :blk self.rt.checkIvarRead(recv, v.iseq.symbolIds()[x.sym], val) catch |err| {
                         try self.intoHandler(err, cursor, entry_sp);
-                        continue :vm v.step(publish, pc);
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     };
                 };
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .strclsivar => {
-                const x: SetIvar = @bitCast(v.words[pc]);
+                const x: SetIvar = @bitCast(word);
                 const recv = regs[x.recv];
                 std.debug.assert(recv.isClass() or recv.isModule());
 
                 self.ec.sp = sp;
                 recv.cvarSet(self.rt, v.iseq.symbolIds()[x.sym], regs[x.src]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrclsivar => {
-                const x: GetIvar = @bitCast(v.words[pc]);
+                const x: GetIvar = @bitCast(word);
                 const recv = regs[x.recv];
                 std.debug.assert(recv.isClass() or recv.isModule());
 
                 self.ec.sp = sp;
                 regs[x.dst] = recv.cvarGet(self.rt, v.iseq.symbolIds()[x.sym]) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 };
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .pusharg => {
-                const x: PushArg = @bitCast(v.words[pc]);
+                const x: PushArg = @bitCast(word);
                 if (sp + 1 > self.ec.stack.len) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.overflow(), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 self.ec.stack[sp] = regs[x.src];
                 sp += 1;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .pushcount => {
-                const x: PushCount = @bitCast(v.words[pc]);
+                const x: PushCount = @bitCast(word);
                 if (sp + 1 > self.ec.stack.len) {
                     self.ec.sp = sp;
                     try self.intoHandler(self.overflow(), cursor, entry_sp);
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 // A fixnum on top of the overflow args; `dropargs` reads it back.
                 self.ec.stack[sp] = Value.fromInt(x.count);
                 sp += 1;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             // Read an incoming argument the caller spilled just below this frame's `fp`.
             .ldrarg => {
-                const x: LoadIncoming = @bitCast(v.words[pc]);
+                const x: LoadIncoming = @bitCast(word);
                 regs[x.dst] = self.ec.stack[fp - x.back];
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .ldrlayout => {
-                const x: ParamLayout = @bitCast(v.words[pc]);
+                const x: ParamLayout = @bitCast(word);
                 regs[x.dst] = self.incomingCallInfo(fp);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .paramgiven => {
-                const x: ParamGiven = @bitCast(v.words[pc]);
+                const x: ParamGiven = @bitCast(word);
                 regs[x.dst] = Value.fromBool(regs[x.src] != Value.absent);
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             // Build the `*rest` Array from the incoming arguments at `[first, argc)`.
             // Those in the register window are read out of `arg(first..)`; any past it
@@ -4576,7 +4790,7 @@ pub const VM = struct {
             // reads. `push` roots each value across its own growth, and the array is held
             // across the loop, so a collection here is safe.
             .gather_rest => {
-                const x: GatherRest = @bitCast(v.words[pc]);
+                const x: GatherRest = @bitCast(word);
                 const fc = self.frameCall(fp);
                 // A splat or `...` forward already built the rest Array and left it in
                 // `pending_rest`; the header says whether that actually happened.
@@ -4584,7 +4798,8 @@ pub const VM = struct {
                     regs[x.dst] = self.ec.pending_rest;
                     self.ec.pending_rest = Value.absent;
                     pc += 1;
-                    continue :vm v.step(publish, pc);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
                 // The width that landed, not the one the site (`x.layout`) was written
                 // with: a `send` shifts down one, a splat expands.
@@ -4607,7 +4822,8 @@ pub const VM = struct {
                 regs[x.dst] = arr.get();
                 v.reload();
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .dropargs => {
                 // The call pushed its overflow args with the count on top (a
@@ -4616,7 +4832,8 @@ pub const VM = struct {
                 const count: usize = @intCast(self.ec.stack[sp - 1].toInt());
                 sp -= count + 1;
                 pc += 1;
-                continue :vm v.step(publish, pc);
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             // Every byte is a valid `Op`, so this is where a word that is not an
             // instruction stops. Costs one compare and one not-taken branch per
@@ -5032,9 +5249,10 @@ const Views = struct {
         return opOf(v.words[pc]);
     }
 
-    inline fn step(v: *const Views, comptime publish: bool, pc: usize) Op {
+    inline fn fetch(v: *const Views, comptime publish: bool, pc: usize) u64 {
         if (publish) @atomicStore(usize, v.published_pc, pc, .monotonic);
-        return v.opAt(pc);
+        if (check) std.debug.assert(v.allocation_count == v.heap.allocation_count);
+        return v.words[pc];
     }
 };
 
