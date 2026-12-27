@@ -3467,6 +3467,46 @@ pub const VM = struct {
                 }
                 regs[x.dst] = arr.get();
             },
+            .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => {
+                const x: Eql = @bitCast(word);
+                self.ec.sp = sp;
+                self.ec.fp = fp;
+                regs[x.dst] = try evalArithSlow(self.rt, opOf(word), regs[x.lhs], regs[x.rhs]);
+            },
+            .addi, .subi => {
+                const x: ArithImm = @bitCast(word);
+                self.ec.sp = sp;
+                self.ec.fp = fp;
+                regs[x.dst] = if (opOf(word) == .addi)
+                    try numeric.intPlus(self.rt, regs[x.src], Value.fromInt(x.imm))
+                else
+                    try numeric.intMinus(self.rt, regs[x.src], Value.fromInt(x.imm));
+            },
+            .gte, .gt, .lte, .lt => {
+                const x: Eql = @bitCast(word);
+                self.ec.sp = sp;
+                const order = try compareRealSlow(self.rt, regs[x.lhs], regs[x.rhs]);
+                regs[x.dst] = Value.fromBool(if (order) |o| switch (opOf(word)) {
+                    .gte => o != .lt,
+                    .gt => o == .gt,
+                    .lte => o != .gt,
+                    .lt => o == .lt,
+                    else => unreachable,
+                } else false);
+            },
+            .fixsign => {
+                const x: Mov = @bitCast(word);
+                const src = regs[x.src];
+                std.debug.assert(src.isFixnum());
+                regs[x.dst] = Value.fromInt(std.math.sign(src.toInt()));
+            },
+            .satadd => {
+                const x: SatAdd = @bitCast(word);
+                const src = regs[x.src];
+                std.debug.assert(src.isFixnum());
+                const sum = src.toInt() + @as(i64, x.imm);
+                regs[x.dst] = Value.fromInt(std.math.clamp(sum, Value.FIXNUM_MIN, Value.FIXNUM_MAX));
+            },
             else => unreachable,
         }
         return .{ .next = sp };
@@ -3597,6 +3637,8 @@ pub const VM = struct {
             .strclsivar,
             .ldrclsivar,
             .gather_rest,
+            .fixsign,
+            .satadd,
             => {
                 switch (self.execColdOp(word, fp, sp, pc, publish) catch |err| {
                     try self.intoHandler(err, cursor, entry_sp);
@@ -3961,69 +4003,25 @@ pub const VM = struct {
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
             },
-            .gte => {
+            inline .gte, .gt, .lte, .lt => |op| {
                 const x: Eql = @bitCast(word);
                 const lhs = regs[x.lhs];
                 const rhs = regs[x.rhs];
                 if ((lhs.raw() & rhs.raw() & 1) != 0) {
-                    regs[x.dst] = Value.fromBool(lhs.toInt() >= rhs.toInt());
-                } else {
-                    ec.sp = sp;
-                    const order = try compareRealSlow(self.rt, lhs, rhs);
-                    v.reload(stack[fp + frame_method]);
-                    regs[x.dst] = Value.fromBool(if (order) |o| o != .lt else false);
+                    const a = lhs.toTaggedInt();
+                    const b = rhs.toTaggedInt();
+                    regs[x.dst] = Value.fromBool(switch (op) {
+                        .gte => a >= b,
+                        .gt => a > b,
+                        .lte => a <= b,
+                        .lt => a < b,
+                        else => unreachable,
+                    });
+                    pc += 1;
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
                 }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
-            },
-            .gt => {
-                const x: Eql = @bitCast(word);
-                const lhs = regs[x.lhs];
-                const rhs = regs[x.rhs];
-                if ((lhs.raw() & rhs.raw() & 1) != 0) {
-                    regs[x.dst] = Value.fromBool(lhs.toInt() > rhs.toInt());
-                } else {
-                    ec.sp = sp;
-                    const order = try compareRealSlow(self.rt, lhs, rhs);
-                    v.reload(stack[fp + frame_method]);
-                    regs[x.dst] = Value.fromBool(if (order) |o| o == .gt else false);
-                }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
-            },
-            .lte => {
-                const x: Eql = @bitCast(word);
-                const lhs = regs[x.lhs];
-                const rhs = regs[x.rhs];
-                if ((lhs.raw() & rhs.raw() & 1) != 0) {
-                    regs[x.dst] = Value.fromBool(lhs.toInt() <= rhs.toInt());
-                } else {
-                    ec.sp = sp;
-                    const order = try compareRealSlow(self.rt, lhs, rhs);
-                    v.reload(stack[fp + frame_method]);
-                    regs[x.dst] = Value.fromBool(if (order) |o| o != .gt else false);
-                }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
-            },
-            .lt => {
-                const x: Eql = @bitCast(word);
-                const lhs = regs[x.lhs];
-                const rhs = regs[x.rhs];
-                if ((lhs.raw() & rhs.raw() & 1) != 0) {
-                    regs[x.dst] = Value.fromBool(lhs.toInt() < rhs.toInt());
-                } else {
-                    ec.sp = sp;
-                    const order = try compareRealSlow(self.rt, lhs, rhs);
-                    v.reload(stack[fp + frame_method]);
-                    regs[x.dst] = Value.fromBool(if (order) |o| o == .lt else false);
-                }
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
+                continue :vm .gather_rest;
             },
             .not => {
                 const x: Mov = @bitCast(word);
@@ -4054,37 +4052,7 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     }
                 }
-                ec.sp = sp;
-                ec.fp = fp;
-                const result = evalArithSlow(self.rt, op, lhs, rhs) catch |err| {
-                    try self.intoHandler(err, cursor, entry_sp);
-                    word = v.fetch(publish, pc);
-                    continue :vm opOf(word);
-                };
-                regs[x.dst] = result;
-                v.reload(stack[fp + frame_method]);
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
-            },
-            .fixsign => {
-                const x: Mov = @bitCast(word);
-                const src = regs[x.src];
-                std.debug.assert(src.isFixnum());
-                regs[x.dst] = Value.fromInt(std.math.sign(src.toInt()));
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
-            },
-            .satadd => {
-                const x: SatAdd = @bitCast(word);
-                const src = regs[x.src];
-                std.debug.assert(src.isFixnum());
-                const sum = src.toInt() + @as(i64, x.imm);
-                regs[x.dst] = Value.fromInt(std.math.clamp(sum, Value.FIXNUM_MIN, Value.FIXNUM_MAX));
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
+                continue :vm .gather_rest;
             },
             .ldrslot => {
                 const x: Load = @bitCast(word);
@@ -4613,19 +4581,7 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     }
                 }
-                ec.sp = sp;
-                ec.fp = fp;
-                const native = if (op == .addi) numeric.intPlus else numeric.intMinus;
-                const result = native(self.rt, src, Value.fromInt(x.imm)) catch |err| {
-                    try self.intoHandler(err, cursor, entry_sp);
-                    word = v.fetch(publish, pc);
-                    continue :vm opOf(word);
-                };
-                regs[x.dst] = result;
-                v.reload(stack[fp + frame_method]);
-                pc += 1;
-                word = v.fetch(publish, pc);
-                continue :vm opOf(word);
+                continue :vm .gather_rest;
             },
             .leave => {
                 const x: Leave = @bitCast(word);
