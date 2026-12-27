@@ -158,6 +158,19 @@ pub const Interval = struct {
     }
 };
 
+/// Where a function is in its file, from the `def` or the start of the block to its end. What
+/// `source_range` returns.
+pub const Span = extern struct {
+    /// Can be negative: an `eval` is told what its first line is.
+    start_line: i32 = 0,
+    /// Columns are 0-based bytes.
+    start_column: u32 = 0,
+    end_line: i32 = 0,
+    end_column: u32 = 0,
+    /// The file it names isn't where it came from.
+    in_eval: bool = false,
+};
+
 /// The shape of a function's parameters, built once at compile time from the parse
 /// tree and carried on the `Function`. Rest, post, keyword and block counts join it
 /// as the calling convention grows. The backend reads it to place and bind
@@ -283,6 +296,7 @@ pub const Function = struct {
     is_method: bool = false,
     qualify_owner: bool = false,
     block_level: u8 = 0,
+    span: Span = .{},
     /// See `Scope.outer_vars`.
     outer_vars: []const []const u8 = &.{},
     /// See `Scope.outer_writes`.

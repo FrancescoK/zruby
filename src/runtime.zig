@@ -326,6 +326,7 @@ pub const Runtime = struct {
     cObject: Value = Value.absent,
     cProc: Value = Value.absent,
     cBinding: Value = Value.absent,
+    cSourceRange: Value = Value.absent,
     cRange: Value = Value.absent,
     cRefinement: Value = Value.absent,
     cRegexp: Value = Value.absent,
@@ -908,6 +909,8 @@ pub const Runtime = struct {
         const scope = self.newScope();
         defer scope.release();
         const mRuby = scope.holdRef(try self.defineModule("Ruby"));
+        self.cSourceRange = try self.defineClassUnder(mRuby.get(), "SourceRange", self.cObject);
+        try self.undefAllocFunc(self.cSourceRange);
         try self.defineVersionConst(mRuby, "PATCHLEVEL", Value.fromInt(version.ruby_patchlevel));
         const strings = .{
             .{ "VERSION", version.ruby_version },

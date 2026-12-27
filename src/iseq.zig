@@ -9,6 +9,7 @@ const Heap = @import("heap.zig").Heap;
 const Arity = @import("frontend/function.zig").Arity;
 const Leaf = @import("frontend/function.zig").Leaf;
 const Lock = @import("frontend/function.zig").Lock;
+const Span = @import("frontend/function.zig").Span;
 
 const line_program = @import("line_program.zig");
 const node_program = @import("node_program.zig");
@@ -519,6 +520,7 @@ pub const Meta = struct {
     qualify_owner: bool = false,
     /// 0 for non-blocks; 1+ for nested block depth in backtrace labels.
     block_level: u8 = 0,
+    span: Span = .{},
     leaf: Leaf = .{},
     leaf_val: Value = Value.absent,
     trusted: bool = false,
@@ -569,6 +571,7 @@ pub const RISeq = extern struct {
     is_method: bool,
     qualify_owner: bool,
     block_level: u8,
+    span: Span,
     trusted: bool,
     sealed: bool,
     lock: Lock,
@@ -723,6 +726,7 @@ pub const RISeq = extern struct {
             .is_method = meta.is_method,
             .qualify_owner = meta.qualify_owner,
             .block_level = meta.block_level,
+            .span = meta.span,
             .leaf = meta.leaf,
             .leaf_val = meta.leaf_val,
             .trusted = meta.trusted,

@@ -57,6 +57,7 @@ pub const Compiler = struct {
     frozen_string_literal: ?bool = null,
     record_passes: bool = false,
     eval_binding: bool = false,
+    in_eval: bool = false,
     top_label: []const u8 = "<main>",
     /// `-n` or `-p`: the program is wrapped in a `while gets` loop, and `$_` is
     /// a local of each frame.
@@ -337,6 +338,7 @@ pub const Compiler = struct {
         cc.frozen_string_literal = rt.frozen_string_literal;
         cc.eval_binding = through_binding;
         try cc.startCoverage(rt, path);
+        cc.in_eval = true;
         if (try rt.shared.coverage.fileFor(rt, path, newlineCount(parser.parser) + line - 1, .eval)) |file| {
             if (counted) try cc.addCounters(rt, file, code, root_node);
         }
@@ -3422,6 +3424,15 @@ pub const Compiler = struct {
         scope.is_singleton_class = c.PM_NODE_TYPE(ast_node) == c.PM_SINGLETON_CLASS_NODE;
         scope.qualify_owner = qualify_owner;
         scope.block_level = block_level;
+        const start = prism.lineColumnAt(cc.parser, ast_node.*.location.start);
+        const end = prism.lineColumnAt(cc.parser, prism.locEnd(ast_node.*.location));
+        scope.span = .{
+            .start_line = start.line,
+            .start_column = @intCast(start.column),
+            .end_line = end.line,
+            .end_column = @intCast(end.column),
+            .in_eval = cc.in_eval,
+        };
         scope.is_eval = eval_body;
         scope.arity.lambda = scope.is_lambda;
         scope.trusted = cc.is_builtin;

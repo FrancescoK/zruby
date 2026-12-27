@@ -37,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 19;
+pub const CurrentVersion = 20;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -94,6 +94,10 @@ pub const SerializedMeta = extern struct {
     leaf: u8 = 0,
     qualify_owner: bool = false,
     block_level: u8 = 0,
+    start_line: i32 = 0,
+    start_column: u32 = 0,
+    end_line: i32 = 0,
+    end_column: u32 = 0,
     self_types_bits: u32,
     self_types_class_str: u32 = 0,
     self_types_exact: bool = false,
@@ -102,6 +106,18 @@ pub const SerializedMeta = extern struct {
     leaf_val: u64 = 0,
     ivar_cache_len: u32 = 0,
     const_cache_len: u32 = 0,
+    in_eval: bool = false,
+    pad: [7]u8 = @splat(0),
+
+    fn span(self: *const SerializedMeta) function_mod.Span {
+        return .{
+            .start_line = self.start_line,
+            .start_column = self.start_column,
+            .end_line = self.end_line,
+            .end_column = self.end_column,
+            .in_eval = self.in_eval,
+        };
+    }
 };
 
 pub const ISeqRecord = extern struct {
@@ -457,6 +473,11 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 .is_method = iseq.meta.is_method,
                 .qualify_owner = iseq.meta.qualify_owner,
                 .block_level = iseq.meta.block_level,
+                .start_line = iseq.meta.span.start_line,
+                .start_column = iseq.meta.span.start_column,
+                .end_line = iseq.meta.span.end_line,
+                .end_column = iseq.meta.span.end_column,
+                .in_eval = iseq.meta.span.in_eval,
                 .leaf = @bitCast(iseq.meta.leaf),
                 .leaf_val = iseq.meta.leaf_val.raw(),
                 .self_types_bits = iseq.meta.self_types.toBits(),
@@ -821,6 +842,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 .is_method = m.is_method,
                 .qualify_owner = m.qualify_owner,
                 .block_level = m.block_level,
+                .span = m.span(),
                 .leaf = @bitCast(m.leaf),
                 .leaf_val = Value.fromRaw(m.leaf_val),
                 .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
@@ -1098,6 +1120,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             .is_method = m.is_method,
             .qualify_owner = m.qualify_owner,
             .block_level = m.block_level,
+            .span = m.span(),
             .leaf = @bitCast(m.leaf),
             .leaf_val = Value.fromRaw(m.leaf_val),
             .trusted = m.trusted,

@@ -145,6 +145,7 @@ pub const Scope = struct {
     is_method: bool = false,
     qualify_owner: bool = false,
     block_level: u8 = 0,
+    span: function.Span = .{},
     /// The atoms the entry guard on `self` asserts. See `Function.self_types`.
     self_types: TypeSet = .bottom,
     /// See `RISeq.method_site`.
@@ -510,6 +511,7 @@ pub const Scope = struct {
         cfg_ptr.is_method = self.is_method;
         cfg_ptr.qualify_owner = self.qualify_owner;
         cfg_ptr.block_level = self.block_level;
+        cfg_ptr.span = self.span;
         cfg_ptr.outer_vars = self.outer_vars.items;
         cfg_ptr.outer_writes = self.outer_writes.items;
         cfg_ptr.reassigned = reassigned;
