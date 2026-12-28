@@ -3006,26 +3006,30 @@ pub const Runtime = struct {
         self.shared.const_serials.bump(self.io, name);
     }
 
+    /// An includer's own includers have an iclass for `class` too, so they are already
+    /// on this list. Following theirs as well visits each class once per path to it.
     fn invalidateMethodsWalk(class: Value) void {
         const cls = class.cast(RClass);
-        cls.bumpMethodSerial();
+        invalidateSubclassMethods(class);
         if (cls.is_refinement and cls.refined_class.isHeapObject()) {
             invalidateMethodsWalk(cls.refined_class);
         }
-        const subs = cls.weakList("subclasses");
-        if (subs.isHeapObject()) {
-            for (subs.cast(WeakList).slots()) |sub| {
-                if (sub.isHeapObject()) invalidateMethodsWalk(sub);
-            }
-        }
         const includers = cls.weakList("includers");
-        if (includers.isHeapObject()) {
-            for (includers.cast(WeakList).slots()) |ic| {
-                if (ic.isHeapObject()) {
-                    const attached = ic.cast(RClass).attached;
-                    if (attached.isHeapObject()) invalidateMethodsWalk(attached);
-                }
-            }
+        if (!includers.isHeapObject()) return;
+        for (includers.cast(WeakList).slots()) |ic| {
+            if (!ic.isHeapObject()) continue;
+            const attached = ic.cast(RClass).attached;
+            if (attached.isHeapObject()) invalidateSubclassMethods(attached);
+        }
+    }
+
+    fn invalidateSubclassMethods(class: Value) void {
+        const cls = class.cast(RClass);
+        cls.bumpMethodSerial();
+        const subs = cls.weakList("subclasses");
+        if (!subs.isHeapObject()) return;
+        for (subs.cast(WeakList).slots()) |sub| {
+            if (sub.isHeapObject()) invalidateSubclassMethods(sub);
         }
     }
 
