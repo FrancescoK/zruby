@@ -192,6 +192,7 @@ const Lifter = struct {
             // region: `resolveSSA` reads `pad.is_ensure_pad`. A `return` crossing an
             // ensure has to run it, and crossing a rescue does not, so losing this
             // changes what the program does rather than how fast it runs.
+            hir_blocks[pad].landing_pad = true;
             hir_blocks[pad].is_ensure_pad = row.kind == .ensure;
 
             if (inherit[pad]) |prev| {

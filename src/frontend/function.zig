@@ -583,7 +583,7 @@ pub const Function = struct {
                 // A block that jumps to itself is an empty infinite loop
                 // (`while true; end`) — it can't be spliced into its own
                 // predecessors, so leave it intact rather than thread it.
-                if (b.isEmpty() and !b.entry and b != target and canThreadEmptyBlock(b, target)) {
+                if (b.isEmpty() and !b.entry and !b.landing_pad and b != target and canThreadEmptyBlock(b, target)) {
                     const preds = b.predecessors.items;
                     const idx = target.predIndexOf(b);
 
@@ -613,7 +613,7 @@ pub const Function = struct {
                 // Only when both are protected by the same handler: the merged
                 // block gets one catch-table row, so combining across a region
                 // boundary would move code into or out of a `begin`.
-                if (b != target and target.predecessors.items.len == 1 and b.handler == target.handler) {
+                if (b != target and !target.entry and !target.landing_pad and target.predecessors.items.len == 1 and b.handler == target.handler) {
                     b.merge(mem, target);
                     removed.set(target.name);
                     changed = true;
