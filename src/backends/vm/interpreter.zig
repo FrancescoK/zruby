@@ -2081,12 +2081,14 @@ pub const VM = struct {
         defer {
             self.ec.sp = entry_sp;
             self.ec.fp = entry_fp;
-            if (entry_fp == null) @memset(&self.ec.regs, Value.qundef);
         }
 
         if (entry_sp + frame_header_len > self.ec.stack.len) return self.overflow();
 
-        if (entry_fp == null) self.ec.regs[lir.arg(0)] = self.rt.top_self;
+        if (entry_fp == null) {
+            @memset(&self.ec.regs, Value.qundef);
+            self.ec.regs[lir.arg(0)] = self.rt.top_self;
+        }
 
         // Allocate a top method to fill in the stack.  CREF lookups will use this
         const top_method = try self.rt.newFrameEntry(iseq_val, self.rt.top_cref);
