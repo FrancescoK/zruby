@@ -712,6 +712,23 @@ end
 The same goes for `Object`, `Comparable`, or anything else `String` would find the new method through.
 Your own classes, including subclasses of `String`, can define `frozen?` as usual.
 
+Refinements follow the same rule.
+A refinement can add methods to a builtin class, but it can't override one that can't be monkey patched:
+
+```ruby
+module Refs
+  refine Integer do
+    def double = self * 2 # fine
+
+    def / _ # boom
+      15
+    end
+  end
+end
+```
+
+I'm starting out restrictive, and I'll allow more methods to be overridden as use cases come up.
+
 If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
 
 ### GC
