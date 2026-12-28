@@ -2271,7 +2271,13 @@ fn callBinOpKind(x: anytype) ?BinOpKind {
         x.flags.dispatch or x.flags.vcall) return null;
     const kind = BinOpKind.fromName(x.name) orelse return null;
     if (x.flags.static) |cls| {
-        if (!std.mem.eql(u8, cls, "Integer") and !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array"))) return null;
+        const is_float_op = switch (kind) {
+            .add, .sub, .mul, .div, .lt, .le, .gt, .ge, .eq, .neq => true,
+            else => false,
+        };
+        if (!std.mem.eql(u8, cls, "Integer") and
+            !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array")) and
+            !(is_float_op and std.mem.eql(u8, cls, "Float"))) return null;
     }
     return kind;
 }

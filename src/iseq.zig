@@ -449,9 +449,9 @@ pub const RMethodCacheTable = struct {
         if (!table_in.isHeapObject()) return;
         const rc_cls = recv_class_in.cast(RClass);
         // Skip ordinary-object singleton classes so caches don't pin ephemeral objects;
-        // class/module metaclasses (`attached` is a Class/Module) and `main` (`top_self`)
-        // are immortal and still cached.
-        if (rc_cls.attached.isHeapObject() and !rc_cls.attached.isClass() and !rc_cls.attached.isModule() and rc_cls.attached != rt.top_self) return;
+        // class/module metaclasses (`attached` is a Class/Module) and the main Ractor's
+        // `main` (`top_self`) are immortal and still cached.
+        if (rc_cls.attached.isHeapObject() and !rc_cls.attached.isClass() and !rc_cls.attached.isModule() and !(rt.ractor_id == 0 and rc_cls.attached == rt.top_self)) return;
 
         const slot_idx = table_in.cast(RMethodCacheTable).findInstallSlot(ci, recv_class_in) orelse return;
 

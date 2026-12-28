@@ -3897,18 +3897,47 @@ pub const VM = struct {
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
                     }
-                } else if (comptime op == .binop_add) {
-                    if (lhs.isExactArray() and rhs.isArray()) {
-                        ec.sp = sp;
-                        regs[x.dst] = RArray.arrayPlusFast(self.rt, lhs, rhs) catch |err| {
-                            try self.intoHandler(err, cursor, entry_sp);
+                } else if (comptime isFloatBinOp(binOpKind(op))) {
+                    if (lhs.isFlonum() and rhs.isFlonum()) {
+                        const kind = comptime binOpKind(op);
+                        if (comptime isBinOpCmp(kind)) {
+                            const taken = evalFlonumCmp(kind, lhs.flonumToDouble(), rhs.flonumToDouble());
+                            regs[x.dst] = Value.fromBool(taken);
+                            var next_pc = pc + 1;
+                            var next_word = v.fetch(publish, next_pc);
+                            if (opOf(next_word) == .brif) {
+                                const br: Brif = @bitCast(next_word);
+                                if (br.cond == x.dst) {
+                                    const to: usize = if (taken) br.truthy else br.falsy;
+                                    if (to > next_pc) {
+                                        next_pc = to;
+                                        next_word = v.fetch(publish, to);
+                                    }
+                                }
+                            }
+                            pc = next_pc;
+                            word = next_word;
+                            continue :vm opOf(word);
+                        }
+                        if (evalFlonumArith(kind, lhs.flonumToDouble(), rhs.flonumToDouble())) |res| {
+                            regs[x.dst] = res;
+                            pc += 1;
                             word = v.fetch(publish, pc);
                             continue :vm opOf(word);
-                        };
-                        v.reload(stack[fp + frame_method]);
-                        pc += 1;
-                        word = v.fetch(publish, pc);
-                        continue :vm opOf(word);
+                        }
+                    } else if (comptime op == .binop_add) {
+                        if (lhs.isExactArray() and rhs.isArray()) {
+                            ec.sp = sp;
+                            regs[x.dst] = RArray.arrayPlusFast(self.rt, lhs, rhs) catch |err| {
+                                try self.intoHandler(err, cursor, entry_sp);
+                                word = v.fetch(publish, pc);
+                                continue :vm opOf(word);
+                            };
+                            v.reload(stack[fp + frame_method]);
+                            pc += 1;
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
                     }
                 } else if (comptime op == .binop_shl) {
                     if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
@@ -3991,6 +4020,36 @@ pub const VM = struct {
                         pc += 1;
                         word = v.fetch(publish, pc);
                         continue :vm opOf(word);
+                    }
+                } else if (comptime isFloatBinOp(binOpImmKind(op))) {
+                    if (lhs.isFlonum()) {
+                        const kind = comptime binOpImmKind(op);
+                        const rf: f64 = @floatFromInt(x.rhs);
+                        if (comptime isBinOpCmp(kind)) {
+                            const taken = evalFlonumCmp(kind, lhs.flonumToDouble(), rf);
+                            regs[x.dst] = Value.fromBool(taken);
+                            var next_pc = pc + 1;
+                            var next_word = v.fetch(publish, next_pc);
+                            if (opOf(next_word) == .brif) {
+                                const br: Brif = @bitCast(next_word);
+                                if (br.cond == x.dst) {
+                                    const to: usize = if (taken) br.truthy else br.falsy;
+                                    if (to > next_pc) {
+                                        next_pc = to;
+                                        next_word = v.fetch(publish, to);
+                                    }
+                                }
+                            }
+                            pc = next_pc;
+                            word = next_word;
+                            continue :vm opOf(word);
+                        }
+                        if (evalFlonumArith(kind, lhs.flonumToDouble(), rf)) |res| {
+                            regs[x.dst] = res;
+                            pc += 1;
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
                     }
                 } else if (comptime op == .binopi_shl) {
                     if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
@@ -5471,6 +5530,36 @@ fn isBinOpCmp(comptime kind: lir.BinOpKind) bool {
         .lt, .le, .gt, .ge, .eq, .neq => true,
         else => false,
     };
+}
+
+fn isFloatBinOp(comptime kind: lir.BinOpKind) bool {
+    return switch (kind) {
+        .add, .sub, .mul, .div, .lt, .le, .gt, .ge, .eq, .neq => true,
+        else => false,
+    };
+}
+
+inline fn evalFlonumCmp(comptime kind: lir.BinOpKind, a: f64, b: f64) bool {
+    return switch (kind) {
+        .lt => a < b,
+        .le => a <= b,
+        .gt => a > b,
+        .ge => a >= b,
+        .eq => a == b,
+        .neq => a != b,
+        else => unreachable,
+    };
+}
+
+inline fn evalFlonumArith(comptime kind: lir.BinOpKind, a: f64, b: f64) ?Value {
+    const res = switch (kind) {
+        .add => a + b,
+        .sub => a - b,
+        .mul => a * b,
+        .div => a / b,
+        else => unreachable,
+    };
+    return Value.flonumFromDouble(res);
 }
 
 inline fn evalFixnumCmp(comptime kind: lir.BinOpKind, lhs: Value, rhs: Value) bool {
