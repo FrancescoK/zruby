@@ -202,7 +202,7 @@ $ zruby exec rake test   # run a gem's executable
 
 With `zruby install`, options for a gem go after its name: `zruby install rake --no-document`.
 
-Gems are installed in `$XDG_DATA_HOME/gem/zruby/4.1.0` (`~/.local/share/gem/zruby/4.1.0` if `XDG_DATA_HOME` isn't set).
+Gems are installed in `$XDG_DATA_HOME/gem/zruby/4.2.0` (`~/.local/share/gem/zruby/4.2.0` if `XDG_DATA_HOME` isn't set).
 Set `GEM_HOME` to install them somewhere else.
 
 `zruby exec` uses the gems in your Gemfile if there is one, and all installed gems if there isn't.

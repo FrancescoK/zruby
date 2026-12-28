@@ -253,6 +253,9 @@ pub const RArray = struct {
         const rhs = scope.hold(Self, rhs_v);
         const a_len = lhs.ptr().len();
         const b_len = rhs.ptr().len();
+        if (a_len > max_capa or b_len > max_capa - a_len) {
+            return rt.raiseWith(rt.eArgumentError, "array size too big");
+        }
         const total = a_len + b_len;
         const out_v = try RArray.init(rt, total, rt.cArray);
         if (total == 0) return out_v;

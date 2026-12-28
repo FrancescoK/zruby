@@ -1779,6 +1779,8 @@ pub const RClass = extern struct {
         if (recv.isFrozen()) return rt.raiseFrozen(recv);
         if (args.len == 0) return recv;
 
+        var dirty = false;
+        defer if (dirty) rt.invalidateConsts(recv);
         for (args) |a| {
             const name = if (a.isSymbol())
                 rt.shared.symbols.nameOf(a.toSymbolId())
@@ -1789,7 +1791,7 @@ pub const RClass = extern struct {
 
             const id = rt.isInterned(name) orelse return raiseUndefinedConstant(rt, recv, name);
             if (!recv.cast(RClass).setConstPrivate(id, is_private)) return raiseUndefinedConstant(rt, recv, name);
-            rt.invalidateConsts(recv);
+            dirty = true;
         }
         return recv;
     }
@@ -1811,13 +1813,15 @@ pub const RClass = extern struct {
         if (mod.get().isFrozen()) return rt.raiseFrozen(mod.get());
 
         const len = ary.ptr().len();
+        var dirty = false;
+        defer if (dirty) rt.invalidateConsts(mod.get());
         for (0..len) |i| {
             const elem = try ary.ptr().get(@intCast(i));
             const id = try rt.nameArgToId(elem);
             if (!mod.get().cast(RClass).setConstDeprecated(id)) {
                 return raiseUndefinedConstant(rt, mod.get(), rt.id2name(id));
             }
-            rt.invalidateConsts(mod.get());
+            dirty = true;
         }
         return mod.get();
     }

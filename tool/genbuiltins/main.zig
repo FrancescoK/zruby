@@ -271,7 +271,7 @@ pub fn main(init: std.process.Init) !void {
         return error.InvalidArgs;
     };
 
-    var ruby_version: []const u8 = "4.1.0";
+    var ruby_version: []const u8 = "4.2.0";
     var patches: std.ArrayList(FilePatch) = .empty;
     var exclude_prefixes: std.ArrayList([]const u8) = .empty;
     var seen_paths: std.StringHashMapUnmanaged(void) = .empty;

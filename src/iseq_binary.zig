@@ -771,7 +771,8 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         };
 
         const m = rec.meta;
-        if (m.ivar_cache_len > vm_interp.no_ic or m.const_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
+        const max_cache_len: u32 = @as(u32, std.math.maxInt(u16)) + 1;
+        if (m.ivar_cache_len > max_cache_len or m.const_cache_len > max_cache_len) return error.CorruptBytecode;
         const ar = m.arity;
         iseqs[i] = .{
             .name = try resolveSymName(sym_strings, rec.name_str),
@@ -1069,7 +1070,8 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             origin_path;
 
         const m = rec.meta;
-        if (m.ivar_cache_len > vm_interp.no_ic or m.const_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
+        const max_cache_len: u32 = @as(u32, std.math.maxInt(u16)) + 1;
+        if (m.ivar_cache_len > max_cache_len or m.const_cache_len > max_cache_len) return error.CorruptBytecode;
         const ar = m.arity;
         const meta: Meta = .{
             .arity = .{

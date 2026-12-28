@@ -1265,6 +1265,8 @@ pub const Runtime = struct {
         const cursor = scope.holdRef(held_mod.get());
         self.lockHierarchy();
         defer self.unlockHierarchy();
+        var mutated = false;
+        errdefer if (mutated) self.invalidateMethodsLocked(cls.get());
         // Insert below origin so prepended modules stay ahead of included ones.
         const origin = cls.get().cast(RClass).getOrigin();
         const insert = scope.holdRef(if (origin.isHeapObject()) origin else cls.get());
@@ -1290,6 +1292,7 @@ pub const Runtime = struct {
             // is re-read after it returns.
             const ic = try RClass.initIClass(self, owner, insert.get().cast(RClass).getSuper());
             insert.get().cast(RClass).setSuper(self.heap, ic);
+            mutated = true;
             insert.set(ic);
             self.heap.writeRef(ic, &ic.cast(RClass).attached, cls.get());
             try self.appendWeak(cursor.get().resolveIClass(), "includers", insert.get());
@@ -1358,11 +1361,14 @@ pub const Runtime = struct {
         const cursor = scope.holdRef(held_mod.get());
         self.lockHierarchy();
         defer self.unlockHierarchy();
+        var mutated = false;
+        errdefer if (mutated) self.invalidateMethodsLocked(cls.get());
 
         if (!cls.get().cast(RClass).getOrigin().isHeapObject()) {
             const origin = try RClass.initIClass(self, cls.get(), cls.get().cast(RClass).getSuper());
             self.heap.writeRef(origin, &origin.cast(RClass).attached, cls.get());
             cls.get().cast(RClass).setSuper(self.heap, origin);
+            mutated = true;
             self.heap.publishRef(cls.get(), &cls.get().cast(RClass).origin, origin);
         }
 
@@ -1383,6 +1389,7 @@ pub const Runtime = struct {
             }
             const ic = try RClass.initIClass(self, owner, insert.get().cast(RClass).getSuper());
             insert.get().cast(RClass).setSuper(self.heap, ic);
+            mutated = true;
             insert.set(ic);
             self.heap.writeRef(ic, &ic.cast(RClass).attached, cls.get());
             try self.appendWeak(cursor.get().resolveIClass(), "includers", insert.get());
