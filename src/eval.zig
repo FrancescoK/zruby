@@ -222,7 +222,10 @@ fn evalBlock(rt: *Runtime, self_v: Value, src: Value, binding: Value, file: Valu
         error.RubyException => return error.RubyException,
         else => return rt.raisef(rt.eScriptError, "cannot compile eval ({t})", .{err}),
     });
-    if (!has_file) iseq.get().cast(RISeq).setAbsolutePathTree(@fromBackingInt(0));
+    if (!has_file) {
+        const none = try rt.intern("");
+        iseq.get().cast(RISeq).setAbsolutePathTree(none);
+    }
 
     const b = scope.holdRef(try RBlock.init(rt, rt.cProc, iseq.get(), cref.get(), recv.get(), blk.get(), env.get()));
     const home = if (outer_code.get().isLayout(.method))

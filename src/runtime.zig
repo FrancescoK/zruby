@@ -2442,7 +2442,7 @@ pub const Runtime = struct {
                 break :blk .{ .path = f.path orelse return null, .line = std.math.lossyCast(u29, f.line orelse 0) };
             },
         };
-        if (at.path == @as(SymbolId, @fromBackingInt(0)) or !isUserPath(self, at.path)) return null;
+        if (self.shared.symbols.nameOf(at.path).len == 0 or !isUserPath(self, at.path)) return null;
         return at;
     }
 

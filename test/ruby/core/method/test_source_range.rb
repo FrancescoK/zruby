@@ -66,6 +66,15 @@ class TestSourceRange < ZRuby::TestCase
     assert_nil Methods.class_eval("def evaled; end; instance_method(:evaled)", "/path").source_range.absolute_path
   end
 
+  # The first symbol there is.
+  def test_file_named_initialize
+    block = eval("proc { 1 }", nil, "initialize", 5)
+    assert_equal ["initialize", 5], block.source_location
+    assert_equal "initialize", block.source_range.path
+    eval("NAMED_INITIALIZE = 1", binding, "initialize", 7)
+    assert_equal ["initialize", 7], self.class.const_source_location(:NAMED_INITIALIZE)
+  end
+
   def test_object
     range = eval("proc { 1 }", nil, "file").source_range
     assert_equal "#<Ruby::SourceRange file:(1,5)-(1,10)>", range.inspect

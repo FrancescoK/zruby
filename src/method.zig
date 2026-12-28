@@ -510,25 +510,25 @@ pub const RMethod = struct {
         return if (def.kind == .iseq or def.kind == .bmethod) def.code.iseq.cast(RISeq) else null;
     }
 
-    fn hasSource(iseq: *RISeq) bool {
-        return !iseq.trusted and iseq.origin_len != 0 and @backingInt(iseq.origin_path) != 0;
+    fn hasSource(rt: *Runtime, iseq: *RISeq) bool {
+        return !iseq.trusted and iseq.origin_len != 0 and rt.shared.symbols.nameOf(iseq.origin_path).len != 0;
     }
 
     /// A `Ruby::SourceRange`, or nil.
     pub fn iseqSourceRange(rt: *Runtime, iseq: *RISeq) runtime.Error!Value {
-        if (!hasSource(iseq)) return .qnil;
+        if (!hasSource(rt, iseq)) return .qnil;
         // Copied out, as what follows can move it.
         const span = iseq.span;
         const origin_path = iseq.origin_path;
         // `-e` has none either, and there the ISeq just repeats the path.
         const has_absolute = !span.in_eval and std.fs.path.isAbsolute(rt.shared.symbols.nameOf(iseq.absolute_path));
-        const absolute_path: SymbolId = if (has_absolute) iseq.absolute_path else @fromBackingInt(0);
+        const absolute_path: ?SymbolId = if (has_absolute) iseq.absolute_path else null;
 
         const scope = rt.newScope();
         defer scope.release();
         const range = scope.holdRef(try object.RObject.init(rt, rt.cSourceRange));
-        inline for (.{ "path", "absolute_path" }, .{ origin_path, absolute_path }) |name, id| {
-            const path = scope.holdRef(if (@backingInt(id) == 0) .qnil else try rt.newFrozenString(rt.shared.symbols.nameOf(id)));
+        inline for (.{ "path", "absolute_path" }, .{ @as(?SymbolId, origin_path), absolute_path }) |name, path_id| {
+            const path = scope.holdRef(if (path_id) |id| try rt.newFrozenString(rt.shared.symbols.nameOf(id)) else .qnil);
             const ivar = try rt.intern(name);
             try range.get().writeIvarUnchecked(rt, ivar, path.get());
         }
@@ -540,7 +540,7 @@ pub const RMethod = struct {
     }
 
     pub fn iseqSourceLocation(rt: *Runtime, iseq: *RISeq) runtime.Error!Value {
-        if (!hasSource(iseq)) return Value.qnil;
+        if (!hasSource(rt, iseq)) return Value.qnil;
         const line = iseq.span.start_line;
 
         const scope = rt.newScope();
