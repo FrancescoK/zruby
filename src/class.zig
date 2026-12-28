@@ -1084,11 +1084,10 @@ pub const RClass = extern struct {
         const d = scope.hold(RClass, dest);
         const o = scope.hold(RClass, orig);
 
-        const origin = o.ptr().getOrigin();
-        d.ptr().setSuper(rt.heap, (if (origin.isHeapObject()) origin else o.get()).cast(RClass).getSuper());
         {
             rt.lockHierarchy();
             defer rt.unlockHierarchy();
+            try copyIncludes(rt, d.get(), o.get());
             try rebuildStarts(d.get(), rt);
         }
 
@@ -1117,7 +1116,32 @@ pub const RClass = extern struct {
 
         _ = try object.objCloneSingletonClass(rt, d.get(), o.get());
         try copyPrepends(rt, d.get(), o.get());
+        rt.invalidateMethods(d.get());
         return d.get();
+    }
+
+    /// Gives `dest` its own iclasses for what `orig` includes, so a change to one of
+    /// those modules reaches it. Under `lockHierarchy`.
+    fn copyIncludes(rt: *Runtime, dest: Value, orig: Value) !void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const d = scope.holdRef(dest);
+        const origin = orig.cast(RClass).getOrigin();
+        const node = scope.holdRef((if (origin.isHeapObject()) origin else orig).cast(RClass).getSuper());
+        d.get().cast(RClass).setSuper(rt.heap, node.get());
+        // The iclass above a refinement stands for the module it refines.
+        if (orig.cast(RClass).is_refinement) return;
+
+        const last = scope.holdRef(d.get());
+        while (node.get().isIClass()) {
+            const next = node.get().cast(RClass).getSuper();
+            const ic = try initIClass(rt, node.get().resolveIClass(), next);
+            rt.heap.writeRef(ic, &ic.cast(RClass).attached, d.get());
+            last.get().cast(RClass).setSuper(rt.heap, ic);
+            last.set(ic);
+            try rt.appendWeak(ic.resolveIClass(), "includers", ic);
+            node.set(last.get().cast(RClass).getSuper());
+        }
     }
 
     /// Gives `dest` its own copies of `orig`'s constants and their locations.
