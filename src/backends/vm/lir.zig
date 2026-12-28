@@ -920,6 +920,7 @@ const LirAssembler = struct {
     stubs: []const Stub,
     children: []const *Function,
     save_sets: regalloc.SaveSets,
+    sealed: bool = true,
 
     fn childIndexOf(self: *const LirAssembler, f: *Function) !u16 {
         const i = std.mem.indexOfScalar(*Function, self.children, f) orelse
@@ -1418,7 +1419,7 @@ const LirAssembler = struct {
             .invokeblock => |x| try self.emitInvokeBlock(mem, insn, x),
             .invokebuiltin => |x| try self.emitInvokeBuiltin(mem, insn, x),
             .call => |x| {
-                if (callBinOpKind(x)) |kind| {
+                if (if (self.sealed) callBinOpKind(x) else null) |kind| {
                     const lhs = try site.read(x.recv);
                     const saved = self.save_sets.get(insn.resolve().id);
                     const dst = self.lazyDst(insn, saved);
@@ -1980,13 +1981,15 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
         }
     }
 
+    const sealed = func.trusted or func.sealed;
     var out = LirAssembler.init(layout, frame, arena, stubs.items, save_sets, func.children);
+    out.sealed = sealed;
     defer out.deinit(mem);
     const est_insns = (func.insn_count -| 16) / 2;
     try out.insns.ensureTotalCapacity(mem, est_insns);
     try out.origins.ensureTotalCapacity(mem, est_insns);
     if (check) try out.symbols.ensureTotalCapacity(mem, est_insns);
-    const fusion = try Fusion.plan(arena, func.blocks, func.insn_count);
+    const fusion = try Fusion.plan(arena, func.blocks, func.insn_count, sealed);
 
     const ends = try mem.alloc(usize, func.blocks.len);
     defer mem.free(ends);
@@ -2287,7 +2290,7 @@ const Fusion = struct {
     imm_uses: []u8 = &.{},
     branches: std.DynamicBitSetUnmanaged = .{},
 
-    fn plan(arena: std.mem.Allocator, blocks: []const *BasicBlock, insn_count: usize) !Fusion {
+    fn plan(arena: std.mem.Allocator, blocks: []const *BasicBlock, insn_count: usize, sealed: bool) !Fusion {
         var out: Fusion = .{
             .uses = try arena.alloc(u8, insn_count),
             .imm_uses = try arena.alloc(u8, insn_count),
@@ -2313,7 +2316,7 @@ const Fusion = struct {
                 switch (insn.data) {
                     .add, .sub => |x| out.immediateUse(i16, x.rhs),
                     .cget => |x| out.immediateUse(u8, x.key),
-                    .call => |x| if (callBinOpKind(x) != null) out.immediateUse(u8, x.params[0]),
+                    .call => |x| if (sealed and callBinOpKind(x) != null) out.immediateUse(u8, x.params[0]),
                     .cond => |x| {
                         const p = prev orelse continue;
                         if (!p.isComparison() or x.condition.resolve() != p or out.uses[p.id] != 1) continue;
