@@ -588,6 +588,7 @@ pub const RProcess = struct {
             if (rc != 0) return errno.raise(rt, std.c.errno(rc), null, "daemon");
         }
         if (!noclose.isTruthy()) {
+            // Going on without it is what CRuby does.
             const fd = std.c.open("/dev/null", .{ .ACCMODE = .RDWR });
             if (fd >= 0) {
                 for (0..3) |stdio| _ = std.c.dup2(fd, @intCast(stdio));

@@ -235,7 +235,7 @@ module Process
   #: (?bool?, ?bool?) -> Integer
   def self.daemon nochdir = nil, noclose = nil
     { noclose:, nochdir: }.each do |name, val|
-      raise ArgumentError, "expected true or false as #{name}: #{val.inspect}" unless val.nil? || val == true || val == false
+      raise ArgumentError, "expected true or false as #{name}: #{val.inspect}" unless nil.equal?(val) || true.equal?(val) || false.equal?(val)
     end
     raise Ractor::IsolationError, "can not fork from non-main Ractors" unless Ractor.main?
     # The child has a copy of what is buffered, and must not write it again.

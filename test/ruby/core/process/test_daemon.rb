@@ -91,7 +91,22 @@ class TestProcessDaemon < ZRuby::TestCase
     assert_equal 1, threads
   end
 
+  def test_without_null_device
+    result = in_child do
+      Process.setrlimit(:NOFILE, 40)
+      files = []
+      begin
+        loop { files << File.open(__FILE__) }
+      rescue Errno::EMFILE
+      end
+      Process.daemon
+    end
+    assert_equal 0, result
+  end
+
   def test_errors
+    lying = Class.new { def ==(_) = true; def nil? = true }.new
+    assert_raise(ArgumentError) { Process.daemon(lying) }
     assert_equal "expected true or false as nochdir: 0", assert_raise(ArgumentError) { Process.daemon(0) }.message
     assert_equal "expected true or false as noclose: :a", assert_raise(ArgumentError) { Process.daemon(true, :a) }.message
     assert_raise(ArgumentError) { Process.daemon(true, true, true) }
