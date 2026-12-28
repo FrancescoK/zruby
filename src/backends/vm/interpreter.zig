@@ -104,6 +104,7 @@ const IvarCache = @import("../../iseq.zig").IvarCache;
 const MethodCache = @import("../../iseq.zig").MethodCache;
 const RIvarCacheTable = @import("../../iseq.zig").RIvarCacheTable;
 const RMethodCacheTable = @import("../../iseq.zig").RMethodCacheTable;
+const RConstCacheEntry = @import("../../iseq.zig").RConstCacheEntry;
 const CatchEntry = @import("../../iseq.zig").CatchEntry;
 const CallInfo = @import("../../iseq.zig").CallInfo;
 const RCallInfo = @import("../../iseq.zig").RCallInfo;
@@ -3292,11 +3293,6 @@ pub const VM = struct {
                 self.ec.sp = sp;
                 regs[x.dst] = try RString.concat(self.rt, regs[x.lhs], regs[x.rhs]);
             },
-            .ldrconst => {
-                const x: GetConstant = @bitCast(word);
-                self.ec.sp = sp;
-                regs[x.dst] = try self.rt.constLookup(regs[x.owner], iseq.symbolIds()[x.sym], pc);
-            },
             .strconst => {
                 const x: SetConstant = @bitCast(word);
                 self.ec.sp = sp;
@@ -3550,6 +3546,35 @@ pub const VM = struct {
         }
     }
 
+    noinline fn loadConstSlow(self: *VM, iseq_in: *RISeq, owner_in: Value, sym: u16, cc: u16, sp: usize, pc: usize) RtError!Value {
+        self.ec.sp = sp;
+        const scope = self.rt.newScope();
+        defer scope.release();
+        const iseq_ref = scope.hold(RISeq, Value.fromHeapPtr(iseq_in));
+        const owner_ref = scope.holdRef(owner_in);
+        const name = iseq_ref.ptr().symbolIds()[sym];
+        const serial: u64 = if (owner_ref.get().isCref())
+            owner_ref.get().cast(RCRef).constSerial()
+        else if (owner_ref.get().isClass() or owner_ref.get().isModule())
+            owner_ref.get().cast(RClass).constSerial()
+        else
+            0;
+        var cacheable = false;
+        const val_ref = scope.holdRef(try self.rt.constLookupCached(owner_ref.get(), name, pc, &cacheable));
+        if (cacheable and serial != 0) {
+            const cur_serial = if (owner_ref.get().isCref())
+                owner_ref.get().cast(RCRef).constSerial()
+            else
+                owner_ref.get().cast(RClass).constSerial();
+            if (cur_serial == serial) {
+                const entry = try RConstCacheEntry.init(self.rt, owner_ref.get(), val_ref.get(), serial);
+                const cur_iseq = iseq_ref.ptr();
+                self.rt.heap.publishRef(cur_iseq.const_caches, cur_iseq.constCacheSlot(cc), entry);
+            }
+        }
+        return val_ref.get();
+    }
+
     noinline fn readIvarSlow(self: *VM, iseq: *RISeq, recv: Value, sym: u16, ic_idx: u16, sp: usize) RtError!Value {
         if (!recv.isHeapObject()) return Value.qnil;
         const name = iseq.symbolIds()[sym];
@@ -3620,7 +3645,6 @@ pub const VM = struct {
             .toregexp,
             .anytostring,
             .concatstring,
-            .ldrconst,
             .strconst,
             .defined,
             .defmethod,
@@ -3661,6 +3685,34 @@ pub const VM = struct {
                         continue :vm opOf(word);
                     },
                 }
+            },
+            .ldrconst => {
+                const x: GetConstant = @bitCast(word);
+                const owner = regs[x.owner];
+                const entry_v = v.iseq.constCacheAt(x.cc);
+                if (entry_v.isHeapObject()) {
+                    const e = entry_v.cast(RConstCacheEntry);
+                    if (e.recv_class == owner) {
+                        const cur_serial = if (owner.isCref()) owner.cast(RCRef).constSerial() else owner.cast(RClass).constSerial();
+                        if (e.serial == cur_serial and
+                            (self.rt.ractor_id == 0 or !e.target.isHeapObject() or object.isMarkedShareable(e.target)))
+                        {
+                            regs[x.dst] = e.target;
+                            pc += 1;
+                            word = v.fetch(publish, pc);
+                            continue :vm opOf(word);
+                        }
+                    }
+                }
+                regs[x.dst] = self.loadConstSlow(v.iseq, owner, x.sym, x.cc, sp, pc) catch |err| {
+                    try self.intoHandler(err, cursor, entry_sp);
+                    word = v.fetch(publish, pc);
+                    continue :vm opOf(word);
+                };
+                v.reload(stack[fp + frame_method]);
+                pc += 1;
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
             },
             .cget => {
                 const x: Index = @bitCast(word);
@@ -5495,7 +5547,8 @@ noinline fn readIvarDefSlow(rt: *const Runtime, def: *RMethodDef, recv: Value) V
 }
 
 inline fn tryReadIvarCached(iseq: *RISeq, recv: Value, ic_idx: u16) ?Value {
-    if (!recv.isHeapObject()) return null;
+    if (recv.raw() & Value.TAG_MASK != 0) return null;
+    if (recv.raw() == 0) return null;
     const h = recv.header();
     const layout = h.bits.layout;
     if (layout == .class or layout == .module) return null;
@@ -5818,7 +5871,7 @@ pub const ToRegexp = bitpack struct(u64) { op: Op, dst: u8, src: u8, options: re
 pub const Sym = bitpack struct(u64) { op: Op, dst: u8, sym: u16, _pad: u32 = 0 };
 pub const GetGlobal = bitpack struct(u64) { op: Op, dst: u8, sym: u16, _pad: u32 = 0 };
 pub const SetGlobal = bitpack struct(u64) { op: Op, src: u8, sym: u16, _pad: u32 = 0 };
-pub const GetConstant = bitpack struct(u64) { op: Op, dst: u8, owner: u8, sym: u16, _pad: u24 = 0 };
+pub const GetConstant = bitpack struct(u64) { op: Op, dst: u8, owner: u8, sym: u16, cc: u16 = 0, _pad: u8 = 0 };
 pub const Defined = bitpack struct(u64) { op: Op, dst: u8, on: u8, sym: u16, kind: ir.DefinedKind, caller: u8, _pad: u8 = 0 };
 /// Same three operand widths as `GetConstant` and deliberately a different type: the
 /// register here is read, not written, and a site that reads `x.dst` off one of these
@@ -6281,6 +6334,7 @@ const Pools = struct {
     call_infos: std.ArrayList(CallInfoEntry) = .empty,
     self_ivar_caches: std.ArrayList(SelfIvarCache) = .empty,
     ivar_cache_len: u32 = 0,
+    const_cache_len: u32 = 0,
 
     const Pair = struct { class: []const u8, name: []const u8, simple: ?u8, final: bool, k: u16 };
     const SelfIvarCache = struct { sym: u16, is_write: bool, ic: u16 };
@@ -6289,6 +6343,13 @@ const Pools = struct {
         if (self.ivar_cache_len > std.math.maxInt(u16)) return error.PoolFull;
         const idx: u16 = @intCast(self.ivar_cache_len);
         self.ivar_cache_len += 1;
+        return idx;
+    }
+
+    fn nextConstCache(self: *Pools) !u16 {
+        if (self.const_cache_len > std.math.maxInt(u16)) return error.PoolFull;
+        const idx: u16 = @intCast(self.const_cache_len);
+        self.const_cache_len += 1;
         return idx;
     }
 
@@ -6609,6 +6670,7 @@ const Pools = struct {
                 .dst = try p.reg(x.dst),
                 .owner = try p.reg(x.owner),
                 .sym = try p.symbolIndex(x.name),
+                .cc = try p.nextConstCache(),
             }),
             .defined => |x| @bitCast(Defined{
                 .op = .defined,
@@ -7164,6 +7226,7 @@ pub fn encodeAssembly(alloc: std.mem.Allocator, spec: Assembly) !EncodedISeq {
 
     var meta = spec.meta;
     meta.ivar_cache_len = pools.ivar_cache_len;
+    meta.const_cache_len = pools.const_cache_len;
 
     return .{
         .name = try alloc.dupe(u8, spec.name),
@@ -7341,6 +7404,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
             .leaf = encoded.meta.leaf,
             .leaf_val = encoded.meta.leaf_val,
             .ivar_cache_len = encoded.meta.ivar_cache_len,
+            .const_cache_len = encoded.meta.const_cache_len,
         },
         rt.cISeq,
     );

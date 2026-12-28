@@ -37,7 +37,7 @@ const RRegexp = regexp.RRegexp;
 const primitive = @import("primitive.zig");
 
 pub const Magic = [4]u8{ 'Z', 'R', 'B', 1 };
-pub const CurrentVersion = 17;
+pub const CurrentVersion = 18;
 
 /// High bit set on an encoded symbol ref means the low 31 bits are a direct
 /// `symbol.builtin_preset` `SymbolId` (no string bytes stored, no `rt.intern` at load).
@@ -101,6 +101,7 @@ pub const SerializedMeta = extern struct {
     backref_slot: u16 = 0,
     leaf_val: u64 = 0,
     ivar_cache_len: u32 = 0,
+    const_cache_len: u32 = 0,
 };
 
 pub const ISeqRecord = extern struct {
@@ -460,6 +461,7 @@ pub fn dumpWithTargetHash(alloc: std.mem.Allocator, roots: []const EncodedISeq, 
                 .leaf_val = iseq.meta.leaf_val.raw(),
                 .self_types_bits = iseq.meta.self_types.toBits(),
                 .ivar_cache_len = iseq.meta.ivar_cache_len,
+                .const_cache_len = iseq.meta.const_cache_len,
             },
         };
     }
@@ -769,7 +771,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
         };
 
         const m = rec.meta;
-        if (m.ivar_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
+        if (m.ivar_cache_len > vm_interp.no_ic or m.const_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
         const ar = m.arity;
         iseqs[i] = .{
             .name = try resolveSymName(sym_strings, rec.name_str),
@@ -822,6 +824,7 @@ pub fn deserialize(alloc: std.mem.Allocator, raw_bytes: []const u8) DeserializeE
                 .leaf_val = Value.fromRaw(m.leaf_val),
                 .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
                 .ivar_cache_len = m.ivar_cache_len,
+                .const_cache_len = m.const_cache_len,
             },
         };
     }
@@ -1066,7 +1069,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             origin_path;
 
         const m = rec.meta;
-        if (m.ivar_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
+        if (m.ivar_cache_len > vm_interp.no_ic or m.const_cache_len > vm_interp.no_ic) return error.CorruptBytecode;
         const ar = m.arity;
         const meta: Meta = .{
             .arity = .{
@@ -1100,6 +1103,7 @@ pub fn load(alloc: std.mem.Allocator, rt: *Runtime, scope: *Scope, bytes: []cons
             .lock = @fromBackingInt(@intCast(m.lock)),
             .self_types = TypeSet.fromBits(@truncate(m.self_types_bits)),
             .ivar_cache_len = m.ivar_cache_len,
+            .const_cache_len = m.const_cache_len,
         };
 
         const obj = try RISeq.initUnfilled(

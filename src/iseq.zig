@@ -292,6 +292,8 @@ pub const RIvarCacheTable = struct {
     }
 };
 
+pub const RConstCacheEntry = RMethodCacheEntry;
+
 pub const RMethodCacheEntry = struct {
     header: ObjectHeader,
     recv_class: Value = Value.absent,
@@ -492,6 +494,7 @@ pub const Meta = struct {
     /// guards are gone. `bottom` when nothing is.
     self_types: object.TypeSet = .bottom,
     ivar_cache_len: u32 = 0,
+    const_cache_len: u32 = 0,
 };
 
 /// A compiled instruction sequence.
@@ -506,6 +509,7 @@ pub const RISeq = extern struct {
     kw_names: Value = Value.absent,
     ivar_caches: Value = Value.absent,
     method_caches: Value = Value.absent,
+    const_caches: Value = Value.absent,
     /// Immediate return value for `.imm` leaf bodies (never a heap reference).
     leaf_val: Value = Value.absent,
     insn_len: usize,
@@ -642,6 +646,14 @@ pub const RISeq = extern struct {
             Value.absent
         else
             try RMethodCacheTable.init(rt.heap, call_info_len));
+        const cc_table = scope.holdRef(if (meta.const_cache_len == 0)
+            Value.absent
+        else blk: {
+            const buf_v = try ArrayBuffer.init(rt, meta.const_cache_len);
+            const buf = buf_v.cast(ArrayBuffer);
+            for (0..meta.const_cache_len) |_| buf.push(rt.heap, Value.qnil);
+            break :blk buf_v;
+        });
 
         const cell = try rt.heap.allocCell(RISeq.cellSize(
             words.len,
@@ -692,6 +704,7 @@ pub const RISeq = extern struct {
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.kw_names, kw.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.ivar_caches, ic_table.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.method_caches, mc_table.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.const_caches, cc_table.get());
         return obj;
     }
 
@@ -878,6 +891,16 @@ pub const RISeq = extern struct {
 
     pub inline fn methodPolyAt(self: *RISeq, idx: u16) *MethodCache.Poly {
         return &self.methodCacheTable().coldSlots()[idx];
+    }
+
+    pub inline fn constCacheAt(self: *RISeq, idx: u16) Value {
+        std.debug.assert(self.const_caches.isHeapObject());
+        return @atomicLoad(Value, &self.const_caches.cast(ArrayBuffer).slice()[idx], .acquire);
+    }
+
+    pub inline fn constCacheSlot(self: *RISeq, idx: u16) *Value {
+        std.debug.assert(self.const_caches.isHeapObject());
+        return &self.const_caches.cast(ArrayBuffer).slice()[idx];
     }
 
     pub fn toValue(self: *RISeq) Value {

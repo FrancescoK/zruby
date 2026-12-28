@@ -883,6 +883,7 @@ pub const RCRef = struct {
     class_or_self: Value,
     next: Value,
     refinements: Value = Value.qnil,
+    const_serial: u64 = 1,
     visibility: RMethod.Visibility,
     is_module_func: bool = false,
     no_singleton: bool = false,
@@ -909,7 +910,7 @@ pub const RCRef = struct {
             .is_module_func = false,
             .has_refinements = nxt_val.isCref() and nxt_val.cast(RCRef).has_refinements,
         };
-        return Value.fromHeapPtr(cref);
+        return registerForConsts(rt, Value.fromHeapPtr(cref));
     }
 
     pub fn duplicate(rt: *Runtime, src_v: Value) !Value {
@@ -936,7 +937,7 @@ pub const RCRef = struct {
             .has_refinements = s.has_refinements,
             .is_refined_proc = s.is_refined_proc,
         };
-        return Value.fromHeapPtr(copy);
+        return registerForConsts(rt, Value.fromHeapPtr(copy));
     }
 
     /// Shallow copy for a method body: resets visibility to public and clears
@@ -962,7 +963,34 @@ pub const RCRef = struct {
             .has_refinements = s.has_refinements,
             .is_refined_proc = s.is_refined_proc,
         };
-        return Value.fromHeapPtr(copy);
+        return registerForConsts(rt, Value.fromHeapPtr(copy));
+    }
+
+    pub inline fn constSerial(self: *const RCRef) u64 {
+        return @atomicLoad(u64, &self.const_serial, .acquire);
+    }
+
+    pub inline fn bumpConstSerial(self: *RCRef) void {
+        _ = @atomicRmw(u64, &self.const_serial, .Add, 1, .release);
+    }
+
+    fn registerForConsts(rt: *Runtime, cref_in: Value) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const cref = scope.holdRef(cref_in);
+        if (!rt.cObject.isHeapObject()) return cref.get();
+        rt.lockHierarchy();
+        defer rt.unlockHierarchy();
+        var saw_object = false;
+        var cur = scope.holdRef(cref.get());
+        while (cur.get().isCref()) {
+            const k = cur.get().cast(RCRef).crefClass();
+            if (k == rt.cObject) saw_object = true;
+            try rt.appendWeak(k, "crefs", cref.get());
+            cur.set(cur.get().cast(RCRef).next);
+        }
+        if (!saw_object) try rt.appendWeak(rt.cObject, "crefs", cref.get());
+        return cref.get();
     }
 
     pub fn outer(self: *const RCRef) ?*RCRef {

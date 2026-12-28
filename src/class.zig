@@ -97,6 +97,7 @@ pub const RClass = extern struct {
     /// A `WeakList` of the classes made with this one as their superclass, so an
     /// include here can be checked against what they already define.
     subclasses: Value = Value.absent,
+    crefs: Value = Value.absent,
     size_estimate: usize = 0,
     /// Made while the builtins load. See `Runtime.checkRedefinable`.
     builtin: bool = false,
@@ -129,6 +130,7 @@ pub const RClass = extern struct {
     /// Bumped whenever a method lookup on this class (or an ancestor) may change.
     /// Starts at 1 so 0 is an uninitialized cache sentinel.
     method_serial: u64 = 1,
+    const_serial: u64 = 1,
 
     comptime {
         std.debug.assert(@offsetOf(RClass, "fields") == @sizeOf(ObjectHeader));
@@ -157,6 +159,14 @@ pub const RClass = extern struct {
 
     pub inline fn bumpMethodSerial(self: *RClass) void {
         _ = @atomicRmw(u64, &self.method_serial, .Add, 1, .release);
+    }
+
+    pub inline fn constSerial(self: *const RClass) u64 {
+        return @atomicLoad(u64, &self.const_serial, .acquire);
+    }
+
+    pub inline fn bumpConstSerial(self: *RClass) void {
+        _ = @atomicRmw(u64, &self.const_serial, .Add, 1, .release);
     }
 
     /// Slots in a class's initial `RFields`
@@ -768,6 +778,7 @@ pub const RClass = extern struct {
         try nameAfterConst(rt, cls.get(), name, val.get());
 
         try tablePut(rt, cls, "constants", name, val.get());
+        rt.invalidateConsts(cls.get());
     }
 
     /// Sets `name` in one of the class's `IdTable`s, making or growing the table to fit.
@@ -1343,6 +1354,7 @@ pub const RClass = extern struct {
             try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, mod.get(), id, old.get());
         }
         mod.get().cast(RClass).constRemove(rt.heap, id);
+        rt.invalidateConsts(mod.get());
         if (entry.deprecated) try rt.warnDeprecatedConst(mod.get(), id, null);
         return old.get();
     }
@@ -1777,6 +1789,7 @@ pub const RClass = extern struct {
 
             const id = rt.isInterned(name) orelse return raiseUndefinedConstant(rt, recv, name);
             if (!recv.cast(RClass).setConstPrivate(id, is_private)) return raiseUndefinedConstant(rt, recv, name);
+            rt.invalidateConsts(recv);
         }
         return recv;
     }
@@ -1804,6 +1817,7 @@ pub const RClass = extern struct {
             if (!mod.get().cast(RClass).setConstDeprecated(id)) {
                 return raiseUndefinedConstant(rt, mod.get(), rt.id2name(id));
             }
+            rt.invalidateConsts(mod.get());
         }
         return mod.get();
     }

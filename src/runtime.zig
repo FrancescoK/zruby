@@ -1967,6 +1967,14 @@ pub const Runtime = struct {
     }
 
     pub fn constLookup(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!Value {
+        return self.constLookupInner(owner_in, id, caller_pc, null);
+    }
+
+    pub fn constLookupCached(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize, cacheable: *bool) Error!Value {
+        return self.constLookupInner(owner_in, id, caller_pc, cacheable);
+    }
+
+    fn constLookupInner(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize, cacheable: ?*bool) Error!Value {
         const scope = self.newScope();
         defer scope.release();
         const owner = scope.holdRef(owner_in);
@@ -1986,17 +1994,31 @@ pub const Runtime = struct {
                     self.nameOfClassOf(owner.get()),
                 });
 
-            const hit = found orelse return self.constMissing(owner.get(), id, Value.qnil);
-            if (is_scoped and hit.private) return self.constMissing(owner.get(), id, hit.owner);
+            const hit = found orelse {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, Value.qnil);
+            };
+            if (is_scoped and hit.private) {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, hit.owner);
+            }
             if (hit.value != Value.absent) {
                 const hit_owner = scope.holdRef(hit.owner);
                 const val = scope.holdRef(try self.checkConstRead(hit.owner, id, hit.value));
-                if (hit.deprecated) try self.warnDeprecatedConst(hit_owner.get(), id, caller_pc);
+                if (hit.deprecated) {
+                    if (cacheable) |c| c.* = false;
+                    try self.warnDeprecatedConst(hit_owner.get(), id, caller_pc);
+                } else if (cacheable) |c| {
+                    c.* = true;
+                }
                 return val.get();
             }
             // A settled load bound the constant or dropped the entry, so the next pass
             // makes progress.
-            if (!try self.autoloadConst(hit.owner, id)) return self.constMissing(owner.get(), id, Value.qnil);
+            if (!try self.autoloadConst(hit.owner, id)) {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, Value.qnil);
+            }
         }
     }
 
@@ -2048,6 +2070,7 @@ pub const Runtime = struct {
         }
 
         owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        self.invalidateConsts(owner.get());
         return true;
     }
 
@@ -2957,6 +2980,43 @@ pub const Runtime = struct {
         if (self.booting) return;
         std.debug.assert(self.shared.hierarchy.heldBy(self));
         invalidateMethodsWalk(class);
+        invalidateConstsWalk(class);
+    }
+
+    pub fn invalidateConsts(self: *Runtime, class: Value) void {
+        if (self.booting) return;
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        self.lockHierarchy();
+        defer self.unlockHierarchy();
+        invalidateConstsWalk(cls.get());
+    }
+
+    fn invalidateConstsWalk(class: Value) void {
+        const cls = class.cast(RClass);
+        cls.bumpConstSerial();
+        const crefs = cls.weakList("crefs");
+        if (crefs.isHeapObject()) {
+            for (crefs.cast(WeakList).slots()) |cr| {
+                if (cr.isHeapObject()) cr.cast(RCRef).bumpConstSerial();
+            }
+        }
+        const subs = cls.weakList("subclasses");
+        if (subs.isHeapObject()) {
+            for (subs.cast(WeakList).slots()) |sub| {
+                if (sub.isHeapObject()) invalidateConstsWalk(sub);
+            }
+        }
+        const includers = cls.weakList("includers");
+        if (includers.isHeapObject()) {
+            for (includers.cast(WeakList).slots()) |ic| {
+                if (ic.isHeapObject()) {
+                    const attached = ic.cast(RClass).attached;
+                    if (attached.isHeapObject()) invalidateConstsWalk(attached);
+                }
+            }
+        }
     }
 
     fn invalidateMethodsWalk(class: Value) void {

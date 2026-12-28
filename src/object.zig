@@ -1874,6 +1874,7 @@ fn forEachReferenceEx(
             if (cls.includers.isHeapObject()) visit(ctx, &cls.includers);
             if (cls.origin.isHeapObject()) visit(ctx, &cls.origin);
             if (cls.subclasses.isHeapObject()) visit(ctx, &cls.subclasses);
+            if (cls.crefs.isHeapObject()) visit(ctx, &cls.crefs);
             if (cls.fields.isHeapObject()) visit(ctx, &cls.fields);
             if (cls.refinements.isHeapObject()) visit(ctx, &cls.refinements);
             if (cls.activated_refinements.isHeapObject()) visit(ctx, &cls.activated_refinements);
@@ -2036,6 +2037,7 @@ fn forEachReferenceEx(
             if (iseq.kw_names.isHeapObject()) visit(ctx, &iseq.kw_names);
             if (iseq.ivar_caches.isHeapObject()) visit(ctx, &iseq.ivar_caches);
             if (iseq.method_caches.isHeapObject()) visit(ctx, &iseq.method_caches);
+            if (iseq.const_caches.isHeapObject()) visit(ctx, &iseq.const_caches);
         },
         .call_info, .ivar_cache_table => {},
         .method_cache_table => {
