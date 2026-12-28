@@ -2156,16 +2156,16 @@ test "Object#hash answers a Fixnum, the same one every time, and differs per obj
     const out = (try vm.evalString(mem,
         \\a = Object.new
         \\b = Object.new
-        \\[a.hash, a.hash, b.hash]
+        \\[a.hash, b.hash, a.hash]
     )).cast(RArray);
 
     // A Fixnum, not a raw u64: `hash` is Ruby-visible and has to answer an Integer.
     try testing.expect((try out.get(0)).isFixnum());
-    try testing.expectEqual(try out.get(0), try out.get(1));
+    try testing.expectEqual(try out.get(0), try out.get(2));
 
     // Two objects that are alike in every visible way still hash apart — this is
     // identity, which is what `Object#hash` is for.
-    try testing.expect((try out.get(0)) != try out.get(2));
+    try testing.expect((try out.get(0)) != try out.get(1));
 }
 
 test "the hash salt is seeded from the OS, not left at zero" {

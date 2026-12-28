@@ -2081,6 +2081,7 @@ pub const VM = struct {
         defer {
             self.ec.sp = entry_sp;
             self.ec.fp = entry_fp;
+            if (entry_fp == null) @memset(&self.ec.regs, Value.qundef);
         }
 
         if (entry_sp + frame_header_len > self.ec.stack.len) return self.overflow();
@@ -4260,7 +4261,37 @@ pub const VM = struct {
                 }
                 continue :vm .call;
             },
-            .call, .callstatic, .callfinal => {
+            .callfinal => {
+                const x: Call = @bitCast(word);
+                if (x.fast_argc != 0) {
+                    if (x.recv_self) regs[0] = stack[fp + frame_self];
+                    const frame_cref = method_mod.codeCref(stack[fp + frame_method]);
+                    if (frame_cref == .qnil or !frame_cref.cast(RCRef).has_refinements) {
+                        const cached = @atomicLoad(Value, &v.iseq.constSlice()[x.k + 1], .acquire);
+                        const maybe_target: ?Value = if (!cached.isSymbol())
+                            cached
+                        else
+                            v.iseq.methodSlot0At(x.ci).lookup(self.rt.classOf(regs[0]));
+                        if (maybe_target) |target| {
+                            const def = target.cast(RMethod).body();
+                            if (def.kind == .iseq) {
+                                @branchHint(.likely);
+                                if (def._arity == @as(i32, x.fast_argc) - 1) {
+                                    self.enterFrameIseq(.{ .pc = @intCast(pc + 1), .argc = x.fast_argc }, target, def.code.iseq.cast(RISeq), .qnil, cursor) catch |err| {
+                                        try self.intoHandler(err, cursor, entry_sp);
+                                        word = v.fetch(publish, pc);
+                                        continue :vm opOf(word);
+                                    };
+                                    word = v.fetch(publish, pc);
+                                    continue :vm opOf(word);
+                                }
+                            }
+                        }
+                    }
+                }
+                continue :vm .call;
+            },
+            .call, .callstatic => {
                 const x: Call = @bitCast(word);
                 const site_val = v.iseq.callInfoAt(x.ci);
                 const info = CallInfo.fromValue(site_val);
@@ -5908,7 +5939,9 @@ pub const Call = bitpack struct(u64) {
     simple: bool = false,
     /// The receiver is the frame's `self`, not yet in its register.
     recv_self: bool = false,
-    _pad: u6 = 0,
+    /// Non-zero (`1..lir.max_args`) when the site has no block/super/splat/kw/forward.
+    fast_argc: u4 = 0,
+    _pad: u2 = 0,
     saved: u16 = 0,
 };
 pub const FrameOp = bitpack struct(u64) { op: Op, _pad0: u8 = 0, slots: u16, _pad: u32 = 0 };
@@ -6412,10 +6445,13 @@ const Pools = struct {
         return x.simple;
     }
 
-    fn isFastCall(x: anytype) bool {
-        return x.static == null and x.final == null and
-            !x.has_block and !x.super and !x.has_splat and !x.has_forward and !x.has_kwsplat and
+    fn isFastCallFlags(x: anytype) bool {
+        return !x.has_block and !x.super and !x.has_splat and !x.has_forward and !x.has_kwsplat and
             x.kw_names.len == 0 and x.argc <= lir.max_args;
+    }
+
+    fn isFastCall(x: anytype) bool {
+        return x.static == null and x.final == null and isFastCallFlags(x);
     }
 
     fn symbolIndex(self: *Pools, name: []const u8) !u16 {
@@ -6776,6 +6812,7 @@ const Pools = struct {
                     0,
                 .simple = Pools.isSimpleCall(x),
                 .recv_self = x.recv_self,
+                .fast_argc = if (x.final != null and Pools.isFastCallFlags(x)) @intCast(x.argc) else 0,
                 .saved = x.saved,
             }),
             .ldrlayout => |x| @bitCast(ParamLayout{ .op = .ldrlayout, .dst = try p.reg(x.dst) }),
