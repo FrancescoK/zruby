@@ -3675,7 +3675,7 @@ test "compile sequentializes a phi swap through parcopy_spare" {
         }
     }
     try std.testing.expectEqual(4, spare_uses);
-    try std.testing.expectEqual(7, movs);
+    try std.testing.expectEqual(10, movs);
 }
 
 test "compile splits a critical edge into a stub" {
@@ -4610,11 +4610,11 @@ test "a lowered call reports the position of the call it came from" {
     const table = cfg.origins.?;
     var found = false;
     for (compiled.insns, compiled.origins) |insn, id| {
-        switch (insn) {
-            .binop => |b| if (b.kind != .add) continue,
-            .binopi => |b| if (b.kind != .add) continue,
+        const call = switch (insn) {
+            .call => |c| c,
             else => continue,
-        }
+        };
+        if (!std.mem.eql(u8, call.name, "+")) continue;
         found = true;
         const loc = table.locate(id).?;
         try std.testing.expectEqual(2, loc.pos.line);
