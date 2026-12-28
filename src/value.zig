@@ -130,7 +130,8 @@ pub const Value = enum(u64) {
     /// Direct `Array` instance (no subclass or singleton class) in sealed mode.
     pub inline fn isExactArray(self: Value) bool {
         if (!self.isHeapObject()) return false;
-        const low = @atomicLoad(u16, @as(*const u16, @ptrCast(&self.header().bits)), .acquire);
+        const words: *const [4]u16 = @ptrCast(&self.header().bits);
+        const low = @atomicLoad(u16, &words[if (@import("builtin").cpu.arch.endian() == .little) 0 else 3], .acquire);
         const mask: u16 = (@as(u16, object.exact_builtin_flag) << 8) | 0xff;
         const want: u16 = (@as(u16, object.exact_builtin_flag) << 8) | @backingInt(object.Layout.array);
         return (low & mask) == want;

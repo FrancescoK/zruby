@@ -5,7 +5,7 @@ A Ruby implementation written in [Zig](https://ziglang.org), built on the [Prism
 ## Description
 
 ZRuby is a Ruby implementation written in Zig.
-ZRuby targets Ruby master (currently 4.1).
+ZRuby targets Ruby master (currently 4.2).
 It uses [MMTk](https://www.mmtk.io) for the GC implementation and [Prism](https://github.com/ruby/prism) as the parser.
 The object relationships and internals are very similar to CRuby.
 The virtual machine uses registers and a register transfer language.
@@ -24,7 +24,7 @@ ZRuby is slower than CRuby today, but the goal is high speed on large Ruby appli
 
 ### Where ZRuby is today
 
-ZRuby already runs a substantial subset of Ruby 4.1:
+ZRuby already runs a substantial subset of Ruby 4.2:
 
 * **Compiler & VM**: Prism AST to SSA HIR with type lattice, constant folding, linear-scan register allocation, LIR, a register bytecode interpreter, and an LIR-to-HIR lifter.
 * **Memory & Concurrency**: Two moving garbage collectors (a Zig semi-space collector for testing and [MMTk](https://www.mmtk.io)), green threads with non-blocking IO (kqueue/epoll), and Ractors for true CPU parallelism.
