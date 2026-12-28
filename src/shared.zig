@@ -13,6 +13,36 @@ const VM = @import("backends/vm/interpreter.zig").VM;
 const RactorState = @import("ractor.zig").State;
 const embedded = @import("embedded.zig");
 
+/// A serial per constant name, bumped when a constant of that name may resolve
+/// differently anywhere. Only names an inline cache has asked about have one.
+pub const ConstSerials = struct {
+    lock: std.Io.Mutex = .init,
+    arena: std.heap.ArenaAllocator,
+    by_name: std.AutoHashMapUnmanaged(symbol.SymbolId, *u64) = .empty,
+
+    /// The pointer is good for the life of the process.
+    pub fn get(self: *ConstSerials, io: std.Io, name: symbol.SymbolId) !*const u64 {
+        self.lock.lockUncancelable(io);
+        defer self.lock.unlock(io);
+        const alloc = self.arena.allocator();
+        const slot = try self.by_name.getOrPut(alloc, name);
+        if (!slot.found_existing) {
+            errdefer _ = self.by_name.remove(name);
+            const serial = try alloc.create(u64);
+            serial.* = 0;
+            slot.value_ptr.* = serial;
+        }
+        return slot.value_ptr.*;
+    }
+
+    pub fn bump(self: *ConstSerials, io: std.Io, name: symbol.SymbolId) void {
+        self.lock.lockUncancelable(io);
+        defer self.lock.unlock(io);
+        const serial = self.by_name.get(name) orelse return;
+        _ = @atomicRmw(u64, serial, .Add, 1, .release);
+    }
+};
+
 pub const Shared = struct {
     gc: *Gc,
     barrier: Barrier = .{},
@@ -53,6 +83,7 @@ pub const Shared = struct {
 
     /// Encoders the transcoders rebuilt on first use.
     transcoders: @import("transcode.zig").Context = .{},
+    const_serials: ConstSerials,
 
     default_external_encoding: Value = Value.absent,
     default_internal_encoding: Value = Value.qnil,
@@ -94,6 +125,7 @@ pub const Shared = struct {
             .gc = gc,
             .shapes = try ShapeTree.init(),
             .c_handles = HandlePool.init(mem),
+            .const_serials = .{ .arena = .init(mem) },
         };
         return self;
     }
@@ -305,6 +337,7 @@ pub const Shared = struct {
         if (self.environ_initialized) self.environ_map.deinit();
         if (self.lib_prefix) |d| mem.free(d);
         self.coverage.deinit(mem);
+        self.const_serials.arena.deinit();
         self.transcoders.deinit(mem);
         self.sym_fast.deinit(mem);
         self.symbols.deinit(mem);

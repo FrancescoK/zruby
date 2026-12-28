@@ -1266,7 +1266,7 @@ pub const Runtime = struct {
         self.lockHierarchy();
         defer self.unlockHierarchy();
         var mutated = false;
-        errdefer if (mutated) self.invalidateMethodsLocked(cls.get());
+        errdefer if (mutated) self.invalidateIncluded(cls.get(), held_mod.get());
         // Insert below origin so prepended modules stay ahead of included ones.
         const origin = cls.get().cast(RClass).getOrigin();
         const insert = scope.holdRef(if (origin.isHeapObject()) origin else cls.get());
@@ -1307,7 +1307,7 @@ pub const Runtime = struct {
         }
 
         // The chain just grew, so a module's `initialize` may now be on it.
-        self.invalidateMethodsLocked(cls.get());
+        self.invalidateIncluded(cls.get(), held_mod.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -1362,7 +1362,7 @@ pub const Runtime = struct {
         self.lockHierarchy();
         defer self.unlockHierarchy();
         var mutated = false;
-        errdefer if (mutated) self.invalidateMethodsLocked(cls.get());
+        errdefer if (mutated) self.invalidateIncluded(cls.get(), held_mod.get());
 
         if (!cls.get().cast(RClass).getOrigin().isHeapObject()) {
             const origin = try RClass.initIClass(self, cls.get(), cls.get().cast(RClass).getSuper());
@@ -1402,7 +1402,7 @@ pub const Runtime = struct {
                 if (ic.isHeapObject()) try self.spliceBefore(ic, held_mod.get());
             }
         }
-        self.invalidateMethodsLocked(cls.get());
+        self.invalidateIncluded(cls.get(), held_mod.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -2077,7 +2077,7 @@ pub const Runtime = struct {
         }
 
         owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
-        self.invalidateConsts(owner.get());
+        self.invalidateConst(id);
         return true;
     }
 
@@ -2990,47 +2990,20 @@ pub const Runtime = struct {
         invalidateMethodsWalk(cls.get());
     }
 
-    fn invalidateMethodsLocked(self: *Runtime, class: Value) void {
-        if (self.booting) return;
+    /// `mod` just went into `class`'s ancestry. Under `lockHierarchy`.
+    fn invalidateIncluded(self: *Runtime, class: Value, mod: Value) void {
         std.debug.assert(self.shared.hierarchy.heldBy(self));
-        invalidateMethodsWalk(class);
-        invalidateConstsWalk(class);
+        var m = mod;
+        while (m.isHeapObject()) : (m = m.cast(RClass).getSuper()) {
+            const consts = m.resolveIClass().cast(RClass).constTable();
+            if (consts.isHeapObject()) consts.cast(IdTable).forEachKey(self, invalidateConst);
+        }
+        if (!self.booting) invalidateMethodsWalk(class);
     }
 
-    pub fn invalidateConsts(self: *Runtime, class: Value) void {
-        if (self.booting) return;
-        const scope = self.newScope();
-        defer scope.release();
-        const cls = scope.holdRef(class);
-        self.lockHierarchy();
-        defer self.unlockHierarchy();
-        invalidateConstsWalk(cls.get());
-    }
-
-    fn invalidateConstsWalk(class: Value) void {
-        const cls = class.cast(RClass);
-        cls.bumpConstSerial();
-        const crefs = cls.weakList("crefs");
-        if (crefs.isHeapObject()) {
-            for (crefs.cast(WeakList).slots()) |cr| {
-                if (cr.isHeapObject()) cr.cast(RCRef).bumpConstSerial();
-            }
-        }
-        const subs = cls.weakList("subclasses");
-        if (subs.isHeapObject()) {
-            for (subs.cast(WeakList).slots()) |sub| {
-                if (sub.isHeapObject()) invalidateConstsWalk(sub);
-            }
-        }
-        const includers = cls.weakList("includers");
-        if (includers.isHeapObject()) {
-            for (includers.cast(WeakList).slots()) |ic| {
-                if (ic.isHeapObject()) {
-                    const attached = ic.cast(RClass).attached;
-                    if (attached.isHeapObject()) invalidateConstsWalk(attached);
-                }
-            }
-        }
+    /// Call after the change is visible, so a lookup that missed it saved an old serial.
+    pub fn invalidateConst(self: *Runtime, name: SymbolId) void {
+        self.shared.const_serials.bump(self.io, name);
     }
 
     fn invalidateMethodsWalk(class: Value) void {

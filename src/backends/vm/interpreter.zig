@@ -3561,24 +3561,14 @@ pub const VM = struct {
         const iseq_ref = scope.hold(RISeq, Value.fromHeapPtr(iseq_in));
         const owner_ref = scope.holdRef(owner_in);
         const name = iseq_ref.ptr().symbolIds()[sym];
-        const serial: u64 = if (owner_ref.get().isCref())
-            owner_ref.get().cast(RCRef).constSerial()
-        else if (owner_ref.get().isClass() or owner_ref.get().isModule())
-            owner_ref.get().cast(RClass).constSerial()
-        else
-            0;
+        const current = try self.rt.shared.const_serials.get(self.rt.io, name);
+        const serial = @atomicLoad(u64, current, .acquire);
         var cacheable = false;
         const val_ref = scope.holdRef(try self.rt.constLookupCached(owner_ref.get(), name, pc, &cacheable));
-        if (cacheable and serial != 0) {
-            const cur_serial = if (owner_ref.get().isCref())
-                owner_ref.get().cast(RCRef).constSerial()
-            else
-                owner_ref.get().cast(RClass).constSerial();
-            if (cur_serial == serial) {
-                const entry = try RConstCacheEntry.init(self.rt, owner_ref.get(), val_ref.get(), serial);
-                const cur_iseq = iseq_ref.ptr();
-                self.rt.heap.publishRef(cur_iseq.const_caches, cur_iseq.constCacheSlot(cc), entry);
-            }
+        if (cacheable and @atomicLoad(u64, current, .acquire) == serial) {
+            const entry = try RConstCacheEntry.init(self.rt, owner_ref.get(), val_ref.get(), current, serial);
+            const cur_iseq = iseq_ref.ptr();
+            self.rt.heap.publishRef(cur_iseq.const_caches, cur_iseq.constCacheSlot(cc), entry);
         }
         return val_ref.get();
     }
@@ -3700,16 +3690,13 @@ pub const VM = struct {
                 const entry_v = v.iseq.constCacheAt(x.cc);
                 if (entry_v.isHeapObject()) {
                     const e = entry_v.cast(RConstCacheEntry);
-                    if (e.recv_class == owner) {
-                        const cur_serial = if (owner.isCref()) owner.cast(RCRef).constSerial() else owner.cast(RClass).constSerial();
-                        if (e.serial == cur_serial and
-                            (self.rt.ractor_id == 0 or !e.target.isHeapObject() or object.isMarkedShareable(e.target)))
-                        {
-                            regs[x.dst] = e.target;
-                            pc += 1;
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        }
+                    if (e.owner == owner and e.isCurrent() and
+                        (self.rt.ractor_id == 0 or !e.target.isHeapObject() or object.isMarkedShareable(e.target)))
+                    {
+                        regs[x.dst] = e.target;
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 regs[x.dst] = self.loadConstSlow(v.iseq, owner, x.sym, x.cc, sp, pc) catch |err| {

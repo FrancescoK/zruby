@@ -293,7 +293,36 @@ pub const RIvarCacheTable = struct {
     }
 };
 
-pub const RConstCacheEntry = RMethodCacheEntry;
+pub const RConstCacheEntry = struct {
+    header: ObjectHeader,
+    /// The cref or module the lookup started from.
+    owner: Value = Value.absent,
+    target: Value = Value.absent,
+    /// The name's counter in `Shared.const_serials`, and what it read before the lookup.
+    current: *const u64,
+    serial: u64,
+
+    pub fn init(rt: *Runtime, owner: Value, target: Value, current: *const u64, serial: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const own = scope.holdRef(owner);
+        const tgt = scope.holdRef(target);
+        const cell = try rt.heap.allocCell(@sizeOf(RConstCacheEntry));
+        const obj: *RConstCacheEntry = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .const_cache_entry } },
+            .current = current,
+            .serial = serial,
+        };
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.owner, own.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
+        return Value.fromHeapPtr(obj);
+    }
+
+    pub inline fn isCurrent(self: *const RConstCacheEntry) bool {
+        return @atomicLoad(u64, self.current, .acquire) == self.serial;
+    }
+};
 
 pub const RMethodCacheEntry = struct {
     header: ObjectHeader,
