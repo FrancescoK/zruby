@@ -2171,6 +2171,11 @@ pub const VM = struct {
         return fp;
     }
 
+    /// The method entry or block whose code called the primitive that is running.
+    pub fn runningCode(self: *VM) Value {
+        return self.ec.stack[self.ec.fp.? + frame_method];
+    }
+
     /// The block handed to the nearest Ruby method frame: what a primitive called
     /// from a builtin sees as "my block".
     pub fn methodBlock(self: *VM) Value {
@@ -7164,6 +7169,7 @@ pub fn compileISeq(alloc: std.mem.Allocator, func: *Function, regs: usize) !Enco
             .sealed = func.sealed,
             .lock = func.lock,
             .self_types = func.self_types,
+            .method_site = func.method_site,
             .locals_escape = func.locals_escape,
             .backref_slot = func.backref_slot,
             .backref_depth = func.backref_depth,
@@ -7390,6 +7396,7 @@ fn loadISeqOnce(mem: std.mem.Allocator, rt: *Runtime, encoded: EncodedISeq) !Val
             .sealed = encoded.meta.sealed,
             .lock = encoded.meta.lock,
             .self_types = encoded.meta.self_types,
+            .method_site = encoded.meta.method_site,
             .locals = local_ids,
             .outer_vars = outer_ids,
             .outer_writes = outer_write_ids,
