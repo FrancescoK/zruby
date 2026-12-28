@@ -3691,7 +3691,7 @@ pub const VM = struct {
                 if (entry_v.isHeapObject()) {
                     const e = entry_v.cast(RConstCacheEntry);
                     if (e.owner == owner and e.isCurrent() and
-                        (self.rt.ractor_id == 0 or !e.target.isHeapObject() or object.isMarkedShareable(e.target)))
+                        (e.ractor_id == self.rt.ractor_id or !e.target.isHeapObject() or object.isMarkedShareable(e.target)))
                     {
                         regs[x.dst] = e.target;
                         pc += 1;

@@ -301,6 +301,8 @@ pub const RConstCacheEntry = struct {
     /// The name's counter in `Shared.const_serials`, and what it read before the lookup.
     current: *const u64,
     serial: u64,
+    /// The Ractor that filled this, the only one that may reuse an unshareable target.
+    ractor_id: u32,
 
     pub fn init(rt: *Runtime, owner: Value, target: Value, current: *const u64, serial: u64) !Value {
         const scope = rt.newScope();
@@ -313,6 +315,7 @@ pub const RConstCacheEntry = struct {
             .header = .{ .bits = .{ .layout = .const_cache_entry } },
             .current = current,
             .serial = serial,
+            .ractor_id = rt.ractor_id,
         };
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.owner, own.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
