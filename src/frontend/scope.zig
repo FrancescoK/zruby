@@ -141,6 +141,9 @@ pub const Scope = struct {
     kwrest_var: ?Var = null,
     post_vars: []const Var = &.{},
     kw_vars: []const Var = &.{},
+    /// The keywords as declared: `kw_order[i]` indexes the sorted `kw_names` for
+    /// the `i`'th one written. Empty means declared order is sorted order.
+    kw_order: []const u16 = &.{},
     is_block: bool = false,
     is_method: bool = false,
     qualify_owner: bool = false,
