@@ -78,6 +78,7 @@ class NilClass
     obj ? true : false
   end
 
+  # @frozen
   alias ^ |
 end
 

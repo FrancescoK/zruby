@@ -99,14 +99,20 @@ pub const exact_ancestors = std.StaticStringMap([]const []const u8).initComptime
     .{ frozen_core, &.{ frozen_core, "Object", "Kernel", "BasicObject" } },
 });
 
-fn methodOwner(class: []const u8, name: []const u8) []const u8 {
-    const chain = exact_ancestors.get(class) orelse return class;
+/// The first overload of the method an exact `class` finds for `name`.
+fn rowFor(class: []const u8, name: []const u8) ?signature.Signature {
+    const chain = exact_ancestors.get(class) orelse &.{class};
     for (chain) |a| {
         const key: signature.Key = .{ .class = a, .method = name, .singleton = false };
         const start, const end = std.sort.equalRange(signature.Signature, &rbs.signatures, key, orderKey);
-        if (start != end) return a;
+        if (start != end) return rbs.signatures[start];
     }
-    return class;
+    return null;
+}
+
+fn methodOwner(class: []const u8, name: []const u8) []const u8 {
+    if (exact_ancestors.get(class) == null) return class;
+    return if (rowFor(class, name)) |row| row.class else class;
 }
 
 fn orderKey(key: signature.Key, row: signature.Signature) std.math.Order {
@@ -365,12 +371,81 @@ fn recvValue(arena: std.mem.Allocator, block: *BasicBlock, site: *Insn, call: an
     return guard;
 }
 
+/// Whether every call the builtin's overloads take fits one of the override's, and
+/// the override returns nothing the builtin couldn't. False when that turns on a type
+/// the lattice has no element for, or on the builtin's keywords, `*rest` or block.
+pub fn overrideFits(builtin: []const signature.Signature, override: []const signature.Signature) bool {
+    var returns: TypeSet = .bottom;
+    for (builtin) |b| returns = returns.meet(knownSet(b.returns) orelse return false);
+    for (override) |o| {
+        if (!covers(returns, knownSet(o.returns) orelse return false)) return false;
+    }
+    for (builtin) |b| {
+        for (override) |o| {
+            if (takes(o, b)) break;
+        } else return false;
+    }
+    return true;
+}
+
+fn covers(outer: TypeSet, inner: TypeSet) bool {
+    return outer.meet(inner).eql(outer);
+}
+
+/// Unlike `paramSet`, null for a type the lattice has no element for.
+fn knownSet(leaves: signature.Leaves) ?TypeSet {
+    var set: TypeSet = .bottom;
+    for (leaves) |leaf| {
+        if (std.mem.eql(u8, leaf.name, "untyped") or std.mem.eql(u8, leaf.name, "top")) return .top;
+        set = set.meet(typeSetForRbsName(leaf.name) orelse return null);
+    }
+    // Several classes share it.
+    return if (set.contains(.object)) null else set;
+}
+
+fn takes(override: signature.Signature, builtin: signature.Signature) bool {
+    const o = override.params;
+    const b = builtin.params;
+    if (builtin.block != null) return false;
+    if (override.block) |blk| if (blk.required) return false;
+    if (o.untyped) return true;
+    if (b.required_keywords.len + b.optional_keywords.len + b.trailing.len > 0 or b.rest_keywords != null) return false;
+    if (o.required_keywords.len + o.trailing.len > 0) return false;
+
+    const max = builtin.max_arity orelse return false;
+    if (override.min_arity > builtin.min_arity) return false;
+    if (override.max_arity) |m| if (m < max) return false;
+    for (0..max) |i| {
+        const given = knownSet(positional(b, i).?.type) orelse return false;
+        const taken = knownSet(positional(o, i).?.type) orelse return false;
+        if (!covers(taken, given)) return false;
+    }
+    return true;
+}
+
+fn positional(params: signature.Params, i: usize) ?signature.Param {
+    if (i < params.required.len) return params.required[i];
+    const j = i - params.required.len;
+    return if (j < params.optional.len) params.optional[j] else params.rest;
+}
+
 fn bindsTo(call: anytype, recv: TypeSet, bind: Binding) ?[]const u8 {
     if (call.flags.static) |class| return class;
     if (call.flags.super or call.flags.dispatch or call.flags.final != null) return null;
     const class = (if (bind.trusted) recv.className() else recv.exactClassName()) orelse return null;
-    if (bind.trusted or bind.sealed or std.mem.eql(u8, class, frozen_core)) return class;
-    return null;
+    if (bind.trusted or std.mem.eql(u8, class, frozen_core)) return class;
+    if (!bind.sealed) return null;
+    // Only a locked builtin is sure to be what runs.
+    if (rowFor(class, call.name)) |row| if (row.overridable or row.unlocked) return null;
+    return class;
+}
+
+/// The builtin whose signature describes a call that has to dispatch.
+fn describedBy(call: anytype, recv: TypeSet, bind: Binding) ?[]const u8 {
+    if (!bind.sealed or call.flags.super or call.flags.dispatch or call.flags.final != null) return null;
+    const class = recv.exactClassName() orelse return null;
+    const row = rowFor(class, call.name) orelse return null;
+    return if (row.overridable) class else null;
 }
 
 fn staticCallType(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Binding) ?TypeSet {
@@ -390,7 +465,7 @@ fn callType(call: anytype, types: []const TypeSet, returns: ReturnTable, bind: B
     if (recv.isBottom()) return .bottom;
     // A dispatched call runs whatever the program defined last, which the rule knows
     // nothing about.
-    const class = bindsTo(call, recv, bind) orelse return .top;
+    const class = bindsTo(call, recv, bind) orelse describedBy(call, recv, bind) orelse return .top;
     // The rules are positional-only, and these don't say how many positionals arrive.
     if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) return .top;
     if (freezesSelf(call, recv, class)) return recv;
@@ -643,14 +718,14 @@ fn indexInsn(op: @typeInfo(@typeInfo(@TypeOf(indexFold)).@"fn".return_type.?).op
     };
 }
 
-/// `Kernel#is_a?` and `Module#===` are final, so sealed code can fold a call to
-/// either whatever the receiver's class.
-fn foldsFinal(kind: CallFold, call: anytype, recv: TypeSet) bool {
+/// Whether sealed code can fold a call without knowing the receiver's exact class.
+/// Not `is_a?`: any class but the builtins themselves may override it.
+fn foldsInexact(kind: CallFold, call: anytype, recv: TypeSet) bool {
     if (call.flags.super or call.flags.dispatch or call.flags.has_splat) return false;
     return switch (kind) {
-        // A `BasicObject` has no `is_a?`, and has to raise.
-        .is_a, .frozen_p => !recv.isBottom() and !recv.contains(.object),
-        // The receiver is the class `builtinTypes` finds, and `===` takes anything.
+        // A `BasicObject` has no `frozen?`, and has to raise.
+        .frozen_p => !recv.isBottom() and !recv.contains(.object),
+        // The receiver is a class `builtinTypes` finds, and those can't redefine `===`.
         .eqq => true,
         else => false,
     };
@@ -1171,7 +1246,7 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                     if (call.block != null) continue;
                     if (call.flags.has_splat or call.flags.has_forward or call.flags.has_kwsplat or call.flags.kw_names.len != 0) continue;
                     const kind = call_folds.get(call.name) orelse continue;
-                    if (!trusted and !(sealed and class != null) and !(sealed and foldsFinal(kind, call, recv_type))) continue;
+                    if (!trusted and !(sealed and class != null) and !(sealed and foldsInexact(kind, call, recv_type))) continue;
 
                     // Each rewrite overwrites the call with an op that doesn't own a
                     // params slice; the discarded slice lives in the function arena, so
@@ -1321,6 +1396,35 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
     }
 
     return folded;
+}
+
+test "an override fits when it takes all the builtin takes and returns no more" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const cases = [_]struct { [:0]const u8, [:0]const u8, bool }{
+        .{ "(untyped) -> bool", "(top) -> true", true },
+        .{ "(untyped) -> bool", "(?untyped, **untyped) -> bool", true },
+        .{ "(untyped) -> bool", "(*untyped) -> bool", true },
+        .{ "(untyped) -> bool", "(untyped) -> untyped", false },
+        .{ "(untyped) -> bool", "(Integer) -> bool", false },
+        .{ "(untyped) -> bool", "(untyped, untyped) -> bool", false },
+        .{ "(untyped) -> bool", "(untyped, in: untyped) -> bool", false },
+        .{ "(untyped, ?untyped) -> bool", "(untyped) -> bool", false },
+        .{ "(Integer) -> bool", "(Integer | String) -> bool", true },
+        .{ "() ?{ () -> void } -> bool", "() -> bool", false },
+        .{ "() ?{ (untyped) -> void } -> bool", "() ?{ (Integer) -> String } -> bool", false },
+        // The lattice can't tell these classes from any other.
+        .{ "() -> Time", "() -> Time", false },
+        .{ "() -> Rational", "() -> Complex", false },
+        .{ "(Time) -> bool", "(Date) -> bool", false },
+    };
+    for (cases) |case| {
+        const b = (try signature.parse(arena, "C", "m", case[0])).?;
+        const o = (try signature.parse(arena, "C", "m", case[1])).?;
+        errdefer std.debug.print("{s} over {s}\n", .{ case[1], case[0] });
+        try std.testing.expectEqual(case[2], overrideFits(&.{b}, &.{o}));
+    }
 }
 
 test "the lattice's meet is set union" {

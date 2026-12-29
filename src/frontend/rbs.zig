@@ -21,6 +21,9 @@ pub const Param = struct {
 
 pub const Lock = enum(u8) {
     none,
+    /// A builtin a program may override with a method whose signature fits its own.
+    /// Program code dispatches it, but still knows what it returns.
+    overridable,
     frozen,
     final,
 
@@ -616,10 +619,10 @@ pub fn tagOf(comment: []const u8) ?Lock {
     return tagLock(std.mem.trimStart(u8, comment[1..], " \t"));
 }
 
-/// `# @final` or `# @frozen`, a line of its own beside the method type, as Sorbet
+/// `# @final`, `# @frozen` or `# @overridable`, a line of its own beside the method type, as Sorbet
 /// writes its method modifiers.
 fn tagLock(line: []const u8) ?Lock {
-    const tags = [_]struct { []const u8, Lock }{ .{ "@final", .final }, .{ "@frozen", .frozen } };
+    const tags = [_]struct { []const u8, Lock }{ .{ "@final", .final }, .{ "@frozen", .frozen }, .{ "@overridable", .overridable } };
     for (tags) |t| {
         if (!std.mem.startsWith(u8, line, t[0])) continue;
         const rest = line[t[0].len..];

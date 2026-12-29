@@ -291,6 +291,7 @@ class String
     Primitive.rb_str_unpack(self, fmt, Primitive.coerce_to(offset, :long), true)
   end
 
+  # @frozen
   #: (Integer) -> String
   def * times
     # A long is 64 bits, wider than a Fixnum.
@@ -356,6 +357,7 @@ class String
     Primitive.rb_str_buf_append(out, self)
   end
 
+  # @frozen
   #: (*untyped) -> String
   def []= *args
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)" unless args.size == 2 || args.size == 3
@@ -1273,6 +1275,70 @@ class String
     Primitive.rb_str_set_len(self, tail)
   end
 
+  # @frozen
+  #: (*(String | Integer)) -> self
+  def append_as_bytes *args
+    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    buf = "".b
+    args.each do |arg|
+      if arg.is_a?(String)
+        Primitive.rb_str_append_raw(buf, arg)
+      elsif arg.is_a?(Integer)
+        Primitive.rb_str_append_raw(buf, (arg & 0xFF).chr(Encoding::BINARY))
+      else
+        raise TypeError, "wrong argument type #{arg.class} (expected String or Integer)"
+      end
+    end
+    Primitive.rb_str_append_raw(self, buf)
+    self
+  end
+
+  # @frozen
+  #: (*untyped) -> self
+  def bytesplice *args
+    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
+    n = args.length
+    raise ArgumentError, "wrong number of arguments (given #{n}, expected 2, 3, or 5)" unless n == 2 || n == 3 || n == 5
+
+    if args[0].is_a?(Range)
+      raise ArgumentError, "wrong number of arguments (given #{n}, expected 2 or 3)" if n == 5
+      dst_beg, dst_len = resolve_byte_range(self, args[0], nil, false)
+      sub = Primitive.coerce_to(args[1], :str)
+      if n == 2
+        rep = sub
+      else
+        unless args[2].is_a?(Range)
+          raise TypeError, "wrong argument type #{args[2].class} (expected Range)"
+        end
+        src_beg, src_len = resolve_byte_range(sub, args[2], nil, false)
+        rep = sub.byteslice(src_beg, src_len)
+      end
+    elsif n == 2
+      raise TypeError, "wrong argument type #{args[0].class} (expected Range)"
+    else
+      dst_beg, dst_len = resolve_byte_range(self, args[0], args[1], true)
+      sub = Primitive.coerce_to(args[2], :str)
+      if n == 3
+        rep = sub
+      else
+        src_beg, src_len = resolve_byte_range(sub, args[3], args[4], true)
+        rep = sub.byteslice(src_beg, src_len)
+      end
+    end
+
+    enc = Encoding.compatible?(self, rep)
+    raise Encoding::CompatibilityError, "incompatible character encodings: #{encoding} and #{rep.encoding}" unless enc
+
+    head = byteslice(0, dst_beg)
+    tail = byteslice(dst_beg + dst_len, bytesize - dst_beg - dst_len)
+    out = "".b
+    Primitive.rb_str_append_raw(out, head)
+    Primitive.rb_str_append_raw(out, rep)
+    Primitive.rb_str_append_raw(out, tail)
+    out.force_encoding(enc)
+    replace(out)
+  end
+
   private
 
   # NUL, "\t".."\r" and space: what the strip family drops from either end.
@@ -1357,70 +1423,6 @@ class String
       end
     end
     [neg, set]
-  end
-
-  # @frozen
-  #: (*(String | Integer)) -> self
-  public def append_as_bytes *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
-    buf = "".b
-    args.each do |arg|
-      if arg.is_a?(String)
-        Primitive.rb_str_append_raw(buf, arg)
-      elsif arg.is_a?(Integer)
-        Primitive.rb_str_append_raw(buf, (arg & 0xFF).chr(Encoding::BINARY))
-      else
-        raise TypeError, "wrong argument type #{arg.class} (expected String or Integer)"
-      end
-    end
-    Primitive.rb_str_append_raw(self, buf)
-    self
-  end
-
-  # @frozen
-  #: (*untyped) -> self
-  public def bytesplice *args
-    raise FrozenError, "can't modify frozen String: #{inspect}" if frozen?
-    n = args.length
-    raise ArgumentError, "wrong number of arguments (given #{n}, expected 2, 3, or 5)" unless n == 2 || n == 3 || n == 5
-
-    if args[0].is_a?(Range)
-      raise ArgumentError, "wrong number of arguments (given #{n}, expected 2 or 3)" if n == 5
-      dst_beg, dst_len = resolve_byte_range(self, args[0], nil, false)
-      sub = Primitive.coerce_to(args[1], :str)
-      if n == 2
-        rep = sub
-      else
-        unless args[2].is_a?(Range)
-          raise TypeError, "wrong argument type #{args[2].class} (expected Range)"
-        end
-        src_beg, src_len = resolve_byte_range(sub, args[2], nil, false)
-        rep = sub.byteslice(src_beg, src_len)
-      end
-    elsif n == 2
-      raise TypeError, "wrong argument type #{args[0].class} (expected Range)"
-    else
-      dst_beg, dst_len = resolve_byte_range(self, args[0], args[1], true)
-      sub = Primitive.coerce_to(args[2], :str)
-      if n == 3
-        rep = sub
-      else
-        src_beg, src_len = resolve_byte_range(sub, args[3], args[4], true)
-        rep = sub.byteslice(src_beg, src_len)
-      end
-    end
-
-    enc = Encoding.compatible?(self, rep)
-    raise Encoding::CompatibilityError, "incompatible character encodings: #{encoding} and #{rep.encoding}" unless enc
-
-    head = byteslice(0, dst_beg)
-    tail = byteslice(dst_beg + dst_len, bytesize - dst_beg - dst_len)
-    out = "".b
-    Primitive.rb_str_append_raw(out, head)
-    Primitive.rb_str_append_raw(out, rep)
-    Primitive.rb_str_append_raw(out, tail)
-    out.force_encoding(enc)
-    replace(out)
   end
 
   private

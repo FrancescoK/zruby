@@ -84,8 +84,7 @@ class Time
     t
   end
 
-  # @frozen
-  #: (*untyped, **untyped) -> Time
+  #: (untyped, ?untyped, ?untyped, ?in: untyped) -> Time
   def self.at *args, **opts
     has_in = opts.key?(:in)
     in_zone = opts[:in]
@@ -916,7 +915,6 @@ class Time
     end
   end
 
-  # @frozen
   #: (untyped) -> bool
   def eql? other
     other.is_a?(Time) &&

@@ -322,6 +322,12 @@ const Builtin = struct {
         if (target.untyped) return null;
 
         var m: Members = .{ .scope = target.scope };
+        const lock: ?[]const u8 = for (run) |l| {
+            const text = strip(self.comment.get(l).?);
+            if (std.mem.eql(u8, text, "@overridable")) break "%a{overridable}";
+            if (std.mem.eql(u8, text, "@frozen") or std.mem.eql(u8, text, "@final")) break null;
+        } else "%a{unlocked}";
+        if (lock) |text| try m.lines.append(self.gpa, .{ .text = text, .origin = try self.origin(run[0]) });
         for (types.items, 0..) |l, i| {
             const ty = strip(strip(self.comment.get(l).?)[1..]);
             const head = if (i == 0)
@@ -459,6 +465,16 @@ const Walk = struct {
                 const sym = rbs.rbs_constant_pool_id_to_constant(&self.parser.constant_pool, def.name.*.constant_id);
                 const method = sym.*.start[0..sym.*.length];
 
+                var overridable = false;
+                var unlocked = false;
+                var as_ = nodes(def.annotations);
+                while (as_.next()) |a| {
+                    const s = as(rbs.rbs_ast_annotation_t, a).string;
+                    const name_text = s.start[0 .. @intFromPtr(s.end) - @intFromPtr(s.start)];
+                    if (std.mem.eql(u8, name_text, "overridable")) overridable = true;
+                    if (std.mem.eql(u8, name_text, "unlocked")) unlocked = true;
+                }
+
                 const reader: sig.Reader = .{ .gpa = self.gpa, .source = self.source, .parser = self.parser };
                 // `def self?.foo` is a module function, with an instance method too.
                 const kinds: []const bool = switch (def.kind) {
@@ -479,6 +495,8 @@ const Walk = struct {
                             else => |e| return e,
                         };
                         found.singleton = singleton;
+                        found.overridable = overridable;
+                        found.unlocked = unlocked;
                         try self.found.append(self.gpa, found);
                     }
                 }
