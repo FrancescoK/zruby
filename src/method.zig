@@ -12,7 +12,6 @@ const builtin_rows = @import("rbs_signatures").signatures;
 const RArray = @import("array.zig").RArray;
 const Arity = @import("frontend/function.zig").Arity;
 const Lock = @import("frontend/function.zig").Lock;
-const line_program = @import("line_program.zig");
 const IdentityHash = @import("hash.zig").IdentityHash;
 const IdTable = @import("id_table.zig").IdTable;
 
@@ -448,6 +447,7 @@ pub const RMethod = struct {
         try rt.defineFrozenMethod(rt.cMethod, "receiver", getReceiver);
         try rt.defineFrozenMethod(rt.cMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cMethod, "source_location", getSourceLocation);
+        try rt.defineFrozenMethod(rt.cMethod, "source_range", getSourceRange);
         try rt.defineFrozenMethod(rt.cMethod, "==", methodEqual);
         try rt.defineFrozenMethod(rt.cMethod, "eql?", methodEqual);
         try rt.defineFrozenMethod(rt.cMethod, "hash", methodHash);
@@ -464,6 +464,7 @@ pub const RMethod = struct {
         try rt.defineFrozenMethod(rt.cUnboundMethod, "owner", getOwner);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "parameters", getParameters);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "source_location", getSourceLocation);
+        try rt.defineFrozenMethod(rt.cUnboundMethod, "source_range", getSourceRange);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "bind", unboundBind);
         try rt.defineEntry(rt.cUnboundMethod, try rt.intern("bind_call"), .{ .frame_special = .{ .kind = .bind_call, .arity = -1, .lock = .frozen } }, .public);
         try rt.defineFrozenMethod(rt.cUnboundMethod, "==", methodEqual);
@@ -497,22 +498,50 @@ pub const RMethod = struct {
     }
 
     fn getSourceLocation(rt: *Runtime, recv: Value) runtime.Error!Value {
-        const m = recv.cast(RMethodObj);
-        const entry = m.entry.cast(RMethod);
-        const def = entry.body();
+        return iseqSourceLocation(rt, methodIseq(recv) orelse return .qnil);
+    }
 
-        if (def.kind == .iseq or def.kind == .bmethod) {
-            return iseqSourceLocation(rt, def.code.iseq.cast(RISeq));
+    fn getSourceRange(rt: *Runtime, recv: Value) runtime.Error!Value {
+        return iseqSourceRange(rt, methodIseq(recv) orelse return .qnil);
+    }
+
+    fn methodIseq(method: Value) ?*RISeq {
+        const def = method.cast(RMethodObj).entry.cast(RMethod).body();
+        return if (def.kind == .iseq or def.kind == .bmethod) def.code.iseq.cast(RISeq) else null;
+    }
+
+    fn hasSource(rt: *Runtime, iseq: *RISeq) bool {
+        return !iseq.trusted and iseq.origin_len != 0 and rt.shared.symbols.nameOf(iseq.origin_path).len != 0;
+    }
+
+    /// A `Ruby::SourceRange`, or nil.
+    pub fn iseqSourceRange(rt: *Runtime, iseq: *RISeq) runtime.Error!Value {
+        if (!hasSource(rt, iseq)) return .qnil;
+        // Copied out, as what follows can move it.
+        const span = iseq.span;
+        const origin_path = iseq.origin_path;
+        // `-e` has none either, and there the ISeq just repeats the path.
+        const has_absolute = !span.in_eval and std.fs.path.isAbsolute(rt.shared.symbols.nameOf(iseq.absolute_path));
+        const absolute_path: ?SymbolId = if (has_absolute) iseq.absolute_path else null;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const range = scope.holdRef(try object.RObject.init(rt, rt.cSourceRange));
+        inline for (.{ "path", "absolute_path" }, .{ @as(?SymbolId, origin_path), absolute_path }) |name, path_id| {
+            const path = scope.holdRef(if (path_id) |id| try rt.newFrozenString(rt.shared.symbols.nameOf(id)) else .qnil);
+            const ivar = try rt.intern(name);
+            try range.get().writeIvarUnchecked(rt, ivar, path.get());
         }
-
-        return Value.qnil;
+        inline for (.{ "start_line", "start_column", "end_line", "end_column" }) |name| {
+            const ivar = try rt.intern(name);
+            try range.get().writeIvarUnchecked(rt, ivar, Value.fromInt(@field(span, name)));
+        }
+        return range.get();
     }
 
     pub fn iseqSourceLocation(rt: *Runtime, iseq: *RISeq) runtime.Error!Value {
-        if (iseq.trusted or iseq.origin_len == 0 or iseq.origin_path == @as(SymbolId, @fromBackingInt(0))) return Value.qnil;
-
-        var it: line_program.Iterator = .{ .program = iseq.originProgram() };
-        const row = it.next() orelse return Value.qnil;
+        if (!hasSource(rt, iseq)) return Value.qnil;
+        const line = iseq.span.start_line;
 
         const scope = rt.newScope();
         defer scope.release();
@@ -522,7 +551,7 @@ pub const RMethod = struct {
 
         const out = scope.hold(RArray, try RArray.init(rt, 2, rt.cArray));
         out.ptr().pushPresized(rt.heap, path_val.get());
-        out.ptr().pushPresized(rt.heap, Value.fromInt(row.line));
+        out.ptr().pushPresized(rt.heap, Value.fromInt(line));
         return out.get();
     }
 
@@ -1106,6 +1135,10 @@ pub fn primitiveProcParameters(rt: *Runtime, blk: Value, strict: Value) Error!Va
 
 pub fn primitiveProcSourceLocation(rt: *Runtime, blk: Value) Error!Value {
     return RMethod.iseqSourceLocation(rt, blk.cast(RBlock).iseq.cast(RISeq));
+}
+
+pub fn primitiveProcSourceRange(rt: *Runtime, blk: Value) Error!Value {
+    return RMethod.iseqSourceRange(rt, blk.cast(RBlock).iseq.cast(RISeq));
 }
 
 pub fn primitiveProcNew(rt: *Runtime, klass: Value, blk: Value) Error!Value {

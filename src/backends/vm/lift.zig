@@ -164,6 +164,7 @@ const Lifter = struct {
         scope.method_site = iseq.method_site;
         scope.qualify_owner = iseq.qualify_owner;
         scope.block_level = iseq.block_level;
+        scope.span = iseq.span;
         try restoreLocals(scope, rt, iseq);
 
         const hir_blocks = try arena.alloc(*BasicBlock, blocks.count());

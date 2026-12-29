@@ -409,7 +409,7 @@ const Dumper = struct {
         }
 
         // TODO: Fix this if statement lol
-        if (obj.get().isLayout(.io) or obj.get().isLayout(.method) or obj.get().isLayout(.bound_method) or obj.get().isLayout(.block) or obj.get().isLayout(.thread) or obj.get().isLayout(.fiber) or obj.get().isLayout(.match_data)) {
+        if (obj.get().isLayout(.io) or obj.get().isLayout(.method) or obj.get().isLayout(.bound_method) or obj.get().isLayout(.block) or obj.get().isLayout(.thread) or obj.get().isLayout(.fiber) or obj.get().isLayout(.match_data) or self.rt.realClassOf(obj.get()) == self.rt.cSourceRange) {
             return self.rt.raisef(self.rt.eTypeError, "no _dump_data is defined for class {s}", .{self.rt.nameOfClassOf(obj.get())});
         }
 

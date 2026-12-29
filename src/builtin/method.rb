@@ -11,6 +11,7 @@ class Method
   #   def receiver: () -> untyped
   #   def parameters: () -> Array
   #   def source_location: () -> Array?
+  #   def source_range: () -> Ruby::SourceRange?
   #   def ==: (untyped) -> bool
   #   def eql?: (untyped) -> bool
   #   def hash: () -> Integer
@@ -214,6 +215,7 @@ class UnboundMethod
   #   def owner: () -> Module
   #   def parameters: () -> Array
   #   def source_location: () -> Array?
+  #   def source_range: () -> Ruby::SourceRange?
   #   def bind: (untyped) -> Method
   #   def bind_call: (untyped, *untyped, **untyped) ?{ (*untyped) -> untyped } -> untyped
   #   def ==: (untyped) -> bool
@@ -280,6 +282,15 @@ class Proc
   end
 
   # @frozen
+  #: () -> Ruby::SourceRange?
+  def source_range
+    m = Primitive.rb_getiv(self, :__method__)
+    return m.source_range unless m.nil?
+    return nil if Primitive.rb_is_symbol_proc(self)
+    Primitive.rb_proc_source_range(self)
+  end
+
+  # @frozen
   #: (?untyped) -> Proc
   def curry arity = nil
     variadic = self.arity < 0
@@ -304,5 +315,54 @@ class Proc
     end
 
     Primitive.send(Proc, :make_curry, self, arity, [])
+  end
+end
+
+# Made by `source_range`, which keeps these where `instance_variables` doesn't look.
+class Ruby::SourceRange
+  class << self
+    undef_method :new
+  end
+
+  # @frozen
+  #: () -> String
+  def path
+    Primitive.rb_getiv(self, :path)
+  end
+
+  # @frozen
+  #: () -> String?
+  def absolute_path
+    Primitive.rb_getiv(self, :absolute_path)
+  end
+
+  # @frozen
+  #: () -> Integer
+  def start_line
+    Primitive.rb_getiv(self, :start_line)
+  end
+
+  # @frozen
+  #: () -> Integer
+  def start_column
+    Primitive.rb_getiv(self, :start_column)
+  end
+
+  # @frozen
+  #: () -> Integer
+  def end_line
+    Primitive.rb_getiv(self, :end_line)
+  end
+
+  # @frozen
+  #: () -> Integer
+  def end_column
+    Primitive.rb_getiv(self, :end_column)
+  end
+
+  # @frozen
+  #: () -> String
+  def inspect
+    "#<#{self.class} #{absolute_path || path}:(#{start_line},#{start_column})-(#{end_line},#{end_column})>"
   end
 end

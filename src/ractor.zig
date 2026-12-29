@@ -638,7 +638,7 @@ fn tagged(rt: *Runtime, tag: []const u8, v: Value, name: ?SymbolId) Error!Value 
 
 fn blockLocation(rt: *Runtime, blk: Value) Error!Value {
     const iseq = blk.cast(RBlock).iseq.cast(RISeq);
-    if (iseq.origin_len == 0 or iseq.origin_path == @as(SymbolId, @fromBackingInt(0))) return Value.qnil;
+    if (iseq.origin_len == 0 or rt.shared.symbols.nameOf(iseq.origin_path).len == 0) return Value.qnil;
     var it: line_program.Iterator = .{ .program = iseq.originProgram() };
     const row = it.next() orelse return Value.qnil;
     const text = try std.fmt.allocPrint(rt.mem, "{s}:{d}", .{ rt.shared.symbols.nameOf(iseq.origin_path), row.line });

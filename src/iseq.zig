@@ -9,6 +9,7 @@ const Heap = @import("heap.zig").Heap;
 const Arity = @import("frontend/function.zig").Arity;
 const Leaf = @import("frontend/function.zig").Leaf;
 const Lock = @import("frontend/function.zig").Lock;
+const Span = @import("frontend/function.zig").Span;
 
 const line_program = @import("line_program.zig");
 const node_program = @import("node_program.zig");
@@ -519,6 +520,7 @@ pub const Meta = struct {
     qualify_owner: bool = false,
     /// 0 for non-blocks; 1+ for nested block depth in backtrace labels.
     block_level: u8 = 0,
+    span: Span = .{},
     leaf: Leaf = .{},
     leaf_val: Value = Value.absent,
     trusted: bool = false,
@@ -550,6 +552,7 @@ pub const RISeq = extern struct {
     insn_len: usize,
     arity: Arity,
     name: SymbolId,
+    /// Empty if there is none, and so is `absolute_path`.
     origin_path: SymbolId,
     absolute_path: SymbolId,
     sym_len: u32,
@@ -569,6 +572,7 @@ pub const RISeq = extern struct {
     is_method: bool,
     qualify_owner: bool,
     block_level: u8,
+    span: Span,
     trusted: bool,
     sealed: bool,
     lock: Lock,
@@ -614,8 +618,8 @@ pub const RISeq = extern struct {
         const kw = scope.holdRef(kw_names);
         const cls = scope.holdRef(class);
 
-        const origin_path: SymbolId = if (origins.path.len == 0) @fromBackingInt(0) else try rt.intern(origins.path);
-        const absolute_path: SymbolId = if (std.mem.startsWith(u8, origins.path, "(eval at ")) @fromBackingInt(0) else origin_path;
+        const origin_path = try rt.intern(origins.path);
+        const absolute_path = if (std.mem.startsWith(u8, origins.path, "(eval at ")) try rt.intern("") else origin_path;
 
         const obj = try initUnfilled(
             rt,
@@ -723,6 +727,7 @@ pub const RISeq = extern struct {
             .is_method = meta.is_method,
             .qualify_owner = meta.qualify_owner,
             .block_level = meta.block_level,
+            .span = meta.span,
             .leaf = meta.leaf,
             .leaf_val = meta.leaf_val,
             .trusted = meta.trusted,
@@ -989,9 +994,9 @@ pub const RISeq = extern struct {
     }
 
     fn absolutePath(rt: *Runtime, recv: Value) !Value {
-        const id = recv.cast(Self).absolute_path;
-        if (@backingInt(id) == 0) return Value.qnil;
-        return try rt.newFrozenString(rt.shared.symbols.nameOf(id));
+        const name = rt.shared.symbols.nameOf(recv.cast(Self).absolute_path);
+        if (name.len == 0) return Value.qnil;
+        return try rt.newFrozenString(name);
     }
 
     fn iseqOf(_: *Runtime, _: Value, method: Value) !Value {
