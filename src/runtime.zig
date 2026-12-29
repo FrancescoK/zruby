@@ -1251,6 +1251,7 @@ pub const Runtime = struct {
         }
 
         if (klass.isFrozen()) return self.raiseFrozen(klass);
+        if (chainHas(mod, klass)) return self.raiseWith(self.eArgumentError, "cyclic include detected");
         try self.checkClassOwner(klass);
         const below = klass.cast(RClass).getOrigin();
         try self.checkIncludable(klass, mod, (if (below.isHeapObject()) below else klass).cast(RClass).getSuper());
@@ -1346,10 +1347,7 @@ pub const Runtime = struct {
         if (!mod.isModule()) {
             return self.raisef(self.eTypeError, "wrong argument type {s} (expected Module)", .{self.nameOfClassOf(mod)});
         }
-        var m = mod;
-        while (m.isHeapObject()) : (m = m.cast(RClass).getSuper()) {
-            if (m.resolveIClass() == klass) return self.raiseWith(self.eArgumentError, "cyclic prepend detected");
-        }
+        if (chainHas(mod, klass)) return self.raiseWith(self.eArgumentError, "cyclic prepend detected");
         if (klass.isFrozen()) return self.raiseFrozen(klass);
         try self.checkClassOwner(klass);
         try self.checkIncludable(klass, mod, klass);
