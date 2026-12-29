@@ -914,10 +914,9 @@ pub const RMethodObj = struct {
 /// same three fields.
 pub const RCRef = struct {
     header: ObjectHeader,
-    /// The class or module whose body this is: what `X = 1` binds into, and the first
-    /// table a constant read searches. Named `class_or_self` because `instance_eval`
-    /// will eventually put a non-class here, which is also why nothing below casts it
-    /// without checking.
+    /// The class or module whose body this is, or the receiver object itself when
+    /// `lazy_singleton` is set (for `instance_eval` / `instance_exec`, where the
+    /// singleton class is materialized only on definition).
     class_or_self: Value,
     next: Value,
     refinements: Value = Value.qnil,
@@ -925,6 +924,8 @@ pub const RCRef = struct {
     is_module_func: bool = false,
     no_singleton: bool = false,
     pushed_by_eval: bool = false,
+    is_instance_eval: bool = false,
+    lazy_singleton: bool = false,
     has_refinements: bool = false,
     is_refined_proc: bool = false,
 
@@ -971,6 +972,8 @@ pub const RCRef = struct {
             .is_module_func = s.is_module_func,
             .no_singleton = s.no_singleton,
             .pushed_by_eval = s.pushed_by_eval,
+            .is_instance_eval = s.is_instance_eval,
+            .lazy_singleton = s.lazy_singleton,
             .has_refinements = s.has_refinements,
             .is_refined_proc = s.is_refined_proc,
         };
@@ -997,6 +1000,8 @@ pub const RCRef = struct {
             .is_module_func = false,
             .no_singleton = s.no_singleton,
             .pushed_by_eval = s.pushed_by_eval,
+            .is_instance_eval = s.is_instance_eval,
+            .lazy_singleton = s.lazy_singleton,
             .has_refinements = s.has_refinements,
             .is_refined_proc = s.is_refined_proc,
         };
@@ -1008,8 +1013,12 @@ pub const RCRef = struct {
         return self.next.cast(RCRef);
     }
 
-    pub fn crefClass(self: *RCRef) Value {
+    pub fn crefClass(self: *const RCRef) Value {
         const k = self.class_or_self;
+        if (self.lazy_singleton) {
+            std.debug.assert(k.isHeapObject());
+            return k.classOf();
+        }
         std.debug.assert(k.isClass() or k.isModule());
         return k;
     }
@@ -1021,27 +1030,53 @@ pub const RCRef = struct {
         return s;
     }
 
-    /// Where a `def` or `alias` under this scope lands.
+    /// The class/module where `@@cvar` reads and writes land: skips both block
+    /// `instance_exec`/`module_exec` (`pushed_by_eval`) and string `instance_eval`
+    /// (`is_instance_eval`), which use the caller's class variable scope.
+    pub fn cvarClass(self: *RCRef) Value {
+        var s = self;
+        while (s.pushed_by_eval or s.is_instance_eval) s = s.outer() orelse break;
+        return s.crefClass();
+    }
+
+    /// Whether this scope is directly open on `target` (for `define_method`
+    /// visibility / `module_function` propagation). Under `lazy_singleton`, the
+    /// scope is open on `class_or_self`'s singleton class, not its class.
+    pub fn isOpenOn(self: *const RCRef, target: Value) bool {
+        if (self.no_singleton) return false;
+        if (self.lazy_singleton) return target.isClass() and target.cast(RClass).attached == self.class_or_self;
+        return self.class_or_self == target;
+    }
+
+    /// Where a `def`, `alias`, or constant/class definition under this scope lands.
     pub fn definitionTarget(self: *RCRef, rt: *Runtime) Error!Value {
         if (self.no_singleton) return rt.raiseWith(rt.eTypeError, "can't define singleton");
-        return self.crefClass();
+        if (self.lazy_singleton) return rt.singletonClassOf(self.class_or_self);
+        return self.class_or_self;
     }
 
     /// The scope `instance_eval` and `instance_exec` run code in: `obj`'s singleton
-    /// class, or for an immediate or interned String that can't have one, its class
-    /// with nothing to be defined there.
+    /// class for classes and `nil`/`true`/`false`, `obj` itself (with `lazy_singleton`
+    /// so its singleton class is materialized only on definition) for plain heap
+    /// objects and modules, or `obj`'s class with `no_singleton` for values that
+    /// cannot have a singleton class.
     pub fn forInstance(rt: *Runtime, obj: Value, enclosing: Value) Error!Value {
         const scope = rt.newScope();
         defer scope.release();
         const o = scope.holdRef(obj);
         const out = scope.holdRef(enclosing);
-        const special = if (o.get().isHeapObject())
-            o.get().isString() and object.isFstring(o.get())
+        const special = Runtime.cannotHaveSingleton(o.get());
+        const lazy = !special and o.get().isHeapObject() and !o.get().isClass();
+        const target = if (special)
+            rt.classOf(o.get())
+        else if (lazy)
+            o.get()
         else
-            !o.get().isNil() and o.get() != Value.qtrue and o.get() != Value.qfalse;
-        const target = if (special) rt.classOf(o.get()) else try rt.singletonClassOf(o.get());
+            try rt.singletonClassOf(o.get());
         const cref = try RCRef.init(rt, target, out.get(), .public);
         cref.cast(RCRef).no_singleton = special;
+        cref.cast(RCRef).is_instance_eval = true;
+        cref.cast(RCRef).lazy_singleton = lazy;
         return cref;
     }
 
@@ -1057,7 +1092,7 @@ pub const RCRef = struct {
     }
 
     fn crefKlass(_: *Runtime, self: Value) Error!Value {
-        return self.cast(RCRef).class_or_self;
+        return self.cast(RCRef).crefClass();
     }
 
     pub fn initialize(rt: *Runtime) !void {
@@ -1335,7 +1370,7 @@ pub fn primitiveDefineMethod(rt: *Runtime, targetv: Value, namev: Value, bodyv: 
     // The caller's `private`/`module_function` only reach a method defined on the
     // class that scope is open on.
     // The top-level scope is open on Object, but its self is main.
-    const in_scope = cref.get().isCref() and cref.get() != rt.top_cref and cref.get().cast(RCRef).crefClass() == target.get();
+    const in_scope = cref.get().isCref() and cref.get() != rt.top_cref and cref.get().cast(RCRef).isOpenOn(target.get());
     const visibility = if (in_scope) cref.get().cast(RCRef).visibility else .public;
     const is_module_func = in_scope and cref.get().cast(RCRef).is_module_func;
 

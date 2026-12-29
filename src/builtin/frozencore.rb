@@ -134,19 +134,22 @@ class RubyVM::FrozenCore
   # @frozen
   #: (untyped) -> fix
   def coerce_to_long obj
-    if obj.is_a?(Float)
+    if ::Float === obj
       i = obj.to_i
-      raise RangeError, "float #{obj} out of range of integer" unless Primitive.rb_builtin_is_fixnum(i)
+      raise ::RangeError, "float #{obj} out of range of integer" unless Primitive.rb_builtin_is_fixnum(i)
       return i
     end
-    raise RangeError, "bignum too big to convert into 'long'" if obj.is_a?(Integer)
-    unless Primitive.rb_check_respond_to(obj, :to_int)
-      desc = obj.nil? || obj == true || obj == false ? obj.inspect : obj.class
-      raise TypeError, "no implicit conversion of #{desc} into Integer"
+    raise ::RangeError, "bignum too big to convert into 'long'" if ::Integer === obj
+    res = Primitive.rb_check_funcall(obj, :to_int, COERCE_SENTINEL)
+    if COERCE_SENTINEL.equal?(res)
+      desc = (nil.equal?(obj) || true.equal?(obj) || false.equal?(obj)) ? obj.inspect : Primitive.rb_obj_class(obj)
+      raise ::TypeError, "no implicit conversion of #{desc} into Integer"
     end
-    res = Primitive.send(obj, :to_int)
     unless Primitive.rb_builtin_is_fixnum(res)
-      raise TypeError, "can't convert #{obj.class} into Integer (#{obj.class}#to_int gives #{res.class})"
+      raise ::RangeError, "bignum too big to convert into 'long'" if ::Integer === res
+      cls = Primitive.rb_obj_class(obj)
+      res_cls = Primitive.rb_obj_class(res)
+      raise ::TypeError, "can't convert #{cls} into Integer (#{cls}#to_int gives #{res_cls})"
     end
     res
   end

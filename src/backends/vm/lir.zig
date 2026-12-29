@@ -2900,7 +2900,7 @@ pub fn printFunction(
 
 pub const Position = struct {
     path: []const u8,
-    line: u32,
+    line: i32,
     column: u32,
 };
 

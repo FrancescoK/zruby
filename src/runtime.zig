@@ -24,6 +24,7 @@ const Arity = @import("frontend/function.zig").Arity;
 const type_lattice = @import("frontend/type_lattice.zig");
 const Lock = @import("frontend/function.zig").Lock;
 const object = @import("object.zig");
+const primitive = @import("primitive.zig");
 const env = @import("env.zig");
 const Gc = @import("gc.zig").Gc;
 const Heap = @import("heap.zig").Heap;
@@ -643,7 +644,9 @@ pub const Runtime = struct {
         try self.nameClass(&self.cClass, "Class");
         try self.nameClass(&self.cString, "String");
 
-        try self.constSet(self.cObject, try self.intern("BasicObject"), self.cBasicObject);
+        const id_basic_object = try self.intern("BasicObject");
+        try self.constSet(self.cObject, id_basic_object, self.cBasicObject);
+        try self.constSet(self.cBasicObject, id_basic_object, self.cBasicObject);
         try self.constSet(self.cObject, try self.intern("Object"), self.cObject);
         try self.constSet(self.cObject, try self.intern("Module"), self.cModule);
         try self.constSet(self.cObject, try self.intern("Class"), self.cClass);
@@ -1058,6 +1061,13 @@ pub const Runtime = struct {
         return obj.isBignum() or obj.isFloat() or (obj.isString() and object.isFstring(obj));
     }
 
+    /// Immediates other than `nil`/`true`/`false`, boxed numerics (Bignum, heap
+    /// Float), and interned fstrings cannot have a singleton class in Ruby.
+    pub fn cannotHaveSingleton(v: Value) bool {
+        if (!v.isHeapObject()) return !v.isNil() and v != Value.qtrue and v != Value.qfalse;
+        return refusesSingleton(v);
+    }
+
     /// Get or lazily create `obj`'s singleton class (metaclass). When `obj` is a
     /// Class, also ensures the returned singleton class has its own metaclass so
     /// class methods on `obj`'s metaclass hierarchy resolve on the exposed class.
@@ -1066,15 +1076,15 @@ pub const Runtime = struct {
     }
 
     fn singletonClassInternal(self: *Runtime, obj_in: Value, ensure_eigenclass: bool) !Value {
+        if (cannotHaveSingleton(obj_in)) return self.raiseWith(self.eTypeError, "can't define singleton");
         if (!obj_in.isHeapObject()) {
             return switch (obj_in) {
                 .qnil => self.cNilClass,
                 .qtrue => self.cTrueClass,
                 .qfalse => self.cFalseClass,
-                else => self.raiseWith(self.eTypeError, "can't define singleton"),
+                else => unreachable,
             };
         }
-        if (refusesSingleton(obj_in)) return self.raiseWith(self.eTypeError, "can't define singleton");
 
         const scope = self.newScope();
         defer scope.release();
@@ -2089,7 +2099,12 @@ pub const Runtime = struct {
     }
 
     pub fn crefConstSet(self: *Runtime, cref: Value, id: SymbolId, val: Value) !void {
-        try self.constSet(try cref.cast(RCRef).lexical().definitionTarget(self), id, val);
+        const scope = self.newScope();
+        defer scope.release();
+        const cr = scope.holdRef(cref);
+        const v = scope.holdRef(val);
+        const target = try cr.get().cast(RCRef).lexical().definitionTarget(self);
+        try self.constSet(target, id, v.get());
     }
 
     pub fn constAssign(self: *Runtime, owner: Value, id: SymbolId, val_in: Value, caller_pc: ?usize, setter: ConstSetter) Error!void {
@@ -2783,18 +2798,16 @@ pub const Runtime = struct {
     }
 
     pub fn defineISeqMethod(self: *Runtime, cref: Value, id: SymbolId, is: Value) !void {
-        const target = try cref.cast(RCRef).definitionTarget(self);
-
-        if (target.isFrozen()) return self.raiseFrozen(target);
-
-        const visibility = cref.cast(RCRef).visibility;
-        const is_mod_func = cref.cast(RCRef).is_module_func;
-
         const scope = self.newScope();
         defer scope.release();
-        const tgt = scope.holdRef(target);
         const cr = scope.holdRef(cref);
         const seq = scope.holdRef(is);
+        const tgt = scope.holdRef(try cr.get().cast(RCRef).definitionTarget(self));
+
+        if (tgt.get().isFrozen()) return self.raiseFrozen(tgt.get());
+
+        const visibility = cr.get().cast(RCRef).visibility;
+        const is_mod_func = cr.get().cast(RCRef).is_module_func;
 
         // Nested `def` inside a method always resets visibility to public and clears
         // `module_function`, independent of the enclosing scope's visibility.
@@ -2855,9 +2868,10 @@ pub const Runtime = struct {
         defer scope.release();
         // All by-value copies out of VM registers, invisible to the collector.
         const is_scoped = !cbase.isCref();
-        const base = scope.holdRef(if (is_scoped) cbase else cbase.cast(RCRef).lexical().crefClass());
+        const cbase_h = scope.holdRef(cbase);
         const outer = scope.holdRef(outer_cref);
         const seq = scope.holdRef(iseq);
+        const base = scope.holdRef(if (is_scoped) cbase_h.get() else try cbase_h.get().cast(RCRef).lexical().definitionTarget(self));
 
         if (!base.get().isClass() and !base.get().isModule()) {
             return self.raiseNotClassOrModule(base.get());
@@ -2903,10 +2917,11 @@ pub const Runtime = struct {
         defer scope.release();
         // All by-value copies out of VM registers, invisible to the collector.
         const is_scoped = !cbase.isCref();
-        const base = scope.holdRef(if (is_scoped) cbase else cbase.cast(RCRef).lexical().crefClass());
+        const cbase_h = scope.holdRef(cbase);
         const sup = scope.holdRef(super);
         const outer = scope.holdRef(outer_cref);
         const seq = scope.holdRef(iseq);
+        const base = scope.holdRef(if (is_scoped) cbase_h.get() else try cbase_h.get().cast(RCRef).lexical().definitionTarget(self));
 
         if (!base.get().isClass() and !base.get().isModule()) {
             return self.raiseNotClassOrModule(base.get());
@@ -4547,6 +4562,8 @@ pub const Runtime = struct {
 
         const r = recv.get();
         var msg_buf: [256]u8 = undefined;
+        var sym_out: std.ArrayList(u8) = .empty;
+        defer sym_out.deinit(self.mem);
         const msg_slice: []const u8 = blk: {
             if (r.isClass() or r.isModule()) {
                 var name_buf: [128]u8 = undefined;
@@ -4558,6 +4575,12 @@ pub const Runtime = struct {
             if (r == Value.qnil) break :blk "can't modify frozen NilClass: nil";
             if (r == Value.qtrue) break :blk "can't modify frozen TrueClass: true";
             if (r == Value.qfalse) break :blk "can't modify frozen FalseClass: false";
+            if (r.isFixnum()) break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen Integer: {d}", .{r.toInt()}) catch "can't modify frozen Integer";
+            if (r.isSymbol()) {
+                try sym_out.appendSlice(self.mem, "can't modify frozen Symbol: ");
+                _ = try primitive.formatSymbolInspect(self, r.toSymbolId(), &sym_out);
+                break :blk sym_out.items;
+            }
             if (r == self.top_self) break :blk "can't modify frozen Object: main";
             if (r.isLayout(.object)) {
                 const cname = self.nameOfClassOf(r);
@@ -5129,7 +5152,7 @@ test "FrozenError names the receiver where that costs no dispatch" {
         "can't modify frozen NilClass: nil",
         "can't modify frozen TrueClass: true",
         "can't modify frozen FalseClass: false",
-        "can't modify frozen Integer",
+        "can't modify frozen Integer: 1",
     };
     try testing.expectEqual(expected.len * 2, out.len());
     for (expected, 0..) |want, i| {

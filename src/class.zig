@@ -1186,7 +1186,7 @@ pub const RClass = extern struct {
         // Walk again: RArray.init may have moved the scopes.
         scope = rt.vm.callerCref().cast(RCRef);
         while (scope) |sc| : (scope = sc.outer()) {
-            if (sc.outer() != null and !sc.pushed_by_eval) out.cast(RArray).pushPresized(rt.heap, sc.class_or_self);
+            if (sc.outer() != null and !sc.pushed_by_eval) out.cast(RArray).pushPresized(rt.heap, sc.crefClass());
         }
         return out;
     }
