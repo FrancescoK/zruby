@@ -87,6 +87,18 @@ class TestTimeMutableSubclass < ZRuby::TestCase
     assert_raise(FrozenError) { t.note = "other" }
   end
 
+  # Names that ZRuby's own `Time` uses for private methods.
+  class Clash < Time
+    %i[freeze_unless_subclass new_in_utc new_in_zone].each { |name| define_method(name) { |*| raise "called" } }
+  end
+
+  def test_a_subclass_can_have_methods_named_like_private_ones
+    t = Clash.at(0)
+    [Clash.new, Clash.now, t.dup, t.getutc, t.getlocal(3600)].each { |x| assert_instance_of Clash, x }
+    assert_equal 3600, t.localtime(3600).utc_offset
+    assert_equal 0, t.utc.utc_offset
+  end
+
   def test_arithmetic_gives_a_plain_time
     [Stamp.at(0) + 1, Stamp.at(1) - 1, Stamp.at(1.5).round].each do |t|
       assert_instance_of Time, t
