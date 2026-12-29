@@ -15,8 +15,8 @@ class TestUnlockedBuiltins < ZRuby::TestCase
     assert_equal 30, (1..5).sum { |x| x * 2 }
   end
 
-  def test_operators_stay_locked
-    { Array => %i[+ - & |], String => %i[* []= < <= > >=], Comparable => %i[< <= > >=] }.each do |klass, names|
+  def test_builtins_stay_locked
+    { Array => %i[+ - & | * min max sum values_at], String => %i[* []= < <= > >= append_as_bytes bytesplice], Comparable => %i[< <= > >=], NilClass => %i[^] }.each do |klass, names|
       names.each do |name|
         assert_raise(RuntimeError) { klass.define_method(name) { |o| :patched } }
       end

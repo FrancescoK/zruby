@@ -373,7 +373,7 @@ fn recvValue(arena: std.mem.Allocator, block: *BasicBlock, site: *Insn, call: an
 
 /// Whether every call the builtin's overloads take fits one of the override's, and
 /// the override returns nothing the builtin couldn't. False when that turns on a type
-/// the lattice has no element for, or on the builtin's keywords or `*rest`.
+/// the lattice has no element for, or on the builtin's keywords, `*rest` or block.
 pub fn overrideFits(builtin: []const signature.Signature, override: []const signature.Signature) bool {
     var returns: TypeSet = .bottom;
     for (builtin) |b| returns = returns.meet(knownSet(b.returns) orelse return false);
@@ -406,7 +406,7 @@ fn knownSet(leaves: signature.Leaves) ?TypeSet {
 fn takes(override: signature.Signature, builtin: signature.Signature) bool {
     const o = override.params;
     const b = builtin.params;
-    if (builtin.block != null and override.block == null) return false;
+    if (builtin.block != null) return false;
     if (override.block) |blk| if (blk.required) return false;
     if (o.untyped) return true;
     if (b.required_keywords.len + b.optional_keywords.len + b.trailing.len > 0 or b.rest_keywords != null) return false;
@@ -1413,6 +1413,7 @@ test "an override fits when it takes all the builtin takes and returns no more" 
         .{ "(untyped, ?untyped) -> bool", "(untyped) -> bool", false },
         .{ "(Integer) -> bool", "(Integer | String) -> bool", true },
         .{ "() ?{ () -> void } -> bool", "() -> bool", false },
+        .{ "() ?{ (untyped) -> void } -> bool", "() ?{ (Integer) -> String } -> bool", false },
         // The lattice can't tell these classes from any other.
         .{ "() -> Time", "() -> Time", false },
         .{ "() -> Rational", "() -> Complex", false },

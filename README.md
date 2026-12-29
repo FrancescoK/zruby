@@ -750,7 +750,7 @@ Range.prepend RangeInRange # boom without the signature
 ZRuby's own library code keeps calling the builtin.
 The tag does nothing outside of ZRuby's builtins.
 
-Any class can define its own `===` class method except `Integer`, `Float`, `String`, `Symbol`, `Array`, `Hash`, `NilClass`, `TrueClass` and `FalseClass`.
+Any class can define its own `===` class method except `Integer`, `Float`, `String`, `Symbol`, `Array`, `Hash`, `NilClass`, `TrueClass` and `FalseClass`, and the classes they inherit from: `Numeric`, `Object` and `BasicObject`.
 The compiler turns `::String === x` into a type test, and uses it to work out the type of `x`.
 
 If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
