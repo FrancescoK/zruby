@@ -44,6 +44,19 @@ module GC
     Primitive.rb_gc_count
   end
 
+  # The collector's settings. The only one is the name of the implementation,
+  # +"zig"+ or +"mmtk"+, which can't be changed. Any other key is ignored.
+  # @frozen
+  #: (?Hash[Symbol, untyped]?) -> Hash[Symbol, untyped]
+  def self.config hash = nil
+    if Hash === hash
+      raise ArgumentError, 'Attempting to set read-only key "Implementation"' if hash.key?(:implementation)
+    elsif !hash.nil?
+      raise ArgumentError
+    end
+    { implementation: Primitive.rb_gc_implementation.name }
+  end
+
   # Collector statistics: +:count+ (collections run), +:time+ (milliseconds spent
   # collecting) and +:total_allocated_objects+ (heap cells allocated, the
   # collector's own included). With a Symbol, that one value; with a Hash, fills

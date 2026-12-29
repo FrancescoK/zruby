@@ -138,6 +138,11 @@ pub fn primGcDisable(rt: *Runtime) Error!Value {
     return Value.fromBool(rt.heap.disableGc());
 }
 
+/// The name of the collector this was built with.
+pub fn primGcImplementation(rt: *Runtime) Error!Value {
+    return Value.fromSymbolId(try rt.intern(@tagName(build_options.gc_backend)));
+}
+
 /// Cells allocated so far, internal ones included.
 pub fn primGcTotalAllocated(rt: *Runtime) Error!Value {
     return RNumeric.boxInt(rt, rt.heap.allocation_count);
