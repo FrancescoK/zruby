@@ -126,6 +126,9 @@ pub const RClass = extern struct {
     /// Kept out of the fields, where adding it would change the shape: any Ractor may
     /// ask, but only the owner may change the shape.
     object_id: Value = Value.absent,
+    /// Bumped whenever a method lookup on this class (or an ancestor) may change.
+    /// Starts at 1 so 0 is an uninitialized cache sentinel.
+    method_serial: u64 = 1,
 
     comptime {
         std.debug.assert(@offsetOf(RClass, "fields") == @sizeOf(ObjectHeader));
@@ -146,6 +149,14 @@ pub const RClass = extern struct {
 
     pub fn constTable(self: *const RClass) Value {
         return @atomicLoad(Value, &self.constants, .acquire);
+    }
+
+    pub inline fn methodSerial(self: *const RClass) u64 {
+        return @atomicLoad(u64, &self.method_serial, .acquire);
+    }
+
+    pub inline fn bumpMethodSerial(self: *RClass) void {
+        _ = @atomicRmw(u64, &self.method_serial, .Add, 1, .release);
     }
 
     /// Slots in a class's initial `RFields`
@@ -757,6 +768,7 @@ pub const RClass = extern struct {
         try nameAfterConst(rt, cls.get(), name, val.get());
 
         try tablePut(rt, cls, "constants", name, val.get());
+        rt.invalidateConst(name);
     }
 
     /// Sets `name` in one of the class's `IdTable`s, making or growing the table to fit.
@@ -1072,11 +1084,10 @@ pub const RClass = extern struct {
         const d = scope.hold(RClass, dest);
         const o = scope.hold(RClass, orig);
 
-        const origin = o.ptr().getOrigin();
-        d.ptr().setSuper(rt.heap, (if (origin.isHeapObject()) origin else o.get()).cast(RClass).getSuper());
         {
             rt.lockHierarchy();
             defer rt.unlockHierarchy();
+            try copyIncludes(rt, d.get(), o.get());
             try rebuildStarts(d.get(), rt);
         }
 
@@ -1105,7 +1116,32 @@ pub const RClass = extern struct {
 
         _ = try object.objCloneSingletonClass(rt, d.get(), o.get());
         try copyPrepends(rt, d.get(), o.get());
+        rt.invalidateMethods(d.get());
         return d.get();
+    }
+
+    /// Gives `dest` its own iclasses for what `orig` includes, so a change to one of
+    /// those modules reaches it. Under `lockHierarchy`.
+    fn copyIncludes(rt: *Runtime, dest: Value, orig: Value) !void {
+        const scope = rt.newScope();
+        defer scope.release();
+        const d = scope.holdRef(dest);
+        const origin = orig.cast(RClass).getOrigin();
+        const node = scope.holdRef((if (origin.isHeapObject()) origin else orig).cast(RClass).getSuper());
+        d.get().cast(RClass).setSuper(rt.heap, node.get());
+        // The iclass above a refinement stands for the module it refines.
+        if (orig.cast(RClass).is_refinement) return;
+
+        const last = scope.holdRef(d.get());
+        while (node.get().isIClass()) {
+            const next = node.get().cast(RClass).getSuper();
+            const ic = try initIClass(rt, node.get().resolveIClass(), next);
+            rt.heap.writeRef(ic, &ic.cast(RClass).attached, d.get());
+            last.get().cast(RClass).setSuper(rt.heap, ic);
+            last.set(ic);
+            try rt.appendWeak(ic.resolveIClass(), "includers", ic);
+            node.set(last.get().cast(RClass).getSuper());
+        }
     }
 
     /// Gives `dest` its own copies of `orig`'s constants and their locations.
@@ -1332,6 +1368,7 @@ pub const RClass = extern struct {
             try rt.saveShadowedBuiltin(&rt.shared.shadowed_builtin_consts, mod.get(), id, old.get());
         }
         mod.get().cast(RClass).constRemove(rt.heap, id);
+        rt.invalidateConst(id);
         if (entry.deprecated) try rt.warnDeprecatedConst(mod.get(), id, null);
         return old.get();
     }
@@ -1766,6 +1803,7 @@ pub const RClass = extern struct {
 
             const id = rt.isInterned(name) orelse return raiseUndefinedConstant(rt, recv, name);
             if (!recv.cast(RClass).setConstPrivate(id, is_private)) return raiseUndefinedConstant(rt, recv, name);
+            rt.invalidateConst(id);
         }
         return recv;
     }
@@ -1793,6 +1831,7 @@ pub const RClass = extern struct {
             if (!mod.get().cast(RClass).setConstDeprecated(id)) {
                 return raiseUndefinedConstant(rt, mod.get(), rt.id2name(id));
             }
+            rt.invalidateConst(id);
         }
         return mod.get();
     }

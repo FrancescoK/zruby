@@ -66,7 +66,7 @@ class TestLazyBuiltins < ZRuby::TestCase
 
   def test_lazy_builtins_link_original_builtins_despite_prior_monkeypatches
     cases = [
-      [{}, <<~RUBY],
+      [{ "ZRUBY_RELAXED" => "1" }, <<~RUBY],
         class Array
           def + other
             ["PATCHED"]
@@ -74,7 +74,7 @@ class TestLazyBuiltins < ZRuby::TestCase
         end
         puts Pathname.new("a/b").relative_path_from(Pathname.new("a/c")).to_s
       RUBY
-      [{}, <<~RUBY],
+      [{ "ZRUBY_RELAXED" => "1" }, <<~RUBY],
         module M
           def + other
             ["PREPENDED"]

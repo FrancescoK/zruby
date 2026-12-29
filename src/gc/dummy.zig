@@ -446,19 +446,28 @@ pub const Gc = struct {
         self.recordWrite(heap, obj, slot, value);
     }
 
-    pub fn publishRef(self: *Gc, heap: *Heap, obj: Value, slot: *Value, value: Value) void {
+    /// Ractors may publish to one slot at once, so the store and its record go under
+    /// one lock: otherwise they could land in different orders.
+    pub fn publishRef(self: *Gc, _: *Heap, _: Value, slot: *Value, value: Value) void {
+        if (!self.gc_verify_barriers) return @atomicStore(Value, slot, value, .release);
+        self.lockSide();
+        defer self.side_lock.unlock();
         @atomicStore(Value, slot, value, .release);
-        self.recordWrite(heap, obj, slot, value);
+        self.sanction(slot, value);
     }
 
     fn recordWrite(self: *Gc, _: *Heap, obj: Value, slot: *Value, value: Value) void {
         _ = obj;
         if (!self.gc_verify_barriers) return;
-        // Immediates are recorded like anything else. A slot holding one is not an
-        // edge and the tracer never visits it, so the entry is inert — but recording
-        // it means overwriting a reference *with* an immediate leaves no stale entry.
         self.lockSide();
         defer self.side_lock.unlock();
+        self.sanction(slot, value);
+    }
+
+    /// Immediates are recorded like anything else. A slot holding one is not an edge
+    /// and the tracer never visits it, so the entry is inert, but recording it means
+    /// overwriting a reference *with* an immediate leaves no stale entry.
+    fn sanction(self: *Gc, slot: *Value, value: Value) void {
         self.sanctioned.put(self.backing, @intFromPtr(slot), value.raw()) catch @panic("GC OOM");
     }
 

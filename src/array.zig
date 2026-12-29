@@ -203,6 +203,78 @@ pub const RArray = struct {
         return recv;
     }
 
+    pub fn builtinAryAppendSlice(rt: *Runtime, dst_v: Value, src_v: Value, start_v: Value, len_v: Value) Error!Value {
+        if (dst_v.isFrozen()) return rt.raiseFrozen(dst_v);
+        const start: usize = @intCast(start_v.toInt());
+        const count: usize = @intCast(len_v.toInt());
+        if (count == 0) return dst_v;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const dst = scope.hold(Self, dst_v);
+        const src = scope.hold(Self, src_v);
+
+        if (dst.ptr().header.shape().id != .root) {
+            var i: usize = 0;
+            while (i < count) : (i += 1) {
+                try dst.ptr().checkElement(rt, src.ptr().buffer().get(start + i));
+            }
+        }
+
+        const old_len = dst.ptr().len();
+        try dst.ptr().ensureCapacity(rt, old_len + count);
+
+        const dst_buf_val = dst.ptr().buf;
+        const dst_buf = dst.ptr().buffer();
+        const src_buf = src.ptr().buffer();
+        const dst_slots = dst_buf.items()[dst_buf.start + old_len ..][0..count];
+        const src_slots = src_buf.items()[src_buf.start + start ..][0..count];
+        for (dst_slots, src_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        dst_buf.len = old_len + count;
+        return dst.get();
+    }
+
+    pub fn builtinAryRotateBang(rt: *Runtime, recv: Value, count_v: Value) Error!Value {
+        if (recv.isFrozen()) return rt.raiseFrozen(recv);
+        const elems = recv.cast(Self).slice();
+        if (elems.len <= 1) return recv;
+        const count = count_v.toInt();
+        const start: usize = @intCast(@mod(count, @as(i64, @intCast(elems.len))));
+        if (start != 0) std.mem.rotate(Value, elems, start);
+        return recv;
+    }
+
+    pub noinline fn arrayPlusFast(rt: *Runtime, lhs_v: Value, rhs_v: Value) Error!Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const lhs = scope.hold(Self, lhs_v);
+        const rhs = scope.hold(Self, rhs_v);
+        const a_len = lhs.ptr().len();
+        const b_len = rhs.ptr().len();
+        if (a_len > max_capa or b_len > max_capa - a_len) {
+            return rt.raiseWith(rt.eArgumentError, "array size too big");
+        }
+        const total = a_len + b_len;
+        const out_v = try RArray.init(rt, total, rt.cArray);
+        if (total == 0) return out_v;
+        const out = out_v.cast(Self);
+        const dst_buf_val = out.buf;
+        const dst_buf = out.buffer();
+        const dst_slots = dst_buf.items()[0..total];
+        const a_slots = lhs.ptr().slice();
+        const b_slots = rhs.ptr().slice();
+        for (dst_slots[0..a_len], a_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        for (dst_slots[a_len..total], b_slots) |*slot, val| {
+            rt.heap.writeRef(dst_buf_val, slot, val);
+        }
+        dst_buf.len = total;
+        return out_v;
+    }
+
     /// `Array#shift`: remove and return the first element, or nil when empty. The
     /// frozen check comes before the empty one, so `[].freeze.shift` raises rather
     /// than answering nil — CRuby's `rb_ary_shift` checks in that order too.
@@ -423,7 +495,8 @@ pub const RArray = struct {
 
         const arr_words = try rt.heap.allocCell(@sizeOf(RArray));
         const arr: *RArray = @ptrCast(arr_words.ptr);
-        arr.header = .{ .bits = .{ .layout = .array }, .class = cls.get() };
+        const flags: u8 = if (!rt.relaxed and cls.get() == rt.cArray) object.exact_builtin_flag else 0;
+        arr.header = .{ .bits = .{ .layout = .array, .flags = flags }, .class = cls.get() };
         arr.fields = Value.qundef;
         rt.heap.writeRef(Value.fromHeapPtr(arr), &arr.buf, buf_ref.get());
         return Value.fromHeapPtr(arr);
@@ -772,6 +845,11 @@ pub const ArrayBuffer = struct {
 
     pub fn slice(self: *ArrayBuffer) []Value {
         return self.items()[self.start..][0..self.len];
+    }
+
+    pub inline fn atUnshifted(self: *ArrayBuffer, idx: usize) Value {
+        std.debug.assert(self.start == 0 and idx < self.len);
+        return self.items()[idx];
     }
 
     pub fn push(self: *ArrayBuffer, heap: *Heap, v: Value) void {

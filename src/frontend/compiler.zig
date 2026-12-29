@@ -4645,7 +4645,7 @@ pub const Compiler = struct {
         const current_value = try self.readGlobalNode(scope, @ptrCast(node), name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         try self.writeGlobalNode(scope, @ptrCast(node), name, new_value);
         return new_value;
     }
@@ -5366,7 +5366,7 @@ pub const Compiler = struct {
         const current = try indexRead(scope, recv, params.items, flags);
 
         const op = self.stringFromId(node.*.binary_operator);
-        const updated = try scope.pushCall(current, op, &.{try self.compileNode(scope, node.*.value)});
+        const updated = try scope.pushCallWithBlock(current, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
 
         try self.indexWrite(scope, recv, params.items, flags, updated);
 
@@ -5537,7 +5537,7 @@ pub const Compiler = struct {
             },
         };
 
-        const updated = try scope.pushCall(current, cc.stringFromId(op), &.{try cc.compileNode(scope, w.value)});
+        const updated = try scope.pushCallWithBlock(current, cc.stringFromId(op), &.{try cc.compileNode(scope, w.value)}, null, .{ .self_call = false });
         _ = try scope.pushSend(recv, write_name, &.{updated}, null, flags);
         return updated;
     }
@@ -5547,7 +5547,7 @@ pub const Compiler = struct {
         const current_value = try self.readSelfIvar(scope, name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         return try self.writeSelfIvar(scope, name, new_value);
     }
 
@@ -5630,6 +5630,8 @@ pub const Compiler = struct {
         if (std.mem.eql(u8, name, "send")) return cc.compilePrimitiveSend(scope, node);
 
         if (std.mem.eql(u8, name, "coerce_to")) return cc.compilePrimitiveCoerceTo(scope, node);
+
+        if (std.mem.eql(u8, name, "static")) return cc.compilePrimitiveStatic(scope, node);
 
         if (std.mem.eql(u8, name, "yield_pair")) return cc.compilePrimitiveYieldPair(scope, node);
 
@@ -5788,6 +5790,22 @@ pub const Compiler = struct {
         const in = try cc.compileNode(scope, args[0]);
         if (t.helper) |helper| return cc.coerceVia(scope, in, t.atom, helper);
         return try scope.pushCheckType(in, .initOne(t.atom));
+    }
+
+    /// `Primitive.static(Array, x)`: `x`, which the caller knows is an Array, so calls
+    /// on it go to the builtin methods and ignore monkey patches. Nothing checks it at
+    /// run time. `coerce_to` does.
+    fn compilePrimitiveStatic(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
+        const argnode = node.*.arguments orelse return cc.notImplemented(@ptrCast(node), "`Primitive.static` without arguments");
+        const args = argnode.*.arguments.nodes[0..argnode.*.arguments.size];
+        try cc.checkPrimitiveArity(@ptrCast(node), "static", args.len, 2);
+
+        if (c.PM_NODE_TYPE(args[0]) != c.PM_CONSTANT_READ_NODE) return cc.notImplemented(args[0], "`Primitive.static` with a class that is not a constant");
+        const read: *const c.pm_constant_read_node_t = @ptrCast(@alignCast(args[0]));
+        const class = cc.stringFromId(read.*.name);
+        const types = type_lattice.typeSetForClassName(class) orelse
+            return cc.reportNotImplemented(args[0], "unknown `Primitive.static` class {s}", .{class});
+        return try scope.pushGuardType(try cc.compileNode(scope, args[1]), types);
     }
 
     fn checkPrimitiveArity(cc: *Compiler, node: *const c.pm_node_t, name: []const u8, given: usize, want: u8) error{NotImplementedError}!void {
@@ -6637,7 +6655,7 @@ pub const Compiler = struct {
         // env-resident, same as a plain read or write.
         const recv = try cc.readLocalAt(scope, name, depth);
         const op = cc.stringFromId(node.*.binary_operator);
-        const result = try scope.pushCall(recv, op, &.{try cc.compileNode(scope, node.*.value)});
+        const result = try scope.pushCallWithBlock(recv, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         try cc.writeLocalAt(scope, name, depth, result);
         return result;
     }
@@ -6949,7 +6967,7 @@ pub const Compiler = struct {
         const current_value = try scope.pushClassVariableRead(target, name);
         const op = self.stringFromId(node.*.binary_operator);
 
-        const new_value = try scope.pushCall(current_value, op, &.{try self.compileNode(scope, node.*.value)});
+        const new_value = try scope.pushCallWithBlock(current_value, op, &.{try self.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushClassVariableWrite(target, name, new_value);
         return new_value;
     }
@@ -7045,7 +7063,7 @@ pub const Compiler = struct {
         const name = cc.stringFromId(node.*.name);
         const current = try scope.pushGetConstant(cref, name);
         const op = cc.stringFromId(node.*.binary_operator);
-        const new_val = try scope.pushCall(current, op, &.{try cc.compileNode(scope, node.*.value)});
+        const new_val = try scope.pushCallWithBlock(current, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushSetConstant(cref, name, new_val);
         return new_val;
     }
@@ -7140,7 +7158,7 @@ pub const Compiler = struct {
         const name = cc.stringFromId(target.*.name);
         const current = try scope.pushGetConstant(owner, name);
         const op = cc.stringFromId(node.*.binary_operator);
-        const new_val = try scope.pushCall(current, op, &.{try cc.compileNode(scope, node.*.value)});
+        const new_val = try scope.pushCallWithBlock(current, op, &.{try cc.compileNode(scope, node.*.value)}, null, .{ .self_call = false });
         _ = try scope.pushSetConstant(owner, name, new_val);
         return new_val;
     }
@@ -8262,7 +8280,7 @@ test "the type lattice folds nothing it cannot prove" {
     );
     defer outer.deinit();
     const body = outer.children[0];
-    try testing.expectEqual(1, countInsn(body, .tst));
+    try testing.expectEqual(0, countInsn(body, .tst));
     try testing.expectEqual(1, countInsn(body, .cond));
     try testing.expectEqual(1, countInsn(body, .phi));
 

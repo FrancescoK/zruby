@@ -193,6 +193,7 @@ const Lifter = struct {
             // region: `resolveSSA` reads `pad.is_ensure_pad`. A `return` crossing an
             // ensure has to run it, and crossing a rescue does not, so losing this
             // changes what the program does rather than how fast it runs.
+            hir_blocks[pad].landing_pad = true;
             hir_blocks[pad].is_ensure_pad = row.kind == .ensure;
 
             if (inherit[pad]) |prev| {
@@ -377,6 +378,9 @@ const Lifter = struct {
         const start = self.blocks.startOf(b);
         const end = self.blocks.endOf(b);
         for (start..end) |pc| try self.step(b, @intCast(pc));
+        if (!self.hir_blocks[b].filled and end < self.insns.len) {
+            try self.scope.pushJump(self.hir_blocks[self.blockAt(end)]);
+        }
 
         // Both kinds of run are emitted inside one instruction's lowering, so
         // anything still here escaped the block that pushed it.
@@ -543,6 +547,13 @@ const Lifter = struct {
 
         // Before the write, so a result landing in a register the call clobbered
         // survives, and after the reads, which happened while it still held them.
+        if (insn == .binop or insn == .binopi or insn == .cget or insn == .cgeti or insn == .cset) {
+            self.killRegisters(insn.clobbered() & ~insn.savedMask());
+            const result = try self.build(insn, args);
+            if (roles.write) |reg| try self.write(b, reg, result orelse unreachable);
+            return;
+        }
+
         self.killRegisters(insn.clobbered());
 
         const result = try self.build(insn, args);
@@ -627,12 +638,22 @@ const Lifter = struct {
                 try scope.pushAset(args[0], args[1], args[2]);
                 break :blk null;
             },
+            .ashl => blk: {
+                try scope.pushAshl(args[0], args[1]);
+                break :blk null;
+            },
             .hget => try scope.pushHget(args[0], args[1]),
             .hset => blk: {
                 try scope.pushHset(args[0], args[1], args[2]);
                 break :blk null;
             },
             .cget => try scope.pushCget(args[0], args[1]),
+            .cgeti => |x| try scope.pushCget(args[0], try self.immediate(Value.fromInt(x.imm))),
+            .binop => |x| try scope.pushCallWithBlock(args[0], x.kind.methodName(), args[1..2], null, .{ .self_call = false }),
+            .binopi => |x| blk: {
+                const rhs = try self.immediate(Value.fromInt(x.imm));
+                break :blk try scope.pushCallWithBlock(args[0], x.kind.methodName(), &.{rhs}, null, .{ .self_call = false });
+            },
             .cset => blk: {
                 try scope.pushCset(args[0], args[1], args[2]);
                 break :blk null;
@@ -664,7 +685,7 @@ const Lifter = struct {
             .ldrboundtype => |x| try scope.pushGetBoundType(args[0], x.index),
             .ldrselfboundtype => |x| try scope.pushGetSelfBoundType(x.index),
             .fixsign => try scope.pushFixSign(args[0]),
-            inline .add, .sub, .mul, .div => |_, tag| try scope.pushArith(@field(ir.InstructionName, @tagName(tag)), args[0], args[1]),
+            inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |_, tag| try scope.pushArith(@field(ir.InstructionName, @tagName(tag)), args[0], args[1]),
             .satadd => |x| try scope.pushSaturatingAdd(args[0], x.imm),
             .addi => |x| try scope.pushArith(.add, args[0], try self.immediate(Value.fromInt(x.imm))),
             .subi => |x| try scope.pushArith(.sub, args[0], try self.immediate(Value.fromInt(x.imm))),
@@ -1382,19 +1403,19 @@ test "lifting follows a value through a spill and back" {
     // The result is used past the merge, which a return-only merge would let lowering
     // duplicate into each arm, leaving nothing live long enough to spill.
     const both = try expectRoundTripWithRegs(mem, vm,
-        \\ def f(a, b, c)
+        \\ def f(a, b, c, d)
         \\   r = if a
         \\     if b
         \\       c
         \\     else
-        \\       a
+        \\       d
         \\     end
         \\   else
         \\     b
         \\   end
-        \\   r.foo(a, b, c)
+        \\   r.foo(a, b, c, d)
         \\ end
-    , 0, 2);
+    , 0, 3);
     defer both.deinit(mem);
 
     try testing.expect(both.sawInsn(.strslot));

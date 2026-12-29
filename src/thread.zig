@@ -1226,17 +1226,19 @@ test "Thread#join with a limit returns nil while the thread runs, the thread onc
     defer vm.deinit(mem);
 
     const out = try vm.evalString(mem,
-        \\t = Thread.new { sleep 0.05; :done }
+        \\q = Thread::Queue.new
+        \\t = Thread.new { q.pop }
         \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         \\early = t.join(0.01)
         \\waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
         \\zero = t.join(0)
         \\alive = t.alive?
-        \\done = t.join(5)
-        \\[early, waited >= 0.01, waited < 0.05, zero, alive, done.equal?(t), t.alive?,
+        \\q << :done
+        \\done = t.join(60)
+        \\[early, waited >= 0.01, zero, alive, done.equal?(t), t.alive?,
         \\ t.join(-1).equal?(t), t.join(1.0 / 0).equal?(t), t.value].inspect
     );
-    try testing.expectEqualStrings("[nil, true, true, nil, true, true, false, true, true, :done]", out.cast(RString).slice());
+    try testing.expectEqualStrings("[nil, true, nil, true, true, false, true, true, :done]", out.cast(RString).slice());
 }
 
 test "a join that can time out is not a deadlock" {

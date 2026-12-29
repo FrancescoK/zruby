@@ -405,7 +405,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
     return switch (insn.data) {
         .alen, .loadi, .fixsign => .initOne(.fixnum),
         .loadbig => .initOne(.bignum),
-        .add, .sub, .mul, .div => .initMany(&.{ .fixnum, .bignum }),
+        .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => .initMany(&.{ .fixnum, .bignum }),
         .saturating_add => .initOne(.fixnum),
         .loadfloat => |x| .initOne(if (Value.flonumFromDouble(x.val) != null) .flonum else .heap_float),
         .loadstr, .concatstring => TypeSet.initOne(.string).withExactClass("String"),
@@ -471,6 +471,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
         .allocate,
         .aset,
         .aget,
+        .ashl,
         .hset,
         .hget,
         .cset,
@@ -902,7 +903,7 @@ fn isStringB(call: anytype) bool {
     return std.mem.eql(u8, class, "String") and std.mem.eql(u8, call.name, "b") and call.params.len == 0 and call.block == null;
 }
 
-const CallFold = enum { length, equal, index, succ, add, sub, mul, div, gte, gt, lte, lt, is_a, eqq, block_given, b, frozen_p };
+const CallFold = enum { length, equal, index, succ, add, sub, mul, div, mod, bitand, bitor, bitxor, shl, shr, gte, gt, lte, lt, is_a, eqq, block_given, b, frozen_p };
 
 const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "length", .length },
@@ -914,6 +915,12 @@ const call_folds = std.StaticStringMap(CallFold).initComptime(.{
     .{ "-", .sub },
     .{ "*", .mul },
     .{ "/", .div },
+    .{ "%", .mod },
+    .{ "&", .bitand },
+    .{ "|", .bitor },
+    .{ "^", .bitxor },
+    .{ "<<", .shl },
+    .{ ">>", .shr },
     .{ ">=", .gte },
     .{ ">", .gt },
     .{ "<=", .lte },
@@ -1061,6 +1068,22 @@ fn foldArith(comptime op: ir.InstructionName, a: i64, b: i64) ?i64 {
         .sub => std.math.sub(i64, a, b) catch return null,
         .mul => std.math.mul(i64, a, b) catch return null,
         .div => if (b == 0) return null else @divFloor(a, b),
+        .mod => if (b <= 0) return null else @mod(a, b),
+        .bitand => a & b,
+        .bitor => a | b,
+        .bitxor => a ^ b,
+        .shl => blk: {
+            if (b < 0 or b >= 63) return null;
+            const shift: u6 = @intCast(b);
+            const shifted: i64 = @bitCast(@as(u64, @bitCast(a)) << shift);
+            if ((shifted >> shift) != a) return null;
+            break :blk shifted;
+        },
+        .shr => blk: {
+            if (b < 0) return null;
+            if (b >= 63) break :blk @as(i64, if (a < 0) -1 else 0);
+            break :blk a >> @as(u6, @intCast(b));
+        },
         else => comptime unreachable,
     };
     return if (Value.fixnumFits(r)) r else null;
@@ -1203,7 +1226,16 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                                 folded += 1;
                             }
                         },
-                        inline .sub, .mul, .div => |op| if (call.params.len == 1 and
+                        inline .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |op| if (op == .shl and
+                            call.params.len == 1 and recv_type.isOnly(.array))
+                        {
+                            const recv = try recvValue(arena, block, insn, call, bind.self);
+                            const push = try arena.create(Insn);
+                            push.* = .{ .node = .{}, .id = 0, .data = .{ .ashl = .{ .recv = recv, .value = call.params[0] } }, .origin = insn.origin };
+                            block.insns.insertBefore(&insn.node, &push.node);
+                            insn.data = .{ .guardtype = .{ .in = recv, .types = .initOne(.array) } };
+                            folded += 1;
+                        } else if (call.params.len == 1 and
                             isInteger(recv_type) and
                             isInteger(types[call.params[0].resolve().id]))
                         {
@@ -1247,7 +1279,7 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                     insn.data = .{ .loadtrue = .{} };
                     folded += 1;
                 },
-                inline .add, .sub, .mul, .div => |x, tag| if (intConst(x.lhs)) |a| if (intConst(x.rhs)) |b| {
+                inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| if (intConst(x.lhs)) |a| if (intConst(x.rhs)) |b| {
                     if (foldArith(tag, a, b)) |r| {
                         insn.data = .{ .loadi = .{ .val = @bitCast(r) } };
                         folded += 1;

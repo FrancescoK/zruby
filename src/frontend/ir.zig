@@ -122,6 +122,7 @@ pub const InstructionName = enum {
     alias,
     aset,
     aget,
+    ashl,
     hset,
     hget,
     cset,
@@ -146,6 +147,12 @@ pub const InstructionName = enum {
     sub,
     mul,
     div,
+    mod,
+    bitand,
+    bitor,
+    bitxor,
+    shl,
+    shr,
     saturating_add,
     fixsign,
     getparam,
@@ -303,6 +310,11 @@ pub const Instruction = union(InstructionName) {
         recv: *Insn,
         key: *Insn,
     },
+    /// Direct `recv << value` on an Array, with no method dispatch. The result is `recv`.
+    ashl: struct {
+        recv: *Insn,
+        value: *Insn,
+    },
     /// Direct `recv[key] = value` on a Hash — no method dispatch. `key` must be one
     /// whose `hash`/`eql?` runs no Ruby (see `heap_ssa.isSafeHashKey`).
     hset: struct {
@@ -440,6 +452,12 @@ pub const Instruction = union(InstructionName) {
     sub: Arith,
     mul: Arith,
     div: Arith,
+    mod: Arith,
+    bitand: Arith,
+    bitor: Arith,
+    bitxor: Arith,
+    shl: Arith,
+    shr: Arith,
 
     /// A Fixnum plus a constant, clamped to the Fixnum range rather than promoted,
     /// so the result is still a Fixnum. For counters a builtin knows stay small.
@@ -945,8 +963,8 @@ pub const Instruction = union(InstructionName) {
             .loadrange,
             => .Empty,
 
-            .add, .sub, .mul => Effect.writeOnly(.Allocator),
-            .div => Effect.writeOnly(effect.AbstractHeap.Allocator.unionWith(.Raise)),
+            .add, .sub, .mul, .bitand, .bitor, .bitxor => Effect.writeOnly(.Allocator),
+            .div, .mod, .shl, .shr => Effect.writeOnly(effect.AbstractHeap.Allocator.unionWith(.Raise)),
             .saturating_add => .Empty,
 
             // Fresh allocations: `Allocator` only, so an unused one is dead. `gather_rest`
@@ -988,6 +1006,7 @@ pub const Instruction = union(InstructionName) {
             },
 
             .aset, .hset, .setiv, .setselfiv, .setclassiv => Effect.promote(.Heap),
+            .ashl => .{ .read = .{ .b = effect.bits.Heap }, .write = .{ .b = effect.bits.Heap | effect.bits.Raise | effect.bits.Allocator } },
             .getiv, .getselfiv => Effect.readOnly(.Heap),
             .getclassiv => Effect.readOnly(.Heap),
             .getboundtype, .getselfboundtype => Effect.readOnly(.Heap),

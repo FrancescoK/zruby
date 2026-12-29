@@ -13,7 +13,7 @@ fn gitLine(b: *std.Build, argv: []const []const u8) []const u8 {
 
 /// The Ruby release ZRuby implements: `RUBY_VERSION`, and the name of the
 /// library directory under `lib/zruby`.
-const ruby_version = "4.1.0";
+const ruby_version = "4.2.0";
 
 /// The Unicode release Onigmo's tables under `onigmo/enc/unicode` are built from.
 const unicode_version = "17.0.0";

@@ -5,7 +5,7 @@ A Ruby implementation written in [Zig](https://ziglang.org), built on the [Prism
 ## Description
 
 ZRuby is a Ruby implementation written in Zig.
-ZRuby targets Ruby master (currently 4.1).
+ZRuby targets Ruby master (currently 4.2).
 It uses [MMTk](https://www.mmtk.io) for the GC implementation and [Prism](https://github.com/ruby/prism) as the parser.
 The object relationships and internals are very similar to CRuby.
 The virtual machine uses registers and a register transfer language.
@@ -24,7 +24,7 @@ ZRuby is slower than CRuby today, but the goal is high speed on large Ruby appli
 
 ### Where ZRuby is today
 
-ZRuby already runs a substantial subset of Ruby 4.1:
+ZRuby already runs a substantial subset of Ruby 4.2:
 
 * **Compiler & VM**: Prism AST to SSA HIR with type lattice, constant folding, linear-scan register allocation, LIR, a register bytecode interpreter, and an LIR-to-HIR lifter.
 * **Memory & Concurrency**: Two moving garbage collectors (a Zig semi-space collector for testing and [MMTk](https://www.mmtk.io)), green threads with non-blocking IO (kqueue/epoll), and Ractors for true CPU parallelism.
@@ -202,7 +202,7 @@ $ zruby exec rake test   # run a gem's executable
 
 With `zruby install`, options for a gem go after its name: `zruby install rake --no-document`.
 
-Gems are installed in `$XDG_DATA_HOME/gem/zruby/4.1.0` (`~/.local/share/gem/zruby/4.1.0` if `XDG_DATA_HOME` isn't set).
+Gems are installed in `$XDG_DATA_HOME/gem/zruby/4.2.0` (`~/.local/share/gem/zruby/4.2.0` if `XDG_DATA_HOME` isn't set).
 Set `GEM_HOME` to install them somewhere else.
 
 `zruby exec` uses the gems in your Gemfile if there is one, and all installed gems if there isn't.
@@ -714,6 +714,23 @@ end
 
 The same goes for `Object`, `Comparable`, or anything else `String` would find the new method through.
 Your own classes, including subclasses of `String`, can define `frozen?` as usual.
+
+Refinements follow the same rule.
+A refinement can add methods to a builtin class, but it can't override one that can't be monkey patched:
+
+```ruby
+module Refs
+  refine Integer do
+    def double = self * 2 # fine
+
+    def / _ # boom
+      15
+    end
+  end
+end
+```
+
+I'm starting out restrictive, and I'll allow more methods to be overridden as use cases come up.
 
 If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
 

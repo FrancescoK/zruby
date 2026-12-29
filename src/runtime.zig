@@ -574,9 +574,10 @@ pub const Runtime = struct {
     /// Whether `val`, just read from `recv`'s ivars, needs `checkIvarRead`: only
     /// another Ractor's class or module can hold what this one may not see.
     pub inline fn ivarReadNeedsCheck(self: *const Runtime, recv: Value, val: Value) bool {
-        if (!val.isHeapObject() or object.isMarkedShareable(val)) return false;
+        if (!recv.isHeapObject()) return false;
         const layout = recv.header().bits.layout;
-        return (layout == .class or layout == .module) and recv.cast(RClass).owner != self.ractor_id;
+        if (layout != .class and layout != .module) return false;
+        return recv.cast(RClass).owner != self.ractor_id and val.isHeapObject() and !object.isMarkedShareable(val);
     }
 
     /// Another Ractor's class and module ivars are visible only when their values are
@@ -1036,14 +1037,10 @@ pub const Runtime = struct {
     }
 
     pub fn classOf(self: *const Runtime, v: Value) Value {
-        // Fixnums first: the one case that is a bit pattern rather than a distinct
-        // word, and the common one.
+        if (v.isHeapObject()) return v.classOf();
         if (v.isFixnum()) return self.cInteger;
         if (v.isFlonum()) return self.cFloat;
         if (v.isSymbol()) return self.cSymbol;
-        if (v.isHeapObject()) {
-            return v.classOf();
-        }
 
         return switch (v) {
             .qnil => self.cNilClass,
@@ -1254,6 +1251,7 @@ pub const Runtime = struct {
         }
 
         if (klass.isFrozen()) return self.raiseFrozen(klass);
+        if (chainHas(mod, klass)) return self.raiseWith(self.eArgumentError, "cyclic include detected");
         try self.checkClassOwner(klass);
         const below = klass.cast(RClass).getOrigin();
         try self.checkIncludable(klass, mod, (if (below.isHeapObject()) below else klass).cast(RClass).getSuper());
@@ -1268,6 +1266,8 @@ pub const Runtime = struct {
         const cursor = scope.holdRef(held_mod.get());
         self.lockHierarchy();
         defer self.unlockHierarchy();
+        var mutated = false;
+        errdefer if (mutated) self.invalidateIncluded(cls.get(), held_mod.get());
         // Insert below origin so prepended modules stay ahead of included ones.
         const origin = cls.get().cast(RClass).getOrigin();
         const insert = scope.holdRef(if (origin.isHeapObject()) origin else cls.get());
@@ -1293,6 +1293,7 @@ pub const Runtime = struct {
             // is re-read after it returns.
             const ic = try RClass.initIClass(self, owner, insert.get().cast(RClass).getSuper());
             insert.get().cast(RClass).setSuper(self.heap, ic);
+            mutated = true;
             insert.set(ic);
             self.heap.writeRef(ic, &ic.cast(RClass).attached, cls.get());
             try self.appendWeak(cursor.get().resolveIClass(), "includers", insert.get());
@@ -1307,6 +1308,7 @@ pub const Runtime = struct {
         }
 
         // The chain just grew, so a module's `initialize` may now be on it.
+        self.invalidateIncluded(cls.get(), held_mod.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -1345,10 +1347,7 @@ pub const Runtime = struct {
         if (!mod.isModule()) {
             return self.raisef(self.eTypeError, "wrong argument type {s} (expected Module)", .{self.nameOfClassOf(mod)});
         }
-        var m = mod;
-        while (m.isHeapObject()) : (m = m.cast(RClass).getSuper()) {
-            if (m.resolveIClass() == klass) return self.raiseWith(self.eArgumentError, "cyclic prepend detected");
-        }
+        if (chainHas(mod, klass)) return self.raiseWith(self.eArgumentError, "cyclic prepend detected");
         if (klass.isFrozen()) return self.raiseFrozen(klass);
         try self.checkClassOwner(klass);
         try self.checkIncludable(klass, mod, klass);
@@ -1360,11 +1359,14 @@ pub const Runtime = struct {
         const cursor = scope.holdRef(held_mod.get());
         self.lockHierarchy();
         defer self.unlockHierarchy();
+        var mutated = false;
+        errdefer if (mutated) self.invalidateIncluded(cls.get(), held_mod.get());
 
         if (!cls.get().cast(RClass).getOrigin().isHeapObject()) {
             const origin = try RClass.initIClass(self, cls.get(), cls.get().cast(RClass).getSuper());
             self.heap.writeRef(origin, &origin.cast(RClass).attached, cls.get());
             cls.get().cast(RClass).setSuper(self.heap, origin);
+            mutated = true;
             self.heap.publishRef(cls.get(), &cls.get().cast(RClass).origin, origin);
         }
 
@@ -1385,6 +1387,7 @@ pub const Runtime = struct {
             }
             const ic = try RClass.initIClass(self, owner, insert.get().cast(RClass).getSuper());
             insert.get().cast(RClass).setSuper(self.heap, ic);
+            mutated = true;
             insert.set(ic);
             self.heap.writeRef(ic, &ic.cast(RClass).attached, cls.get());
             try self.appendWeak(cursor.get().resolveIClass(), "includers", insert.get());
@@ -1397,6 +1400,7 @@ pub const Runtime = struct {
                 if (ic.isHeapObject()) try self.spliceBefore(ic, held_mod.get());
             }
         }
+        self.invalidateIncluded(cls.get(), held_mod.get());
         self.recomputeIvarEstimate(cls.get());
         try RClass.rebuildStarts(cls.get(), self);
     }
@@ -1968,6 +1972,14 @@ pub const Runtime = struct {
     }
 
     pub fn constLookup(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize) Error!Value {
+        return self.constLookupInner(owner_in, id, caller_pc, null);
+    }
+
+    pub fn constLookupCached(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize, cacheable: *bool) Error!Value {
+        return self.constLookupInner(owner_in, id, caller_pc, cacheable);
+    }
+
+    fn constLookupInner(self: *Runtime, owner_in: Value, id: SymbolId, caller_pc: ?usize, cacheable: ?*bool) Error!Value {
         const scope = self.newScope();
         defer scope.release();
         const owner = scope.holdRef(owner_in);
@@ -1987,17 +1999,31 @@ pub const Runtime = struct {
                     self.nameOfClassOf(owner.get()),
                 });
 
-            const hit = found orelse return self.constMissing(owner.get(), id, Value.qnil);
-            if (is_scoped and hit.private) return self.constMissing(owner.get(), id, hit.owner);
+            const hit = found orelse {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, Value.qnil);
+            };
+            if (is_scoped and hit.private) {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, hit.owner);
+            }
             if (hit.value != Value.absent) {
                 const hit_owner = scope.holdRef(hit.owner);
                 const val = scope.holdRef(try self.checkConstRead(hit.owner, id, hit.value));
-                if (hit.deprecated) try self.warnDeprecatedConst(hit_owner.get(), id, caller_pc);
+                if (hit.deprecated) {
+                    if (cacheable) |c| c.* = false;
+                    try self.warnDeprecatedConst(hit_owner.get(), id, caller_pc);
+                } else if (cacheable) |c| {
+                    c.* = true;
+                }
                 return val.get();
             }
             // A settled load bound the constant or dropped the entry, so the next pass
             // makes progress.
-            if (!try self.autoloadConst(hit.owner, id)) return self.constMissing(owner.get(), id, Value.qnil);
+            if (!try self.autoloadConst(hit.owner, id)) {
+                if (cacheable) |c| c.* = false;
+                return self.constMissing(owner.get(), id, Value.qnil);
+            }
         }
     }
 
@@ -2049,6 +2075,7 @@ pub const Runtime = struct {
         }
 
         owner.get().cast(RClass).removeAutoloadPlaceholder(self.heap, id);
+        self.invalidateConst(id);
         return true;
     }
 
@@ -2477,6 +2504,12 @@ pub const Runtime = struct {
         if (self.findInstanceMethod(class, id)) |existing| {
             if (self.redefinitionError(class, class, existing)) |r| return self.raiseRedefinitionError(r);
         }
+        if (class.cast(RClass).is_refinement and class.cast(RClass).refined_class.isHeapObject()) {
+            const target = class.cast(RClass).refined_class;
+            if (self.findInstanceMethod(target, id)) |existing| {
+                if (self.redefinitionError(target, target, existing)) |r| return self.raiseRedefinitionError(r);
+            }
+        }
         // A module's method also lands just above each iclass made for it.
         const includers = class.cast(RClass).weakList("includers");
         if (!includers.isHeapObject()) return;
@@ -2662,6 +2695,7 @@ pub const Runtime = struct {
             try self.saveShadowedBuiltin(&self.shared.shadowed_builtin_methods, cls.get(), id, own.?);
         }
         _ = cls.get().cast(RClass).methodTable().cast(IdTable).remove(self.heap, id);
+        self.invalidateMethods(cls.get());
         if (id == .initialize) self.recomputeIvarEstimate(cls.get());
         return self.methodHook(cls.get(), .removed, id);
     }
@@ -2940,7 +2974,60 @@ pub const Runtime = struct {
             },
         };
 
+        self.invalidateMethods(cls.get());
         if (id == .initialize) self.recomputeIvarEstimate(cls.get());
+    }
+
+    pub fn invalidateMethods(self: *Runtime, class: Value) void {
+        const scope = self.newScope();
+        defer scope.release();
+        const cls = scope.holdRef(class);
+        self.lockHierarchy();
+        defer self.unlockHierarchy();
+        invalidateMethodsWalk(cls.get());
+    }
+
+    /// `mod` just went into `class`'s ancestry. Under `lockHierarchy`.
+    fn invalidateIncluded(self: *Runtime, class: Value, mod: Value) void {
+        std.debug.assert(self.shared.hierarchy.heldBy(self));
+        var m = mod;
+        while (m.isHeapObject()) : (m = m.cast(RClass).getSuper()) {
+            const consts = m.resolveIClass().cast(RClass).constTable();
+            if (consts.isHeapObject()) consts.cast(IdTable).forEachKey(self, invalidateConst);
+        }
+        invalidateMethodsWalk(class);
+    }
+
+    /// Call after the change is visible, so a lookup that missed it saved an old serial.
+    pub fn invalidateConst(self: *Runtime, name: SymbolId) void {
+        self.shared.const_serials.bump(self.io, name);
+    }
+
+    /// An includer's own includers have an iclass for `class` too, so they are already
+    /// on this list. Following theirs as well visits each class once per path to it.
+    fn invalidateMethodsWalk(class: Value) void {
+        const cls = class.cast(RClass);
+        invalidateSubclassMethods(class);
+        if (cls.is_refinement and cls.refined_class.isHeapObject()) {
+            invalidateMethodsWalk(cls.refined_class);
+        }
+        const includers = cls.weakList("includers");
+        if (!includers.isHeapObject()) return;
+        for (includers.cast(WeakList).slots()) |ic| {
+            if (!ic.isHeapObject()) continue;
+            const attached = ic.cast(RClass).attached;
+            if (attached.isHeapObject()) invalidateSubclassMethods(attached);
+        }
+    }
+
+    fn invalidateSubclassMethods(class: Value) void {
+        const cls = class.cast(RClass);
+        cls.bumpMethodSerial();
+        const subs = cls.weakList("subclasses");
+        if (!subs.isHeapObject()) return;
+        for (subs.cast(WeakList).slots()) |sub| {
+            if (sub.isHeapObject()) invalidateSubclassMethods(sub);
+        }
     }
 
     pub fn recomputeIvarEstimate(_: *Runtime, class: Value) void {
@@ -5840,4 +5927,143 @@ test "at_exit needs a block, and answers the Proc it registered" {
     try testing.expectEqualStrings("called without a block", ex.getMessage().?.slice());
 
     try testing.expectEqual(Value.qtrue, try vm.evalString(mem, "at_exit { }.is_a?(Proc)"));
+}
+
+test "method_serial bumps on class mutations and propagates downward" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.runtime().newScope();
+    defer scope.release();
+
+    _ = try vm.evalString(mem,
+        \\ class Parent; end
+        \\ class Child < Parent; end
+        \\ class GrandChild < Child; end
+        \\ class Sibling; end
+        \\ $obj = Child.new
+        \\ $sclass = $obj.singleton_class
+        \\ $grand_meta = GrandChild.singleton_class
+        \\ $dup_child = Child.dup
+    );
+
+    const parent = scope.holdRef(try vm.evalString(mem, "Parent"));
+    const child = scope.holdRef(try vm.evalString(mem, "Child"));
+    const grand = scope.holdRef(try vm.evalString(mem, "GrandChild"));
+    const sibling = scope.holdRef(try vm.evalString(mem, "Sibling"));
+    const sclass = scope.holdRef(try vm.evalString(mem, "$sclass"));
+    const grand_meta = scope.holdRef(try vm.evalString(mem, "$grand_meta"));
+    const dup_child = scope.holdRef(try vm.evalString(mem, "$dup_child"));
+
+    const s_sibling = sibling.get().cast(RClass).methodSerial();
+    try testing.expect(parent.get().cast(RClass).methodSerial() >= 1);
+
+    // def, alias_method, private, undef_method, remove_method on Parent
+    for ([_][]const u8{
+        "class Parent; def foo; 1; end; end",
+        "class Parent; alias_method :bar, :foo; end",
+        "class Parent; private :bar; end",
+        "class Parent; undef_method :bar; end",
+        "class Parent; remove_method :foo; end",
+    }) |code| {
+        const p0 = parent.get().cast(RClass).methodSerial();
+        const c0 = child.get().cast(RClass).methodSerial();
+        const g0 = grand.get().cast(RClass).methodSerial();
+        const sc0 = sclass.get().cast(RClass).methodSerial();
+        const d0 = dup_child.get().cast(RClass).methodSerial();
+
+        _ = try vm.evalString(mem, code);
+
+        try testing.expect(parent.get().cast(RClass).methodSerial() > p0);
+        try testing.expect(child.get().cast(RClass).methodSerial() > c0);
+        try testing.expect(grand.get().cast(RClass).methodSerial() > g0);
+        try testing.expect(sclass.get().cast(RClass).methodSerial() > sc0);
+        try testing.expect(dup_child.get().cast(RClass).methodSerial() > d0);
+        try testing.expectEqual(s_sibling, sibling.get().cast(RClass).methodSerial());
+    }
+
+    // Class method on Parent bumps subclass metaclasses
+    const gm0 = grand_meta.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "def Parent.cm; 1; end");
+    try testing.expect(grand_meta.get().cast(RClass).methodSerial() > gm0);
+    try testing.expectEqual(s_sibling, sibling.get().cast(RClass).methodSerial());
+}
+
+test "method_serial bumps across include, prepend, dynamic module inclusion, and refinements" {
+    const mem = testing.allocator;
+    const vm = try Process.init(mem);
+    defer vm.deinit(mem);
+
+    const scope = vm.runtime().newScope();
+    defer scope.release();
+
+    _ = try vm.evalString(mem,
+        \\ module M1; end
+        \\ module M2; end
+        \\ module MP; end
+        \\ class Host; end
+        \\ class SubHost < Host; end
+        \\ class Unrelated; end
+    );
+
+    const host = scope.holdRef(try vm.evalString(mem, "Host"));
+    const sub_host = scope.holdRef(try vm.evalString(mem, "SubHost"));
+    const unrelated = scope.holdRef(try vm.evalString(mem, "Unrelated"));
+    const unrel0 = unrelated.get().cast(RClass).methodSerial();
+
+    // include M1 bumps Host and SubHost
+    var h0 = host.get().cast(RClass).methodSerial();
+    var sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "Host.include M1");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // mutating M1 bumps Host and SubHost
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module M1; def m1; 1; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // dynamic module-into-module: M1 includes M2, then M2 is mutated
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "M1.include M2");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module M2; def m2; 2; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // prepend MP and mutating MP bumps Host and SubHost
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "Host.prepend MP");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem, "module MP; def mp; 3; end; end");
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    // Refinement mutation bumps refined_class and its subclasses
+    h0 = host.get().cast(RClass).methodSerial();
+    sh0 = sub_host.get().cast(RClass).methodSerial();
+    _ = try vm.evalString(mem,
+        \\ module RefMod
+        \\   refine Host do
+        \\     def refined_m; 4; end
+        \\   end
+        \\ end
+    );
+    try testing.expect(host.get().cast(RClass).methodSerial() > h0);
+    try testing.expect(sub_host.get().cast(RClass).methodSerial() > sh0);
+
+    try testing.expectEqual(unrel0, unrelated.get().cast(RClass).methodSerial());
 }
