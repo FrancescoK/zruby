@@ -4574,8 +4574,8 @@ pub const Runtime = struct {
             if (r == Value.qfalse) break :blk "can't modify frozen FalseClass: false";
             if (r.isFixnum()) break :blk std.fmt.bufPrint(&msg_buf, "can't modify frozen Integer: {d}", .{r.toInt()}) catch "can't modify frozen Integer";
             if (r.isSymbol()) {
-                sym_out.appendSlice(self.mem, "can't modify frozen Symbol: ") catch |err| return err;
-                _ = primitive.formatSymbolInspect(self, r.toSymbolId(), &sym_out) catch |err| return err;
+                try sym_out.appendSlice(self.mem, "can't modify frozen Symbol: ");
+                _ = try primitive.formatSymbolInspect(self, r.toSymbolId(), &sym_out);
                 break :blk sym_out.items;
             }
             if (r == self.top_self) break :blk "can't modify frozen Object: main";
