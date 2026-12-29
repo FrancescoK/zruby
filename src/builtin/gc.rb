@@ -50,7 +50,7 @@ module GC
   #: (?Hash[Symbol, untyped]?) -> Hash[Symbol, untyped]
   def self.config hash = nil
     if Hash === hash
-      raise ArgumentError, 'Attempting to set read-only key "Implementation"' if hash.key?(:implementation)
+      raise ArgumentError, 'Attempting to set read-only key "Implementation"' if hash.include?(:implementation)
     elsif !hash.nil?
       raise ArgumentError
     end

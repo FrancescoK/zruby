@@ -2,7 +2,7 @@ require_relative "../../helper"
 
 class TestGCConfig < ZRuby::TestCase
   def test_it_names_the_implementation
-    assert_kind_of String, GC.config[:implementation]
+    assert_equal true, ["zig", "mmtk"].include?(GC.config[:implementation])
     assert_equal GC.config, GC.config(nil)
     assert_equal GC.config, GC.config({})
   end
