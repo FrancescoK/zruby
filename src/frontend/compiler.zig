@@ -4001,6 +4001,8 @@ pub const Compiler = struct {
         var it = prism.leadingComments(cc.parser, node);
         while (it.next()) |cm| {
             const tag = rbs.tagOf(cm.text) orelse continue;
+            // Only a builtin `def` can be.
+            if (tag == .overridable) continue;
             lock = lock.merge(tag);
             if (lock == .final) return .final;
         }
@@ -4029,9 +4031,9 @@ pub const Compiler = struct {
             .variadic = scope.arity.has_rest or scope.arity.kw_rest or scope.arity.forwards,
             .type_params = cc.method_type_params,
         });
-        scope.lock = declared.lock;
+        scope.lock = if (declared.lock == .overridable and !cc.is_builtin) .none else declared.lock;
         scope.method_types = declared.method_types;
-        if (!cc.checksTypes()) return .{ .lock = declared.lock, .method_types = declared.method_types };
+        if (!cc.checksTypes()) return .{ .lock = scope.lock, .method_types = declared.method_types };
 
         for (declared.warnings) |w| try cc.addWarning(prism.lineAt(cc.parser, def.*.base.location.start), w);
         scope.param_checks = declared.params;

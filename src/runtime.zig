@@ -2141,13 +2141,6 @@ pub const Runtime = struct {
         return self.defineMethodRawWithVisiAndLock(class, name, w.func, w.arity, .public, .frozen);
     }
 
-    /// `defineMethod`, locked like a `# @final` def: nothing may override it unless
-    /// `ZRUBY_RELAXED` is set, so the compiler can fold a call to it.
-    pub fn defineFinalMethod(self: *Runtime, class: Value, name: []const u8, comptime f: anytype) !void {
-        const w = comptime nativeWrap(f);
-        return self.defineMethodRawWithVisiAndLock(class, name, w.func, w.arity, .public, .final);
-    }
-
     pub fn definePrivateMethod(self: *Runtime, class: Value, name: []const u8, comptime f: anytype) !void {
         const w = comptime nativeWrap(f);
         return self.defineMethodRawWithVisi(class, name, w.func, w.arity, .private);
@@ -2243,7 +2236,8 @@ pub const Runtime = struct {
         // A visibility change keeps the body, and natives are only defined from Zig.
         switch (spec) {
             .zsuper, .native, .cext, .frame_special => {},
-            else => try self.checkRedefinable(class, id),
+            // A `def` gets its signature only after it is defined.
+            else => try self.checkRedefinable(class, id, if (spec == .existing) spec.existing.def else null),
         }
 
         const scope = self.newScope();
@@ -2458,26 +2452,57 @@ pub const Runtime = struct {
     }
 
     const RedefinitionError = struct {
-        kind: enum { frozen, final, shadow },
+        kind: enum { frozen, final, shadow, signature },
         class: Value,
         method: Value,
         /// The module whose method would do the shadowing, when it isn't `class`'s own.
         via: ?Value = null,
     };
 
-    /// Why `class` may not shadow `existing`, which a lookup from `chain` found.
-    fn redefinitionError(self: *Runtime, class: Value, chain: Value, existing: Value) ?RedefinitionError {
+    /// Why `class` may not shadow `existing`, which a lookup from `chain` found, with
+    /// the method body `def`. Null is a body with no signature yet, or none at all.
+    fn redefinitionError(self: *Runtime, class: Value, chain: Value, existing: Value, def: ?Value) ?RedefinitionError {
+        if (self.overridableEntry(class, chain, existing.cast(RMethod).name)) |own| {
+            const d = def orelse return .{ .kind = .frozen, .class = class, .method = own };
+            return if (self.signatureFits(own, d)) null else .{ .kind = .signature, .class = class, .method = own };
+        }
         const m = self.resolveZSuper(chain, existing) orelse existing;
         const entry = m.cast(RMethod);
         const kind: @FieldType(RedefinitionError, "kind") = if (entry.lock == .final)
             .final
         else if (entry.lock == .frozen and entry.owner == class)
             .frozen
-        else if (entry.lock == .frozen and entry.builtin and self.shadowsExact(class, existing))
+        else if ((entry.lock == .frozen or entry.lock == .overridable) and entry.builtin and self.shadowsExact(class, existing))
             .shadow
         else
             return null;
         return .{ .kind = kind, .class = class, .method = m };
+    }
+
+    /// The builtin `class` itself defines `id` as, if it's tagged `# @overridable` and
+    /// on the way up from `chain`. Looks past any override, so one on top of another
+    /// is checked against the builtin too.
+    fn overridableEntry(self: *Runtime, class: Value, chain: Value, id: SymbolId) ?Value {
+        if (!class.cast(RClass).builtin) return null;
+        const shadowed = @atomicLoad(Value, &self.shared.shadowed_builtin_methods, .acquire);
+        var k = chain;
+        while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+            const mt = RClass.chainMethodTable(k);
+            if (!mt.isHeapObject()) continue;
+            const m = mt.cast(IdTable).get(id) orelse continue;
+            if (!m.isHeapObject() or m.cast(RMethod).owner != class) continue;
+            const own = findShadowedBuiltin(shadowed, class, id) orelse m;
+            return if (own.cast(RMethod).lock == .overridable) own else null;
+        }
+        return null;
+    }
+
+    fn signatureFits(self: *Runtime, own: Value, def: Value) bool {
+        var arena: std.heap.ArenaAllocator = .init(self.mem);
+        defer arena.deinit();
+        const expected = own.cast(RMethod).body().signatures(arena.allocator()) catch return false;
+        const sigs = def.cast(RMethodDef).signatures(arena.allocator()) catch return false;
+        return sigs.len > 0 and type_lattice.overrideFits(expected, sigs);
     }
 
     /// Whether a method `class` defines or includes hides `existing` from a class the
@@ -2487,27 +2512,39 @@ pub const Runtime = struct {
         const id = existing.cast(RMethod).name;
         const exact = [_]Value{ self.cInteger, self.cFloat, self.cSymbol, self.cNilClass, self.cTrueClass, self.cFalseClass, self.cString, self.cArray, self.cHash, self.cRegexp, self.cRange, self.cFrozenCore };
         for (exact) |e| {
-            if (self.findInstanceMethod(e, id) != existing) continue;
-            var k = e;
-            while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
-                // Past what `class` would add to: its own method still wins.
-                const mt = RClass.chainMethodTable(k);
-                if (mt.isHeapObject() and mt.cast(IdTable).get(id) != null) break;
-                if (k == class) return true;
-            }
+            if (self.hidesFrom(e, class, id, existing)) return true;
+        }
+        // `::String === x` folds to a type test, so these classes keep `Module#===`.
+        if (existing.cast(RMethod).owner != self.cModule or !std.mem.eql(u8, self.id2name(id), "===")) return false;
+        const tested = [_]Value{ self.cInteger, self.cFloat, self.cSymbol, self.cNilClass, self.cTrueClass, self.cFalseClass, self.cString, self.cArray, self.cHash };
+        for (tested) |t| {
+            if (self.hidesFrom(self.classOf(t), class, id, existing)) return true;
         }
         return false;
     }
 
-    pub fn checkRedefinable(self: *Runtime, class: Value, id: SymbolId) Error!void {
+    /// Whether defining `id` in `class` would hide `existing` from instances of `from`.
+    fn hidesFrom(self: *Runtime, from: Value, class: Value, id: SymbolId, existing: Value) bool {
+        if (self.findInstanceMethod(from, id) != existing) return false;
+        var k = from;
+        while (k.isHeapObject()) : (k = k.cast(RClass).getSuper()) {
+            // Past what `class` would add to: its own method still wins.
+            const mt = RClass.chainMethodTable(k);
+            if (mt.isHeapObject() and mt.cast(IdTable).get(id) != null) break;
+            if (k == class) return true;
+        }
+        return false;
+    }
+
+    pub fn checkRedefinable(self: *Runtime, class: Value, id: SymbolId, def: ?Value) Error!void {
         if (self.booting or self.relaxed) return;
         if (self.findInstanceMethod(class, id)) |existing| {
-            if (self.redefinitionError(class, class, existing)) |r| return self.raiseRedefinitionError(r);
+            if (self.redefinitionError(class, class, existing, def)) |r| return self.raiseRedefinitionError(r);
         }
         if (class.cast(RClass).is_refinement and class.cast(RClass).refined_class.isHeapObject()) {
             const target = class.cast(RClass).refined_class;
             if (self.findInstanceMethod(target, id)) |existing| {
-                if (self.redefinitionError(target, target, existing)) |r| return self.raiseRedefinitionError(r);
+                if (self.redefinitionError(target, target, existing, def)) |r| return self.raiseRedefinitionError(r);
             }
         }
         // A module's method also lands just above each iclass made for it.
@@ -2517,7 +2554,7 @@ pub const Runtime = struct {
             if (!ic.isHeapObject()) continue;
             const above = ic.cast(RClass).getSuper();
             const existing = self.findInstanceMethod(above, id) orelse continue;
-            if (self.redefinitionError(ic.cast(RClass).attached, above, existing)) |err| {
+            if (self.redefinitionError(ic.cast(RClass).attached, above, existing, def)) |err| {
                 var e = err;
                 e.via = class;
                 return self.raiseRedefinitionError(e);
@@ -2531,12 +2568,15 @@ pub const Runtime = struct {
             rt: *Runtime,
             class: Value,
             above: Value,
+            table: *IdTable,
             hit: ?RedefinitionError = null,
 
             fn visit(ctx: *@This(), id: SymbolId) void {
                 if (ctx.hit != null) return;
+                const entry = ctx.table.get(id).?;
+                const def = if (entry.isHeapObject()) entry.cast(RMethod).def else null;
                 if (ctx.rt.findInstanceMethod(ctx.above, id)) |existing| {
-                    if (ctx.rt.redefinitionError(ctx.class, ctx.above, existing)) |err| {
+                    if (ctx.rt.redefinitionError(ctx.class, ctx.above, existing, def)) |err| {
                         ctx.hit = err;
                         return;
                     }
@@ -2547,7 +2587,7 @@ pub const Runtime = struct {
                     if (!ic.isHeapObject()) continue;
                     const ic_above = if (ctx.above == ctx.class) ic else ic.cast(RClass).getSuper();
                     const existing = ctx.rt.findInstanceMethod(ic_above, id) orelse continue;
-                    if (ctx.rt.redefinitionError(ic.cast(RClass).attached, ic_above, existing)) |err| {
+                    if (ctx.rt.redefinitionError(ic.cast(RClass).attached, ic_above, existing, def)) |err| {
                         ctx.hit = err;
                         return;
                     }
@@ -2576,7 +2616,7 @@ pub const Runtime = struct {
             if (chainHas(class, cursor.resolveIClass())) continue;
             const mt = RClass.chainMethodTable(cursor);
             if (!mt.isHeapObject()) continue;
-            var shadow: Shadow = .{ .rt = self, .class = class, .above = above };
+            var shadow: Shadow = .{ .rt = self, .class = class, .above = above, .table = mt.cast(IdTable) };
             mt.cast(IdTable).forEachKey(&shadow, Shadow.visit);
             if (shadow.hit) |err| {
                 var e = err;
@@ -2632,6 +2672,7 @@ pub const Runtime = struct {
         const sep = if (r.via != null) " through " else "";
         const msg = switch (r.kind) {
             .frozen => std.fmt.bufPrint(&mbuf, "can't redefine frozen method {s}#{s}{s}{s}", .{ owner, name, sep, through }),
+            .signature => std.fmt.bufPrint(&mbuf, "can't redefine {s}#{s}{s}{s} without a matching RBS signature", .{ owner, name, sep, through }),
             .shadow => std.fmt.bufPrint(&mbuf, "can't shadow builtin method {s}#{s} in {s}{s}{s}", .{ owner, name, class, sep, through }),
             .final => if (entry.owner == r.class)
                 std.fmt.bufPrint(&mbuf, "can't redefine final method {s}#{s}", .{ owner, name })
@@ -2668,7 +2709,7 @@ pub const Runtime = struct {
         if (!class.isModule() and self.resolveZSuper(class, found) == null)
             return self.raiseUndefinedMethod(class, id);
 
-        try self.checkRedefinable(class, id);
+        try self.checkRedefinable(class, id, null);
         const scope = self.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
@@ -2687,7 +2728,7 @@ pub const Runtime = struct {
             var buf: [128]u8 = undefined;
             return self.raisef(self.eNameError, "method '{s}' not defined in {s}", .{ self.id2name(id), class.cast(RClass).class2name(&buf) });
         }
-        try self.checkRedefinable(class, id);
+        try self.checkRedefinable(class, id, null);
         const scope = self.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
@@ -2721,7 +2762,9 @@ pub const Runtime = struct {
         const orig = self.resolveZSuperVisi(chain, found, &visi) orelse
             return self.raiseUndefinedMethod(class, original_id);
 
-        const inherited: Lock = if (self.booting) orig.cast(RMethod).lock else .none;
+        var inherited: Lock = if (self.booting) orig.cast(RMethod).lock else .none;
+        // The compiler only knows a tagged `def` by its own name.
+        if (inherited == .overridable) inherited = .frozen;
         const effective = lock.merge(inherited);
 
         return self.defineEntry(

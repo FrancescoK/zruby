@@ -1357,9 +1357,9 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.mKernel, "hash", objHash);
         try rt.defineFrozenMethod(rt.mKernel, "object_id", objObjectId);
         try rt.defineFrozenMethod(rt.mKernel, "eql?", objEqual);
-        try rt.defineFinalMethod(rt.mKernel, "is_a?", objIsA);
+        try rt.defineFrozenMethod(rt.mKernel, "is_a?", objIsA);
         // Defined again rather than aliased, so `Method#inspect` doesn't show it as an alias.
-        try rt.defineFinalMethod(rt.mKernel, "kind_of?", objIsA);
+        try rt.defineFrozenMethod(rt.mKernel, "kind_of?", objIsA);
         try rt.defineFrozenMethod(rt.mKernel, "frozen?", objFrozenP);
         try rt.defineFrozenMethod(rt.mKernel, "freeze", objFreeze);
         try rt.defineFrozenMethod(rt.mKernel, "respond_to?", objRespondToRuby);

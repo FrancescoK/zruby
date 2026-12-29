@@ -732,6 +732,27 @@ end
 
 I'm starting out restrictive, and I'll allow more methods to be overridden as use cases come up.
 
+Builtins that popular libraries patch can be tagged `# @overridable` in `src/builtin`, as `Range#===` and `Range#include?` are.
+You can override one with a method whose RBS signature matches the builtin's, meaning it takes everything the builtin takes and returns nothing the builtin couldn't, so the compiler still knows what a call returns.
+The signature has to be there already when the method lands on the class, so prepend a module or use `alias_method`:
+
+```ruby
+module RangeInRange
+  #: (untyped) -> bool
+  def === other
+    other.is_a?(Range) ? cover?(other) : super
+  end
+end
+
+Range.prepend RangeInRange # boom without the signature
+```
+
+ZRuby's own library code keeps calling the builtin.
+The tag does nothing outside of ZRuby's builtins.
+
+Any class can define its own `===` class method except `Integer`, `Float`, `String`, `Symbol`, `Array`, `Hash`, `NilClass`, `TrueClass` and `FalseClass`.
+The compiler turns `::String === x` into a type test, and uses it to work out the type of `x`.
+
 If you really want to relax these restrictions (builtin redefinition, `@frozen`/`@final` locks, and RBS type checks), pass `ZRUBY_RELAXED=1`.
 
 ### GC

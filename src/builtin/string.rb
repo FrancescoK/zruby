@@ -291,6 +291,7 @@ class String
     Primitive.rb_str_unpack(self, fmt, Primitive.coerce_to(offset, :long), true)
   end
 
+  # @frozen
   #: (Integer) -> String
   def * times
     # A long is 64 bits, wider than a Fixnum.
@@ -356,6 +357,7 @@ class String
     Primitive.rb_str_buf_append(out, self)
   end
 
+  # @frozen
   #: (*untyped) -> String
   def []= *args
     raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 2..3)" unless args.size == 2 || args.size == 3

@@ -348,6 +348,7 @@ class Array
 
   # Small arrays are scanned with `eql?`, larger ones go through a Set, the same
   # split CRuby makes, so which of `hash` and `eql?` gets called matches too.
+  # @frozen
   #: (Array) -> Array
   def - other
     other = Primitive.coerce_to(other, :array)
@@ -380,6 +381,7 @@ class Array
     out
   end
 
+  # @frozen
   #: (Array) -> Array
   def & other
     other = Primitive.coerce_to(other, :array)
@@ -399,6 +401,7 @@ class Array
     out
   end
 
+  # @frozen
   #: (Array) -> Array
   def | other
     union other

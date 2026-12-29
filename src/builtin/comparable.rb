@@ -17,6 +17,7 @@ module Comparable
     c == 0
   end
 
+  # @frozen
   #: (untyped) -> bool
   def >(other)
     c = Primitive.rb_ensure_cmp(self <=> other, self, other)
@@ -24,6 +25,7 @@ module Comparable
     c > 0
   end
 
+  # @frozen
   #: (untyped) -> bool
   def >=(other)
     c = Primitive.rb_ensure_cmp(self <=> other, self, other)
@@ -31,6 +33,7 @@ module Comparable
     c >= 0
   end
 
+  # @frozen
   #: (untyped) -> bool
   def <(other)
     c = Primitive.rb_ensure_cmp(self <=> other, self, other)
@@ -38,6 +41,7 @@ module Comparable
     c < 0
   end
 
+  # @frozen
   #: (untyped) -> bool
   def <=(other)
     c = Primitive.rb_ensure_cmp(self <=> other, self, other)
