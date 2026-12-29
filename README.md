@@ -391,6 +391,9 @@ If you want them to not be frozen, you need to opt in by adding `# frozen_string
 `Time` objects are frozen by default (and Ractor-shareable unless attached to a non-shareable custom timezone object).
 Zone conversion methods such as `Time#utc`, `Time#gmtime`, and `Time#localtime` return a new `Time` instance instead of mutating the receiver in place. `Time#utc` and `Time#gmtime` return `self` when already UTC; `Time#localtime` returns `self` when called without an argument on a local-zone time.
 
+Instances of a subclass of `Time` aren't frozen, so they can have instance variables, and those methods change them in place, as in CRuby.
+Once frozen they behave like any other `Time`.
+
 ### Removing deprecations
 
 ZRuby doesn't support `ruby2_keywords`.  You can call `ruby2_keywords`, but it doesn't do anything.

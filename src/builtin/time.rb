@@ -34,11 +34,7 @@ class Time
     end
 
     if args.empty?
-      ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
-      sec, rem = ns.divmod(1_000_000_000)
-      init_epoch sec, rem, :local, nil, nil, false
-      apply_zone_to_instant(in_zone) if has_in && !in_zone.nil?
-      freeze
+      init_now in_zone
       return
     end
 
@@ -46,7 +42,7 @@ class Time
       str = args[0].is_a?(String) ? args[0] : args[0].to_str
       raise TypeError, "can't convert #{args[0].class} to String" unless str.is_a?(String)
       init_from_string str, in_zone, prec
-      freeze
+      freeze_unless_subclass
       return
     end
 
@@ -64,7 +60,7 @@ class Time
     end
 
     init_from_calendar cal_args, zone_arg, false, nil
-    freeze
+    freeze_unless_subclass
   end
 
   # @frozen
@@ -74,11 +70,9 @@ class Time
       next if k == :in
       raise ArgumentError, "unknown keyword: #{k.inspect}"
     end
-    if opts.empty?
-      new
-    else
-      new(**opts)
-    end
+    t = allocate
+    Primitive.send(t, :init_now, opts[:in])
+    t
   end
 
   # @frozen
@@ -101,7 +95,7 @@ class Time
       t = allocate
       Primitive.send(t, :copy_time_state, time_arg)
       Primitive.send(t, :apply_zone_to_instant, in_zone) if has_in && !in_zone.nil?
-      return t.freeze
+      return Primitive.send(t, :freeze_unless_subclass)
     end
 
     raise TypeError, "can't convert Time into an exact number" if time_arg.is_a?(Time)
@@ -125,7 +119,7 @@ class Time
     t = allocate
     Primitive.send(t, :init_epoch, sec, subsec, :local, nil, nil, false)
     Primitive.send(t, :apply_zone_to_instant, in_zone) if has_in && !in_zone.nil?
-    t.freeze
+    Primitive.send(t, :freeze_unless_subclass)
   end
 
   # @frozen
@@ -133,7 +127,7 @@ class Time
   def self.utc *args
     t = allocate
     Primitive.send(t, :init_from_calendar_legacy, args, true)
-    t.freeze
+    Primitive.send(t, :freeze_unless_subclass)
   end
 
   # @frozen
@@ -141,7 +135,7 @@ class Time
   def self.local *args
     t = allocate
     Primitive.send(t, :init_from_calendar_legacy, args, false)
-    t.freeze
+    Primitive.send(t, :freeze_unless_subclass)
   end
 
   class << self
@@ -155,7 +149,7 @@ class Time
     def _load str
       t = allocate
       Primitive.send(t, :marshal_load_into, str)
-      t.freeze
+      Primitive.send(t, :freeze_unless_subclass)
     end
 
     # @frozen
@@ -649,12 +643,15 @@ class Time
   end
   alias isdst dst?
 
-  # Returns a UTC Time (or `self` when already UTC); never mutates `self`.
+  # Returns a UTC Time, or `self` when already UTC. A Time is always frozen, but an
+  # instance of a subclass needn't be, and one that isn't is converted in place.
   # @frozen
   #: () -> Time
   def utc
     return self if utc?
-    getutc
+    return new_in_utc if frozen?
+    copy_time_state new_in_utc
+    self
   end
   alias gmtime utc
 
@@ -662,37 +659,25 @@ class Time
   # @frozen
   #: () -> Time
   def getutc
-    t = self.class.allocate
-    Primitive.send(t, :init_epoch,
-      Primitive.rb_getiv(self, :__time_sec__),
-      Primitive.rb_getiv(self, :__time_subsec__),
-      :utc, 0, STR_UTC, false)
-    t.freeze
+    new_in_utc
   end
   alias getgm getutc
 
-  # Returns a Time in the local zone or given offset/timezone; never mutates `self`.
+  # Returns a Time in the local zone or given offset/timezone. Converts `self` in place
+  # when it isn't frozen, as `utc` does.
   # @frozen
   #: (?untyped) -> Time
   def localtime utc_offset = nil
     return self if utc_offset.nil? && Primitive.rb_getiv(self, :__time_mode__) == :local
-    getlocal(utc_offset)
+    return new_in_zone(utc_offset) if frozen?
+    copy_time_state new_in_zone(utc_offset)
+    self
   end
 
   # @frozen
   #: (?untyped) -> Time
   def getlocal utc_offset = nil
-    t = self.class.allocate
-    sec = Primitive.rb_getiv(self, :__time_sec__)
-    sub = Primitive.rb_getiv(self, :__time_subsec__)
-    if utc_offset.nil?
-      f = Time.send(:local_fields_for, sec)
-      Primitive.send(t, :init_epoch, sec, sub, :local, f[6], f[10], f[9] == 1)
-    else
-      Primitive.send(t, :init_epoch, sec, sub, :local, nil, nil, false)
-      Primitive.send(t, :apply_zone_to_instant, utc_offset)
-    end
-    t.freeze
+    new_in_zone utc_offset
   end
 
   # @frozen
@@ -1233,7 +1218,55 @@ class Time
   #: (Time) -> void
   def initialize_copy orig
     copy_time_state orig
-    freeze
+    freeze_unless_subclass
+  end
+
+  # @frozen
+  #: (untyped) -> void
+  def init_now in_zone
+    ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+    sec, rem = ns.divmod(1_000_000_000)
+    init_epoch sec, rem, :local, nil, nil, false
+    apply_zone_to_instant(in_zone) unless in_zone.nil?
+    freeze_unless_subclass
+  end
+
+  # A Time is always frozen. A subclass can have state of its own, so its instances
+  # are left for it to freeze.
+  # @frozen
+  #: () -> self
+  def freeze_unless_subclass
+    freeze if Primitive.rb_obj_class(self).equal?(Time)
+    self
+  end
+
+  # `getutc` and `getlocal` for `utc` and `localtime`, which a subclass's own versions
+  # of those must not affect.
+  # @frozen
+  #: () -> Time
+  def new_in_utc
+    t = self.class.allocate
+    Primitive.send(t, :init_epoch,
+      Primitive.rb_getiv(self, :__time_sec__),
+      Primitive.rb_getiv(self, :__time_subsec__),
+      :utc, 0, STR_UTC, false)
+    Primitive.send(t, :freeze_unless_subclass)
+  end
+
+  # @frozen
+  #: (untyped) -> Time
+  def new_in_zone utc_offset
+    t = self.class.allocate
+    sec = Primitive.rb_getiv(self, :__time_sec__)
+    sub = Primitive.rb_getiv(self, :__time_subsec__)
+    if utc_offset.nil?
+      f = Time.send(:local_fields_for, sec)
+      Primitive.send(t, :init_epoch, sec, sub, :local, f[6], f[10], f[9] == 1)
+    else
+      Primitive.send(t, :init_epoch, sec, sub, :local, nil, nil, false)
+      Primitive.send(t, :apply_zone_to_instant, utc_offset)
+    end
+    Primitive.send(t, :freeze_unless_subclass)
   end
 
   # Builds a plain `Time` at `exact` keeping `self`'s timezone mode/offset/zone.

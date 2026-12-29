@@ -70,6 +70,15 @@ class TestTimeImmutability < ZRuby::TestCase
     refute_same off, off.localtime("+09:00")
   end
 
+  def test_a_frozen_subclass_instance_is_converted_into_a_new_one
+    t = Class.new(Time).at(0, in: "+01:00").freeze
+    local = t.localtime(7200)
+    refute_same t, local
+    assert_equal [3600, 7200, t.class], [t.utc_offset, local.utc_offset, local.class]
+    assert_predicate t.utc, :utc?
+    refute_predicate t, :utc?
+  end
+
   def test_shareable_across_ractors
     t = Time.utc(2024, 2, 29, 12, 34, 56)
     res = Ractor.new(t) { |x| [x.frozen?, x.strftime("%Y-%m-%d %A %B"), Time.local(3000, 1, 1).year] }.value
