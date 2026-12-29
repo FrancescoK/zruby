@@ -661,7 +661,19 @@ class IO
           $stdout.reopen(w)
           w.close
         end
-        return block_given? ? yield(nil) : nil
+        return nil unless block_given?
+        # The child ends with the block, whichever way the block ends: no `ensure` or
+        # `at_exit` of the parent runs in it, and its status is always 0.
+        begin
+          yield(nil)
+        ensure
+          begin
+            $stdout.flush
+            $stderr.flush
+          ensure
+            Kernel.exit!(0)
+          end
+        end
       else
         writable = if Primitive.rb_builtin_is_fixnum(mode)
           (mode & 0x3) != 0
