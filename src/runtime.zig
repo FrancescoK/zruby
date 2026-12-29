@@ -2979,7 +2979,6 @@ pub const Runtime = struct {
     }
 
     pub fn invalidateMethods(self: *Runtime, class: Value) void {
-        if (self.booting) return;
         const scope = self.newScope();
         defer scope.release();
         const cls = scope.holdRef(class);
@@ -2996,7 +2995,7 @@ pub const Runtime = struct {
             const consts = m.resolveIClass().cast(RClass).constTable();
             if (consts.isHeapObject()) consts.cast(IdTable).forEachKey(self, invalidateConst);
         }
-        if (!self.booting) invalidateMethodsWalk(class);
+        invalidateMethodsWalk(class);
     }
 
     /// Call after the change is visible, so a lookup that missed it saved an old serial.

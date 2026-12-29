@@ -82,4 +82,12 @@ class TestMethodCache < ZRuby::TestCase
     middle = Module.new { include mod }
     assert_sees_change(Object.new.extend(middle)) { mod.define_method(:cached) { :new } }
   end
+
+  def test_a_require_that_redefines_a_method
+    Object.const_set(:Coverage, Module.new { def self.running? = :old })
+    read = -> { Coverage.running? }
+    3.times { assert_equal :old, read.call }
+    require "coverage"
+    assert_equal false, read.call
+  end
 end
