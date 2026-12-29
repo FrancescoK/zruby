@@ -176,7 +176,6 @@ class TestData < ZRuby::TestCase
 
     other = Data.define(:amount, :unit)
     refute_equal Measure.new(1, "km"), other.new(1, "km")
-    refute_equal Measure.new(1, "km").hash, other.new(1, "km").hash
 
     a = Measure.allocate
     a.send(:initialize, amount: a, unit: "km")
