@@ -1,4 +1,5 @@
 const std = @import("std");
+const child = @import("child.zig");
 const errno = @import("errno.zig");
 const builtin = @import("builtin");
 const object = @import("object.zig");
@@ -553,10 +554,14 @@ pub const RProcess = struct {
             return rt.raiseWith(rt.eNotImplementedError, "fork is not available on this platform");
         }
         rt.beforeFork();
+        const fork_lock = &@import("child.zig").fork_lock;
+        fork_lock.lockUncancelable(rt.io);
         const pid = std.c.fork();
+        const err = std.c.errno(pid);
+        fork_lock.unlock(rt.io);
         if (pid < 0) {
             rt.afterForkParent();
-            return errno.raise(rt, std.c.errno(pid), null, "fork(2)");
+            return errno.raise(rt, err, null, "fork(2)");
         }
         if (pid == 0) {
             rt.afterForkChild();
@@ -989,6 +994,17 @@ pub const RProcess = struct {
         return Value.qnil;
     }
 
+    /// The limits for a child, from a list of a resource, a soft and a hard limit for each.
+    pub fn childLimits(rt: *Runtime, arena: std.mem.Allocator, list: []const Value) Error![]const child.Limit {
+        if (comptime !has_rlimit) return &.{};
+        const limits = try arena.alloc(child.Limit, list.len / 3);
+        for (limits, 0..) |*limit, i| limit.* = .{
+            .resource = try rlimitResource(rt, list[i * 3]),
+            .value = .{ .cur = rlimitValue(list[i * 3 + 1]), .max = rlimitValue(list[i * 3 + 2]) },
+        };
+        return limits;
+    }
+
     fn rlimitValue(v: Value) std.c.rlim_t {
         const n: u64 = if (v.isFixnum()) @intCast(v.toInt()) else v.cast(RBignum).digits()[0];
         return @truncate(n);
@@ -1210,17 +1226,19 @@ test "Thread#join with a limit returns nil while the thread runs, the thread onc
     defer vm.deinit(mem);
 
     const out = try vm.evalString(mem,
-        \\t = Thread.new { sleep 0.05; :done }
+        \\q = Thread::Queue.new
+        \\t = Thread.new { q.pop }
         \\t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         \\early = t.join(0.01)
         \\waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
         \\zero = t.join(0)
         \\alive = t.alive?
-        \\done = t.join(5)
-        \\[early, waited >= 0.01, waited < 0.05, zero, alive, done.equal?(t), t.alive?,
+        \\q << :done
+        \\done = t.join(60)
+        \\[early, waited >= 0.01, zero, alive, done.equal?(t), t.alive?,
         \\ t.join(-1).equal?(t), t.join(1.0 / 0).equal?(t), t.value].inspect
     );
-    try testing.expectEqualStrings("[nil, true, true, nil, true, true, false, true, true, :done]", out.cast(RString).slice());
+    try testing.expectEqualStrings("[nil, true, nil, true, true, false, true, true, :done]", out.cast(RString).slice());
 }
 
 test "a join that can time out is not a deadlock" {

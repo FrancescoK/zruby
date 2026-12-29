@@ -446,7 +446,7 @@ test "a method defined in an included module is checked against what it would sh
         \\].inspect
     );
     try testing.expectEqualStrings(
-        "[\"can't override final method A#fin in B through M\", \"can't override final method Kernel#is_a? in String through Q\", :allowed]",
+        "[\"can't override final method A#fin in B through M\", \"can't shadow builtin method Kernel#is_a? in String through Q\", :allowed]",
         got.cast(RString).slice(),
     );
 }
@@ -800,31 +800,6 @@ test "@frozen and @final work on alias, leaving the original method's lock uncha
         \\class A; def fin = 99; end
         \\A.new.fin
     ));
-}
-
-test "is_a?, kind_of?, and Module#=== are final" {
-    const mem = testing.allocator;
-    const vm = try Process.init(mem);
-    defer vm.deinit(mem);
-
-    const got = try vm.evalString(mem,
-        \\def try_it
-        \\  yield
-        \\  :allowed
-        \\rescue => e
-        \\  e.message
-        \\end
-        \\[
-        \\  try_it { class Foo; def is_a?(c) = true; end },
-        \\  try_it { o = Object.new; def o.kind_of?(c) = true },
-        \\  try_it { module Kernel; def is_a?(c) = true; end },
-        \\  try_it { def String.===(x) = true },
-        \\].inspect
-    );
-    // The singleton's name carries an address, so only its prefix is checked.
-    const s = got.cast(RString).slice();
-    try testing.expectStringStartsWith(s, "[\"can't override final method Kernel#is_a? in Foo\", \"can't override final method Kernel#kind_of? in #<Class:#<Object:0x");
-    try testing.expectStringEndsWith(s, ">>\", \"can't redefine final method Kernel#is_a?\", \"can't override final method Module#=== in #<Class:String>\"]");
 }
 
 test "a top-level builtin class constant can't be reassigned, but can be shadowed in a namespace" {

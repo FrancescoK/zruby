@@ -881,49 +881,65 @@ class Numeric
   end
 
   # @frozen
-  #: (*untyped, **untyped) ?{ (Numeric) -> untyped } -> untyped
-  def step *args, **kwargs, &block
-    raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..2)" if args.size > 2
-    has_to = kwargs.key?(:to)
-    has_by = kwargs.key?(:by)
-    unknown = kwargs.keys.reject { |k| k.equal?(:to) || k.equal?(:by) }
-    unless unknown.empty?
-      raise ArgumentError, "unknown keyword#{unknown.size > 1 ? 's' : ''}: #{unknown.map(&:inspect).join(', ')}"
-    end
-    raise ArgumentError, "to is given twice" if has_to && args.size >= 1
-    raise ArgumentError, "step is given twice" if has_by && args.size >= 2
-
-    limit = has_to ? kwargs[:to] : (args.size >= 1 ? args[0] : nil)
-    by = has_by ? kwargs[:by] : (args.size >= 2 ? args[1] : nil)
-    by = 1 if by.nil?
-
-    raise ArgumentError, "step can't be 0" if by == 0
-
-    if block.nil?
-      if (limit.nil? || limit.is_a?(Numeric)) && by.is_a?(Numeric)
-        return Primitive.send(Enumerator::ArithmeticSequence, :create, self, limit, by, false, self, :step, args, kwargs)
+  #: (?untyped, ?untyped, ?to: untyped, ?by: untyped) ?{ (Numeric) -> untyped } -> untyped
+  def step arg0 = (arg0_unset = true; nil), arg1 = (arg1_unset = true; nil), to: (to_unset = true; nil), by: (by_unset = true; nil)
+    if block_given? && to_unset && by_unset &&
+       Integer === self && !arg0_unset && Integer === arg0 && (arg1_unset || Integer === arg1)
+      step_by = arg1_unset ? 1 : arg1
+      raise ArgumentError, "step can't be 0" if step_by == 0
+      i = self
+      if step_by > 0
+        while i <= arg0
+          yield i
+          i += step_by
+        end
+      else
+        while i >= arg0
+          yield i
+          i += step_by
+        end
       end
-      return to_enum(:step, limit, by) { by > 0; nil }
+      return self
     end
 
-    by_pos = by > 0
+    raise ArgumentError, "to is given twice" if !to_unset && !arg0_unset
+    raise ArgumentError, "step is given twice" if !by_unset && !arg1_unset
 
-    if is_a?(Float) || limit.is_a?(Float) || by.is_a?(Float)
+    limit = to_unset ? (arg0_unset ? nil : arg0) : to
+    step_by = by_unset ? (arg1_unset ? nil : arg1) : by
+    step_by = 1 if step_by.nil?
+
+    raise ArgumentError, "step can't be 0" if step_by == 0
+
+    unless block_given?
+      if (limit.nil? || limit.is_a?(Numeric)) && step_by.is_a?(Numeric)
+        args = arg1_unset ? (arg0_unset ? [] : [arg0]) : [arg0, arg1]
+        kwargs = {}
+        kwargs[:to] = to unless to_unset
+        kwargs[:by] = by unless by_unset
+        return Primitive.send(Enumerator::ArithmeticSequence, :create, self, limit, step_by, false, self, :step, args, kwargs)
+      end
+      return to_enum(:step, limit, step_by) { step_by > 0; nil }
+    end
+
+    by_pos = step_by > 0
+
+    if is_a?(Float) || limit.is_a?(Float) || step_by.is_a?(Float)
       bf = coerce_step_float(self)
-      sf = coerce_step_float(by)
+      sf = coerce_step_float(step_by)
       ef = limit.nil? ? (sf < 0 ? -Float::INFINITY : Float::INFINITY) : coerce_step_float(limit)
-      Primitive.send(Enumerator::ArithmeticSequence, :float_each, bf, ef, sf, false, &block)
+      Primitive.send(Enumerator::ArithmeticSequence, :float_each, bf, ef, sf, false) { |v| yield v }
     else
       i = self
       if by_pos
         while limit.nil? || i <= limit
           yield i
-          i += by
+          i += step_by
         end
       else
         while limit.nil? || i >= limit
           yield i
-          i += by
+          i += step_by
         end
       end
     end

@@ -547,6 +547,12 @@ pub fn printInsn(insn: *ir.InstructionListNode, w: *std.Io.Writer) !void {
             try w.print(", {s}, ", .{i.name});
             try printOpnd(i.value, w);
         },
+        .ashl => |i| {
+            try w.print("ashl ", .{});
+            try printOpnd(i.recv, w);
+            try w.print(", ", .{});
+            try printOpnd(i.value, w);
+        },
         inline .aset, .hset => |i, tag| {
             try w.print("{s} ", .{@tagName(tag)});
             try printOpnd(i.recv, w);

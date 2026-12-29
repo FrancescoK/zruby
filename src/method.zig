@@ -18,6 +18,7 @@ const IdTable = @import("id_table.zig").IdTable;
 
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
+const coverage = @import("coverage.zig");
 const Error = runtime.Error;
 
 /// A method *body*: either a native (Zig) function or a compiled `RISeq`, plus its
@@ -156,6 +157,8 @@ pub const RMethodDef = struct {
     original_owner: Value = Value.qnil,
     /// Cached return value for `.constant` leaf methods; traced when a heap object.
     leaf_val: Value = Value.absent,
+    /// Inline shape cache (`IvarCache.EntryMeta`) for `.ivar_get` (`attr_reader`).
+    ivar_cache: u64 = 0,
     _arity: i32,
     original_id: SymbolId,
     kind: Kind,
@@ -250,6 +253,13 @@ pub const RMethodDef = struct {
         d.code = .{ .iseq = iseq_val };
         d.cref = cr.get();
         const iseq_ptr = iseq_val.cast(RISeq);
+        const a = iseq_ptr.arity;
+        d._arity = if (iseq_ptr.leaf.kind == .none and
+            a.post == 0 and !a.has_rest and !a.forwards and
+            a.keywords() == 0 and !a.kw_rest and !a.no_block and !a.no_keywords)
+            @intCast(a.required + a.optional)
+        else
+            -1;
         if (iseq_ptr.leaf.kind != .none) {
             d.leaf_min = @intCast(iseq_ptr.arity.minPositional());
             d.leaf_max = if (iseq_ptr.arity.maxPositional()) |m| @intCast(m) else std.math.maxInt(u8);
@@ -359,6 +369,10 @@ pub const RMethod = struct {
     visibility: Visibility,
     builtin: bool, // whether or not this is a "builtin" method
     lock: Lock = .none,
+    /// An alias of a module's method, which `Coverage` counts as that method.
+    module_alias: bool = false,
+    /// How often this was called, if `Coverage` has counted it. See `Coverage.recordOf`.
+    calls: ?*coverage.Method = null,
 
     pub fn prepareFields(self: *RMethod, rt: *Runtime) Error!void {
         try self.header.prepareSpilledFields(rt);
@@ -398,7 +412,11 @@ pub const RMethod = struct {
     /// because the copy is a fresh user class/module (stdlib `Delegator` calls
     /// `Kernel.dup` and `undef_method`s copied methods on it).
     pub fn clone(self: *const RMethod, rt: *Runtime, new_owner: Value) error{OutOfMemory}!Value {
-        return init(rt, self.def, new_owner, self.name, self.visibility, false);
+        const module_alias = self.module_alias;
+        const copy = try init(rt, self.def, new_owner, self.name, self.visibility, false);
+        copy.cast(RMethod).module_alias = module_alias;
+        try rt.shared.coverage.methodDefined(rt, copy.cast(RMethod));
+        return copy;
     }
 
     pub fn body(self: *const RMethod) *RMethodDef {

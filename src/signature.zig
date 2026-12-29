@@ -17,6 +17,10 @@ pub const Signature = struct {
     method: []const u8,
     /// `def self.method`, on the class's singleton.
     singleton: bool = false,
+    /// Tagged `# @overridable`: see `Lock`.
+    overridable: bool = false,
+    /// A builtin `def` with no lock tag, which a program may replace with anything.
+    unlocked: bool = false,
     /// Positional parameters the overload requires.
     min_arity: u8,
     /// Most positionals it accepts, or null for `*rest` or `(?)`.

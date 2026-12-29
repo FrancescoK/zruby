@@ -1,8 +1,2 @@
-fails:Process.exec raises an ArgumentError if the command includes a null byte
 fails:Process.exec flushes STDOUT upon exit when it's not set to sync
 fails:Process.exec flushes STDERR upon exit when it's not set to sync
-fails:Process.exec with an options Hash with Integer option keys maps the key to a file descriptor in the child that inherits the file descriptor from the parent specified by the value
-fails:Process.exec with an options Hash with Integer option keys lets the process after exec have specified file descriptor despite close_on_exec
-fails:Process.exec with an options Hash with Integer option keys sets close_on_exec to false on specified fd even when it fails
-fails:Process.exec options validation raises an ArgumentError if :unsetenv_others option is not a boolean or nil
-fails:Process.exec options validation raises an ArgumentError if :close_others option is not a boolean or nil

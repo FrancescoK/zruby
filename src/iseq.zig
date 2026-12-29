@@ -16,6 +16,7 @@ const node_program = @import("node_program.zig");
 const symbol = @import("symbol.zig");
 const SymbolId = symbol.SymbolId;
 const ShapeId = @import("shape.zig").ShapeId;
+const RClass = @import("class.zig").RClass;
 
 const runtime = @import("runtime.zig");
 const Runtime = runtime.Runtime;
@@ -25,6 +26,7 @@ const method_mod = @import("method.zig");
 const RMethodObj = method_mod.RMethodObj;
 const RMethod = method_mod.RMethod;
 const RMethodDef = method_mod.RMethodDef;
+const MethodSite = @import("coverage.zig").MethodSite;
 
 pub const CatchKind = enum(u4) { rescue, ensure };
 
@@ -77,9 +79,13 @@ pub const CallInfo = bitpack struct(u56) {
         return Value.fromCallInfoBits(@bitCast(self));
     }
 
-    pub fn fromValue(v: Value) CallInfo {
-        if (v.isHeapObject()) return v.cast(RCallInfo).info();
+    pub inline fn fromValue(v: Value) CallInfo {
+        if (v.isHeapObject()) return fromHeapValue(v);
         return @bitCast(v.toCallInfoBits());
+    }
+
+    noinline fn fromHeapValue(v: Value) CallInfo {
+        return v.cast(RCallInfo).info();
     }
 
     pub fn kwNamesOf(v: Value) []const SymbolId {
@@ -145,66 +151,79 @@ pub const IvarCache = struct {
 
     pub const EntryMeta = bitpack struct(u64) {
         shape_id: ShapeId = .root,
-        dest_shape_id: ShapeId = .root,
-        index: u8 = 0,
+        _pad0: u5 = 0,
+        // Keep `kind` in the low 32 bits so x86_64 can test it with a 32-bit
+        // immediate instead of materializing 64-bit masks in registers.
         kind: Kind = .empty,
-        _pad: u16 = 0,
+        _pad1: u6 = 0,
+        index: u8 = 0,
+        dest_shape_id: ShapeId = .root,
+        _pad2: u5 = 0,
     };
 
-    meta: [width]u64 = @splat(0),
-    hits: [width]u32 = @splat(0),
-    overflow_hits: u32 = 0,
-    _pad: u32 = 0,
+    // Hot/cold split: `RIvarCacheTable` packs all sites' `Slot0` entries (16 B)
+    // contiguously so 4 monomorphic caches fit per 64 B cache line, keeping `Poly`
+    // out of L1d unless slot 0 misses.
+    pub const Slot0 = struct {
+        meta: u64 = 0,
+        hits: u32 = 0,
+        _pad: u32 = 0,
 
-    comptime {
-        std.debug.assert(@alignOf(IvarCache) == 8);
-    }
+        comptime {
+            std.debug.assert(@sizeOf(Slot0) == 16);
+            std.debug.assert(@alignOf(Slot0) == 8);
+        }
 
-    pub inline fn lookup(self: *IvarCache, guard: u32) ?EntryMeta {
-        inline for (0..width) |i| {
-            const entry = self.loadMeta(i);
-            if (entry.kind == .empty) return null;
-            if (@backingInt(entry.shape_id) == guard) {
-                self.recordHit(i);
+        pub inline fn lookupPresent(self: *Slot0, guard: u32) ?u8 {
+            const raw = @atomicLoad(u64, &self.meta, .acquire);
+            const expected = guard | (@as(u32, @backingInt(Kind.present)) << @bitOffsetOf(EntryMeta, "kind"));
+            if (@as(u32, @truncate(raw)) == expected) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
+                return @truncate(raw >> @bitOffsetOf(EntryMeta, "index"));
+            }
+            return null;
+        }
+
+        pub inline fn lookup(self: *Slot0, guard: u32) ?EntryMeta {
+            const entry: EntryMeta = @bitCast(@atomicLoad(u64, &self.meta, .acquire));
+            if (entry.kind != .empty and @backingInt(entry.shape_id) == guard) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
                 return entry;
             }
+            return null;
         }
-        return null;
-    }
+    };
 
-    inline fn loadMeta(self: *const IvarCache, i: usize) EntryMeta {
-        return @bitCast(@atomicLoad(u64, &self.meta[i], .acquire));
-    }
+    pub const Poly = struct {
+        meta: [width - 1]u64 = @splat(0),
+        hits: [width - 1]u32 = @splat(0),
+        overflow_hits: u32 = 0,
 
-    inline fn recordHit(self: *IvarCache, i: usize) void {
-        const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
-        @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
-    }
+        comptime {
+            std.debug.assert(@sizeOf(Poly) == 40);
+            std.debug.assert(@alignOf(Poly) == 8);
+        }
 
-    inline fn recordOverflow(self: *IvarCache) void {
-        const cur = @atomicLoad(u32, &self.overflow_hits, .monotonic);
-        @atomicStore(u32, &self.overflow_hits, cur +% 1, .monotonic);
-    }
-
-    pub fn install(self: *IvarCache, entry: EntryMeta) void {
-        const raw: u64 = @bitCast(entry);
-        std.debug.assert(raw != 0);
-        for (0..width) |i| {
-            const cur = @atomicLoad(u64, &self.meta[i], .acquire);
-            if (cur == 0) {
-                if (@cmpxchgStrong(u64, &self.meta[i], 0, raw, .release, .acquire)) |existing| {
-                    const ex: EntryMeta = @bitCast(existing);
-                    if (ex.shape_id == entry.shape_id) return;
-                } else {
-                    return;
+        pub noinline fn lookup(self: *Poly, guard: u32) ?EntryMeta {
+            inline for (0..width - 1) |i| {
+                const entry: EntryMeta = @bitCast(@atomicLoad(u64, &self.meta[i], .acquire));
+                if (entry.kind == .empty) return null;
+                if (@backingInt(entry.shape_id) == guard) {
+                    const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
+                    @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
+                    return entry;
                 }
-            } else {
-                const ex: EntryMeta = @bitCast(cur);
-                if (ex.shape_id == entry.shape_id) return;
             }
+            return null;
         }
-        self.recordOverflow();
-    }
+
+        inline fn recordOverflow(self: *Poly) void {
+            const cur = @atomicLoad(u32, &self.overflow_hits, .monotonic);
+            @atomicStore(u32, &self.overflow_hits, cur +% 1, .monotonic);
+        }
+    };
 };
 
 pub const RIvarCacheTable = struct {
@@ -213,7 +232,8 @@ pub const RIvarCacheTable = struct {
     _pad: u32 = 0,
 
     comptime {
-        std.debug.assert(@sizeOf(RIvarCacheTable) % @alignOf(IvarCache) == 0);
+        std.debug.assert(@sizeOf(RIvarCacheTable) % @alignOf(IvarCache.Slot0) == 0);
+        std.debug.assert(@sizeOf(IvarCache.Slot0) % @alignOf(IvarCache.Poly) == 0);
     }
 
     pub fn init(mem: *Heap, len: usize) !Value {
@@ -223,22 +243,256 @@ pub const RIvarCacheTable = struct {
             .header = .{ .bits = .{ .layout = .ivar_cache_table } },
             .len = @intCast(len),
         };
-        @memset(obj.slots(), .{});
+        @memset(obj.hotSlots(), .{});
+        @memset(obj.coldSlots(), .{});
         return Value.fromHeapPtr(obj);
     }
 
     pub fn cellSize(len: usize) usize {
         return std.mem.alignForward(
             usize,
-            @sizeOf(RIvarCacheTable) + len * @sizeOf(IvarCache),
+            @sizeOf(RIvarCacheTable) + len * (@sizeOf(IvarCache.Slot0) + @sizeOf(IvarCache.Poly)),
             @alignOf(RIvarCacheTable),
         );
     }
 
-    pub fn slots(self: *RIvarCacheTable) []IvarCache {
+    pub inline fn hotSlots(self: *RIvarCacheTable) []IvarCache.Slot0 {
         const bytes: [*]u8 = @ptrCast(self);
-        const items: [*]IvarCache = @ptrCast(@alignCast(bytes + @sizeOf(RIvarCacheTable)));
+        const items: [*]IvarCache.Slot0 = @ptrCast(@alignCast(bytes + @sizeOf(RIvarCacheTable)));
         return items[0..self.len];
+    }
+
+    pub inline fn coldSlots(self: *RIvarCacheTable) []IvarCache.Poly {
+        const bytes: [*]u8 = @ptrCast(self);
+        const off = @sizeOf(RIvarCacheTable) + @as(usize, self.len) * @sizeOf(IvarCache.Slot0);
+        const items: [*]IvarCache.Poly = @ptrCast(@alignCast(bytes + off));
+        return items[0..self.len];
+    }
+
+    pub fn install(self: *RIvarCacheTable, idx: usize, entry: IvarCache.EntryMeta) void {
+        const raw: u64 = @bitCast(entry);
+        std.debug.assert(raw != 0);
+        const hot = &self.hotSlots()[idx];
+        const poly = &self.coldSlots()[idx];
+        for (0..IvarCache.width) |i| {
+            const slot: *u64 = if (i == 0) &hot.meta else &poly.meta[i - 1];
+            const cur = @atomicLoad(u64, slot, .acquire);
+            if (cur == 0) {
+                if (@cmpxchgStrong(u64, slot, 0, raw, .release, .acquire)) |existing| {
+                    const ex: IvarCache.EntryMeta = @bitCast(existing);
+                    if (ex.shape_id == entry.shape_id) return;
+                } else {
+                    return;
+                }
+            } else {
+                const ex: IvarCache.EntryMeta = @bitCast(cur);
+                if (ex.shape_id == entry.shape_id) return;
+            }
+        }
+        poly.recordOverflow();
+    }
+};
+
+pub const RConstCacheEntry = struct {
+    header: ObjectHeader,
+    /// The cref or module the lookup started from.
+    owner: Value = Value.absent,
+    target: Value = Value.absent,
+    /// The name's counter in `Shared.const_serials`, and what it read before the lookup.
+    current: *const u64,
+    serial: u64,
+    /// The Ractor that filled this, the only one that may reuse an unshareable target.
+    ractor_id: u32,
+
+    pub fn init(rt: *Runtime, owner: Value, target: Value, current: *const u64, serial: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const own = scope.holdRef(owner);
+        const tgt = scope.holdRef(target);
+        const cell = try rt.heap.allocCell(@sizeOf(RConstCacheEntry));
+        const obj: *RConstCacheEntry = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .const_cache_entry } },
+            .current = current,
+            .serial = serial,
+            .ractor_id = rt.ractor_id,
+        };
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.owner, own.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
+        return Value.fromHeapPtr(obj);
+    }
+
+    pub inline fn isCurrent(self: *const RConstCacheEntry) bool {
+        return @atomicLoad(u64, self.current, .acquire) == self.serial;
+    }
+};
+
+pub const RMethodCacheEntry = struct {
+    header: ObjectHeader,
+    recv_class: Value = Value.absent,
+    target: Value = Value.absent,
+    serial: u64,
+
+    pub fn init(rt: *Runtime, recv_class: Value, target: Value, serial: u64) !Value {
+        const scope = rt.newScope();
+        defer scope.release();
+        const rc = scope.holdRef(recv_class);
+        const tgt = scope.holdRef(target);
+        const cell = try rt.heap.allocCell(@sizeOf(RMethodCacheEntry));
+        const obj: *RMethodCacheEntry = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .method_cache_entry } },
+            .serial = serial,
+        };
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.recv_class, rc.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.target, tgt.get());
+        return Value.fromHeapPtr(obj);
+    }
+};
+
+pub const MethodCache = struct {
+    pub const width = 4;
+
+    // Hot/cold split: `RMethodCacheTable` packs all sites' `Slot0` entries (16 B)
+    // contiguously so 4 monomorphic caches fit per 64 B cache line, keeping `Poly`
+    // out of L1d unless slot 0 misses.
+    pub const Slot0 = struct {
+        entry: Value = Value.absent,
+        hits: u32 = 0,
+        _pad: u32 = 0,
+
+        comptime {
+            std.debug.assert(@sizeOf(Slot0) == 16);
+            std.debug.assert(@alignOf(Slot0) == 8);
+        }
+
+        pub inline fn lookup(self: *Slot0, recv_class: Value) ?Value {
+            const ev = @atomicLoad(Value, &self.entry, .acquire);
+            if (ev == Value.absent) return null;
+            const serial = recv_class.cast(RClass).methodSerial();
+            const e = ev.cast(RMethodCacheEntry);
+            if (e.recv_class == recv_class and e.serial == serial) {
+                const cur = @atomicLoad(u32, &self.hits, .monotonic);
+                @atomicStore(u32, &self.hits, cur +% 1, .monotonic);
+                return e.target;
+            }
+            return null;
+        }
+    };
+
+    pub const Poly = struct {
+        entries: [width - 1]Value = @splat(Value.absent),
+        hits: [width - 1]u32 = @splat(0),
+        overflow_hits: u32 = 0,
+
+        comptime {
+            std.debug.assert(@sizeOf(Poly) == 40);
+            std.debug.assert(@alignOf(Poly) == 8);
+        }
+
+        pub noinline fn lookup(self: *Poly, recv_class: Value) ?Value {
+            const serial = recv_class.cast(RClass).methodSerial();
+            inline for (0..width - 1) |i| {
+                const ev = @atomicLoad(Value, &self.entries[i], .acquire);
+                if (ev == Value.absent) return null;
+                const e = ev.cast(RMethodCacheEntry);
+                if (e.recv_class == recv_class and e.serial == serial) {
+                    const cur = @atomicLoad(u32, &self.hits[i], .monotonic);
+                    @atomicStore(u32, &self.hits[i], cur +% 1, .monotonic);
+                    return e.target;
+                }
+            }
+            return null;
+        }
+
+        inline fn recordOverflow(self: *Poly) void {
+            const cur = @atomicLoad(u32, &self.overflow_hits, .monotonic);
+            @atomicStore(u32, &self.overflow_hits, cur +% 1, .monotonic);
+        }
+    };
+};
+
+pub const RMethodCacheTable = struct {
+    header: ObjectHeader,
+    len: u32,
+    _pad: u32 = 0,
+
+    comptime {
+        std.debug.assert(@sizeOf(RMethodCacheTable) % @alignOf(MethodCache.Slot0) == 0);
+        std.debug.assert(@sizeOf(MethodCache.Slot0) % @alignOf(MethodCache.Poly) == 0);
+    }
+
+    pub fn init(mem: *Heap, len: usize) !Value {
+        const cell = try mem.allocCell(RMethodCacheTable.cellSize(len));
+        const obj: *RMethodCacheTable = @ptrCast(cell.ptr);
+        obj.* = .{
+            .header = .{ .bits = .{ .layout = .method_cache_table } },
+            .len = @intCast(len),
+        };
+        @memset(obj.hotSlots(), .{});
+        @memset(obj.coldSlots(), .{});
+        return Value.fromHeapPtr(obj);
+    }
+
+    pub fn cellSize(len: usize) usize {
+        return std.mem.alignForward(
+            usize,
+            @sizeOf(RMethodCacheTable) + len * (@sizeOf(MethodCache.Slot0) + @sizeOf(MethodCache.Poly)),
+            @alignOf(RMethodCacheTable),
+        );
+    }
+
+    pub inline fn hotSlots(self: *RMethodCacheTable) []MethodCache.Slot0 {
+        const bytes: [*]u8 = @ptrCast(self);
+        const items: [*]MethodCache.Slot0 = @ptrCast(@alignCast(bytes + @sizeOf(RMethodCacheTable)));
+        return items[0..self.len];
+    }
+
+    pub inline fn coldSlots(self: *RMethodCacheTable) []MethodCache.Poly {
+        const bytes: [*]u8 = @ptrCast(self);
+        const off = @sizeOf(RMethodCacheTable) + @as(usize, self.len) * @sizeOf(MethodCache.Slot0);
+        const items: [*]MethodCache.Poly = @ptrCast(@alignCast(bytes + off));
+        return items[0..self.len];
+    }
+
+    fn entryPtr(self: *RMethodCacheTable, ci: usize, slot_idx: usize) *Value {
+        return if (slot_idx == 0) &self.hotSlots()[ci].entry else &self.coldSlots()[ci].entries[slot_idx - 1];
+    }
+
+    /// Find an empty or stale slot without allocating. Returns `null` if all
+    /// slots hold live entries (megamorphic), bumping `overflow_hits`.
+    fn findInstallSlot(self: *RMethodCacheTable, ci: usize, recv_class: Value) ?usize {
+        var stale_slot: ?usize = null;
+        for (0..MethodCache.width) |i| {
+            const ev = @atomicLoad(Value, self.entryPtr(ci, i), .acquire);
+            if (ev == Value.absent) return i;
+            const e = ev.cast(RMethodCacheEntry);
+            if (e.recv_class == recv_class) return i;
+            if (stale_slot == null and e.recv_class.cast(RClass).methodSerial() != e.serial) {
+                stale_slot = i;
+            }
+        }
+        if (stale_slot) |i| return i;
+        self.coldSlots()[ci].recordOverflow();
+        return null;
+    }
+
+    pub fn install(rt: *Runtime, table_in: Value, ci: usize, recv_class_in: Value, target_in: Value, serial: u64) void {
+        if (!table_in.isHeapObject()) return;
+        const rc_cls = recv_class_in.cast(RClass);
+        // Skip ordinary-object singleton classes so caches don't pin ephemeral objects;
+        // class/module metaclasses (`attached` is a Class/Module) and the main Ractor's
+        // `main` (`top_self`) are immortal and still cached.
+        if (rc_cls.attached.isHeapObject() and !rc_cls.attached.isClass() and !rc_cls.attached.isModule() and !(rt.ractor_id == 0 and rc_cls.attached == rt.top_self)) return;
+
+        const slot_idx = table_in.cast(RMethodCacheTable).findInstallSlot(ci, recv_class_in) orelse return;
+
+        const scope = rt.newScope();
+        defer scope.release();
+        const tbl = scope.holdRef(table_in);
+        const entry = RMethodCacheEntry.init(rt, recv_class_in, target_in, serial) catch return;
+        const t = tbl.get().cast(RMethodCacheTable);
+        rt.heap.publishRef(tbl.get(), t.entryPtr(ci, slot_idx), entry);
     }
 };
 
@@ -274,6 +528,8 @@ pub const Meta = struct {
     /// guards are gone. `bottom` when nothing is.
     self_types: object.TypeSet = .bottom,
     ivar_cache_len: u32 = 0,
+    const_cache_len: u32 = 0,
+    method_site: ?*const MethodSite = null,
 };
 
 /// A compiled instruction sequence.
@@ -287,6 +543,8 @@ pub const RISeq = extern struct {
     call_infos: Value = Value.absent,
     kw_names: Value = Value.absent,
     ivar_caches: Value = Value.absent,
+    method_caches: Value = Value.absent,
+    const_caches: Value = Value.absent,
     /// Immediate return value for `.imm` leaf bodies (never a heap reference).
     leaf_val: Value = Value.absent,
     insn_len: usize,
@@ -315,6 +573,8 @@ pub const RISeq = extern struct {
     sealed: bool,
     lock: Lock,
     leaf: Leaf,
+    /// Where this code is, if `Coverage` counts calls to the methods made from it.
+    method_site: ?*const MethodSite,
     /// Set once an `END` block's body is registered.
     end_registered: bool = false,
 
@@ -418,6 +678,19 @@ pub const RISeq = extern struct {
             Value.absent
         else
             try RIvarCacheTable.init(rt.heap, meta.ivar_cache_len));
+        const call_info_len: usize = if (ci.get().isHeapObject()) ci.get().cast(ArrayBuffer).len else 0;
+        const mc_table = scope.holdRef(if (call_info_len == 0)
+            Value.absent
+        else
+            try RMethodCacheTable.init(rt.heap, call_info_len));
+        const cc_table = scope.holdRef(if (meta.const_cache_len == 0)
+            Value.absent
+        else blk: {
+            const buf_v = try ArrayBuffer.init(rt, meta.const_cache_len);
+            const buf = buf_v.cast(ArrayBuffer);
+            for (0..meta.const_cache_len) |_| buf.push(rt.heap, Value.qnil);
+            break :blk buf_v;
+        });
 
         const cell = try rt.heap.allocCell(RISeq.cellSize(
             words.len,
@@ -456,6 +729,7 @@ pub const RISeq = extern struct {
             .sealed = meta.sealed,
             .lock = meta.lock,
             .self_types = meta.self_types.toBits(),
+            .method_site = meta.method_site,
             .insn_len = words.len,
         };
         @memcpy(obj.insns(), words);
@@ -467,6 +741,8 @@ pub const RISeq = extern struct {
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.call_infos, ci.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.kw_names, kw.get());
         rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.ivar_caches, ic_table.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.method_caches, mc_table.get());
+        rt.heap.writeRef(Value.fromHeapPtr(obj), &obj.const_caches, cc_table.get());
         return obj;
     }
 
@@ -493,6 +769,11 @@ pub const RISeq = extern struct {
                 node_len,
             @alignOf(RISeq),
         );
+    }
+
+    pub inline fn insnsPtr(self: *const RISeq) [*]const u64 {
+        const bytes: [*]const u8 = @ptrCast(self);
+        return @ptrCast(@alignCast(bytes + @sizeOf(RISeq)));
     }
 
     pub fn insns(self: *RISeq) []u64 {
@@ -619,9 +900,45 @@ pub const RISeq = extern struct {
         return bufferSlice(self.call_infos);
     }
 
-    pub inline fn ivarCaches(self: *RISeq) []IvarCache {
-        if (!self.ivar_caches.isHeapObject()) return &.{};
-        return self.ivar_caches.cast(RIvarCacheTable).slots();
+    pub inline fn callInfoAt(self: *RISeq, idx: u16) Value {
+        std.debug.assert(self.call_infos.isHeapObject());
+        return self.call_infos.cast(ArrayBuffer).atUnshifted(idx);
+    }
+
+    pub inline fn ivarCacheTable(self: *RISeq) *RIvarCacheTable {
+        std.debug.assert(self.ivar_caches.isHeapObject());
+        return self.ivar_caches.cast(RIvarCacheTable);
+    }
+
+    pub inline fn ivarSlot0At(self: *RISeq, idx: u16) *IvarCache.Slot0 {
+        return &self.ivarCacheTable().hotSlots()[idx];
+    }
+
+    pub inline fn ivarPolyAt(self: *RISeq, idx: u16) *IvarCache.Poly {
+        return &self.ivarCacheTable().coldSlots()[idx];
+    }
+
+    pub inline fn methodCacheTable(self: *RISeq) *RMethodCacheTable {
+        std.debug.assert(self.method_caches.isHeapObject());
+        return self.method_caches.cast(RMethodCacheTable);
+    }
+
+    pub inline fn methodSlot0At(self: *RISeq, idx: u16) *MethodCache.Slot0 {
+        return &self.methodCacheTable().hotSlots()[idx];
+    }
+
+    pub inline fn methodPolyAt(self: *RISeq, idx: u16) *MethodCache.Poly {
+        return &self.methodCacheTable().coldSlots()[idx];
+    }
+
+    pub inline fn constCacheAt(self: *RISeq, idx: u16) Value {
+        std.debug.assert(self.const_caches.isHeapObject());
+        return @atomicLoad(Value, &self.const_caches.cast(ArrayBuffer).slice()[idx], .acquire);
+    }
+
+    pub inline fn constCacheSlot(self: *RISeq, idx: u16) *Value {
+        std.debug.assert(self.const_caches.isHeapObject());
+        return &self.const_caches.cast(ArrayBuffer).slice()[idx];
     }
 
     pub fn toValue(self: *RISeq) Value {

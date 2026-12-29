@@ -127,6 +127,16 @@ pub const Value = enum(u64) {
         return self.isHeapObject() and self.header().bits.layout == .array;
     }
 
+    /// Direct `Array` instance (no subclass or singleton class) in sealed mode.
+    pub inline fn isExactArray(self: Value) bool {
+        if (!self.isHeapObject()) return false;
+        const words: *const [4]u16 = @ptrCast(&self.header().bits);
+        const low = @atomicLoad(u16, &words[if (@import("builtin").cpu.arch.endian() == .little) 0 else 3], .acquire);
+        const mask: u16 = (@as(u16, object.exact_builtin_flag) << 8) | 0xff;
+        const want: u16 = (@as(u16, object.exact_builtin_flag) << 8) | @backingInt(object.Layout.array);
+        return (low & mask) == want;
+    }
+
     pub inline fn isClass(self: Value) bool {
         return self.isHeapObject() and self.header().bits.layout == .class;
     }
@@ -350,6 +360,21 @@ pub const Value = enum(u64) {
     pub inline fn fromIntChecked(i: i64) ?Value {
         if (!fixnumFits(i)) return null;
         return fromInt(i);
+    }
+
+    /// A fixnum kept in its tagged `2*n + 1` bit pattern for direct signed arithmetic
+    /// and comparisons without untagging and retagging.
+    pub const TaggedInt = i64;
+
+    pub inline fn toTaggedInt(self: Value) TaggedInt {
+        std.debug.assert(self.isFixnum());
+        return @bitCast(self.raw());
+    }
+
+    pub inline fn fromTaggedInt(v: TaggedInt) Value {
+        const bits: u64 = @bitCast(v);
+        std.debug.assert(bits & FIXNUM_TAG != 0);
+        return @fromBackingInt(bits);
     }
 
     pub inline fn toInt(self: Value) i64 {

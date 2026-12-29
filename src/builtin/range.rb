@@ -270,13 +270,24 @@ class Range
     cover_value?(val)
   end
 
-  # @frozen
+  # Not locked: Active Support defines its own.
+  #: (?untyped) ?{ (untyped) -> untyped } -> untyped
+  def sum init = 0
+    first = self.begin
+    last = self.end
+    return super if block_given? || init.is_a?(Float) || !first.is_a?(Integer) || !last.is_a?(Integer)
+    last -= 1 if exclude_end?
+    return init if last < first
+    init + (last - first + 1) * (last + first) / 2
+  end
+
+  # @overridable
   #: (untyped) -> bool
   def === val
     cover_value?(val)
   end
 
-  # @frozen
+  # @overridable
   #: (untyped) -> bool
   def include? val
     b = self.begin

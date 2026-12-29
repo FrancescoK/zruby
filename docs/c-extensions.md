@@ -1,6 +1,6 @@
 # C Extension Support and Stable Handle Design
 
-> **Status: Experimental, landed on `main`.** Supports real C extensions compiled via `mkmf` / `extconf.rb` against ZRuby's headers (`zig-out/include/zruby-4.1.0`).
+> **Status: Experimental, landed on `main`.** Supports real C extensions compiled via `mkmf` / `extconf.rb` against ZRuby's headers (`zig-out/include/zruby-4.2.0`).
 
 ## Problem
 
@@ -90,7 +90,7 @@ On macOS (Darwin), dynamically loaded `.bundle` libraries resolve symbols agains
 
 1. **`-export_dynamic` alone is insufficient** on Darwin: ld64 dead-strips unused symbols (`-dead_strip`) from executables unless they are considered roots or explicitly marked.
 2. In `src/capi/c_bridge.c`, an array `zruby_keep_symbols` is marked `__attribute__((used))`. This sets `N_NO_DEAD_STRIP` on the symbol table entry, forcing the linker to retain all C API functions in the Mach-O export trie.
-3. C extensions are compiled against `zig-out/include/zruby-4.1.0` with `-bundle -undefined dynamic_lookup`.
+3. C extensions are compiled against `zig-out/include/zruby-4.2.0` with `-bundle -undefined dynamic_lookup`.
 
 ---
 

@@ -142,6 +142,79 @@ pub const Immediate = union(enum) {
 
 pub const CmpKind = enum { lt, lte, gt, gte };
 
+pub const BinOpKind = enum(u4) {
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    bitand,
+    bitor,
+    bitxor,
+    shl,
+    shr,
+    lt,
+    le,
+    gt,
+    ge,
+    eq,
+    neq,
+
+    pub fn fromName(name: []const u8) ?BinOpKind {
+        return switch (name.len) {
+            1 => switch (name[0]) {
+                '+' => .add,
+                '-' => .sub,
+                '*' => .mul,
+                '/' => .div,
+                '%' => .mod,
+                '&' => .bitand,
+                '|' => .bitor,
+                '^' => .bitxor,
+                '<' => .lt,
+                '>' => .gt,
+                else => null,
+            },
+            2 => if (std.mem.eql(u8, name, "<<"))
+                .shl
+            else if (std.mem.eql(u8, name, ">>"))
+                .shr
+            else if (std.mem.eql(u8, name, "<="))
+                .le
+            else if (std.mem.eql(u8, name, ">="))
+                .ge
+            else if (std.mem.eql(u8, name, "=="))
+                .eq
+            else if (std.mem.eql(u8, name, "!="))
+                .neq
+            else
+                null,
+            else => null,
+        };
+    }
+
+    pub fn methodName(self: BinOpKind) []const u8 {
+        return switch (self) {
+            .add => "+",
+            .sub => "-",
+            .mul => "*",
+            .div => "/",
+            .mod => "%",
+            .bitand => "&",
+            .bitor => "|",
+            .bitxor => "^",
+            .shl => "<<",
+            .shr => ">>",
+            .lt => "<",
+            .le => "<=",
+            .gt => ">",
+            .ge => ">=",
+            .eq => "==",
+            .neq => "!=",
+        };
+    }
+};
+
 pub const GlobalRead = struct { dst: Reg, name: []const u8 };
 
 pub const LirInsn = union(enum) {
@@ -185,6 +258,12 @@ pub const LirInsn = union(enum) {
     sub: struct { dst: Reg, lhs: Reg, rhs: Reg },
     mul: struct { dst: Reg, lhs: Reg, rhs: Reg },
     div: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    mod: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitand: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitor: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    bitxor: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    shl: struct { dst: Reg, lhs: Reg, rhs: Reg },
+    shr: struct { dst: Reg, lhs: Reg, rhs: Reg },
     satadd: struct { dst: Reg, src: Reg, imm: i16 },
     addi: struct { dst: Reg, src: Reg, imm: i16 },
     subi: struct { dst: Reg, src: Reg, imm: i16 },
@@ -229,10 +308,14 @@ pub const LirInsn = union(enum) {
     newrange: struct { dst: Reg, begin: Reg, end: Reg, exclude: bool },
     aset: Store,
     aget: struct { dst: Reg, recv: Reg, key: Reg },
+    ashl: struct { recv: Reg, value: Reg },
     hset: Store,
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
-    cget: Fetch,
+    cget: struct { dst: Reg, recv: Reg, key: Reg, saved: u16 = 0 },
+    cgeti: struct { dst: Reg, recv: Reg, imm: u8, saved: u16 = 0 },
+    binop: struct { dst: Reg, lhs: Reg, rhs: Reg, kind: BinOpKind, saved: u16 = 0 },
+    binopi: struct { dst: Reg, lhs: Reg, imm: u8, kind: BinOpKind, saved: u16 = 0 },
     alias: struct { cref: Reg, new_name: Reg, old_name: Reg, lock: function_mod.Lock = .none },
     strivar: struct { recv: Reg, name: []const u8, src: Reg },
     ldrivar: struct { dst: Reg, recv: Reg, name: []const u8 },
@@ -263,7 +346,7 @@ pub const LirInsn = union(enum) {
 
     pub fn savedMask(self: LirInsn) u16 {
         return switch (self) {
-            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget => |x| x.saved,
+            inline .call, .invokeblock, .invokebuiltin, .hget, .cset, .cget, .cgeti, .binop, .binopi => |x| x.saved,
             else => 0,
         };
     }
@@ -295,10 +378,32 @@ pub const LirInsn = union(enum) {
                 op.read(x.key);
                 op.writes(x.dst);
             },
-            .hget, .cget => |x| {
+            .ashl => |x| {
+                op.read(x.recv);
+                op.read(x.value);
+            },
+            .hget => |x| {
                 op.read(x.recv);
                 op.read(x.key);
                 op.writes(ret);
+            },
+            .cget => |x| {
+                op.read(x.recv);
+                op.read(x.key);
+                op.writes(x.dst);
+            },
+            .cgeti => |x| {
+                op.read(x.recv);
+                op.writes(x.dst);
+            },
+            .binop => |x| {
+                op.read(x.lhs);
+                op.read(x.rhs);
+                op.writes(x.dst);
+            },
+            .binopi => |x| {
+                op.read(x.lhs);
+                op.writes(x.dst);
             },
             .cset => |x| {
                 op.read(x.recv);
@@ -438,7 +543,7 @@ pub const LirInsn = union(enum) {
                 op.read(x.src);
                 op.writes(x.dst);
             },
-            inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div => |x| {
+            inline .eql, .gte, .gt, .lte, .lt, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
                 op.read(x.lhs);
                 op.read(x.rhs);
                 op.writes(x.dst);
@@ -547,6 +652,9 @@ pub const LirInsn = union(enum) {
             .hget,
             .cset,
             .cget,
+            .cgeti,
+            .binop,
+            .binopi,
             .defclass,
             .defsclass,
             .defmodule,
@@ -817,6 +925,7 @@ const LirAssembler = struct {
     stubs: []const Stub,
     children: []const *Function,
     save_sets: regalloc.SaveSets,
+    sealed: bool = true,
 
     fn childIndexOf(self: *const LirAssembler, f: *Function) !u16 {
         const i = std.mem.indexOfScalar(*Function, self.children, f) orelse
@@ -928,6 +1037,10 @@ const LirAssembler = struct {
                 .recv = try site.read(x.recv),
                 .key = try site.read(x.key),
             } }),
+            .ashl => |x| try self.append(mem, insn, .{ .ashl = .{
+                .recv = try site.read(x.recv),
+                .value = try site.read(x.value),
+            } }),
             .hset => |x| try self.append(mem, insn, .{ .hset = .{
                 .recv = try site.read(x.recv),
                 .key = try site.read(x.key),
@@ -945,12 +1058,15 @@ const LirAssembler = struct {
             },
             .cget => |x| {
                 const recv = try site.read(x.recv);
-                const key = try site.read(x.key);
-
                 const saved = self.save_sets.get(insn.resolve().id);
-                try self.emitPushRun(mem, saved);
-                try self.append(mem, insn, .{ .cget = .{ .recv = recv, .key = key, .saved = @intCast(saved) } });
-                try self.emitSavedResultTail(mem, insn, saved);
+                const dst = self.lazyDst(insn, saved);
+                if (immediate(u8, x.key)) |imm| {
+                    try self.append(mem, insn, .{ .cgeti = .{ .dst = dst, .recv = recv, .imm = imm, .saved = @intCast(saved) } });
+                } else {
+                    const key = try site.read(x.key);
+                    try self.append(mem, insn, .{ .cget = .{ .dst = dst, .recv = recv, .key = key, .saved = @intCast(saved) } });
+                }
+                try self.emitLazyResultTail(mem, insn, dst);
             },
             .cset => |x| {
                 const recv = try site.read(x.recv);
@@ -958,7 +1074,6 @@ const LirAssembler = struct {
                 const value = try site.read(x.value);
 
                 const saved = self.save_sets.get(insn.resolve().id);
-                try self.emitPushRun(mem, saved);
                 try self.append(mem, insn, .{ .cset = .{ .recv = recv, .key = key, .value = value, .saved = @intCast(saved) } });
                 try self.emitSavedResultTail(mem, insn, saved);
             },
@@ -1248,7 +1363,7 @@ const LirAssembler = struct {
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
             })),
-            inline .mul, .div => |x, tag| try self.append(mem, insn, @unionInit(LirInsn, @tagName(tag), .{
+            inline .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x, tag| try self.append(mem, insn, @unionInit(LirInsn, @tagName(tag), .{
                 .dst = site.write(insn),
                 .lhs = try site.read(x.lhs),
                 .rhs = try site.read(x.rhs),
@@ -1312,7 +1427,23 @@ const LirAssembler = struct {
             } }),
             .invokeblock => |x| try self.emitInvokeBlock(mem, insn, x),
             .invokebuiltin => |x| try self.emitInvokeBuiltin(mem, insn, x),
-            inline .call, .callself => |x| try self.emitCall(mem, insn, x),
+            .call => |x| {
+                if (if (self.sealed) callBinOpKind(x) else null) |kind| {
+                    const lhs = try site.read(x.recv);
+                    const saved = self.save_sets.get(insn.resolve().id);
+                    const dst = self.lazyDst(insn, saved);
+                    if (immediate(u8, x.params[0])) |imm| {
+                        try self.append(mem, insn, .{ .binopi = .{ .dst = dst, .lhs = lhs, .imm = imm, .kind = kind, .saved = @intCast(saved) } });
+                    } else {
+                        const rhs = try site.read(x.params[0]);
+                        try self.append(mem, insn, .{ .binop = .{ .dst = dst, .lhs = lhs, .rhs = rhs, .kind = kind, .saved = @intCast(saved) } });
+                    }
+                    try self.emitLazyResultTail(mem, insn, dst);
+                } else {
+                    try self.emitCall(mem, insn, x);
+                }
+            },
+            .callself => |x| try self.emitCall(mem, insn, x),
             .param_layout => try self.append(mem, insn, .{ .ldrlayout = .{
                 .dst = site.write(insn),
             } }),
@@ -1711,6 +1842,31 @@ const LirAssembler = struct {
         }
     }
 
+    fn lazyDst(out: *LirAssembler, insn: *Insn, saved: regalloc.RegSet) Reg {
+        if (!resultLive(out.layout.intervals, insn.resolve().id)) {
+            return if (saved & (@as(regalloc.RegSet, 1) << ret) != 0) ret_scratch else ret;
+        }
+        return switch (out.layout.homeOf(insn)) {
+            .reg => |dst| dst,
+            .slot => if (saved & (@as(regalloc.RegSet, 1) << ret) != 0) ret_scratch else ret,
+            .incoming => unreachable,
+        };
+    }
+
+    fn emitLazyResultTail(
+        out: *LirAssembler,
+        mem: std.mem.Allocator,
+        insn: *Insn,
+        dst: Reg,
+    ) !void {
+        if (!resultLive(out.layout.intervals, insn.resolve().id)) return;
+        switch (out.layout.homeOf(insn)) {
+            .reg => {},
+            .slot => |slot| try out.appendSpill(mem, .{ .strslot = .{ .slot = slot, .src = dst } }),
+            .incoming => unreachable,
+        }
+    }
+
     fn emitSavedResultTail(
         out: *LirAssembler,
         mem: std.mem.Allocator,
@@ -1834,13 +1990,15 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
         }
     }
 
+    const sealed = func.trusted or func.sealed;
     var out = LirAssembler.init(layout, frame, arena, stubs.items, save_sets, func.children);
+    out.sealed = sealed;
     defer out.deinit(mem);
     const est_insns = (func.insn_count -| 16) / 2;
     try out.insns.ensureTotalCapacity(mem, est_insns);
     try out.origins.ensureTotalCapacity(mem, est_insns);
     if (check) try out.symbols.ensureTotalCapacity(mem, est_insns);
-    const fusion = try Fusion.plan(arena, func.blocks, func.insn_count);
+    const fusion = try Fusion.plan(arena, func.blocks, func.insn_count, sealed);
 
     const ends = try mem.alloc(usize, func.blocks.len);
     defer mem.free(ends);
@@ -1905,6 +2063,8 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
         });
     }
 
+    try compactJumps(arena, &out, &catches);
+
     std.debug.assert(out.origins.items.len == out.insns.items.len);
 
     const insns = try out.insns.toOwnedSlice(mem);
@@ -1914,6 +2074,107 @@ fn resolveSSA(mem: std.mem.Allocator, func: *Function, built: Function.Intervals
     try verify(insns);
     if (check) try checkAllocation(mem, func, out.layout, frame, insns, out.symbols.items, catches.items);
     return .{ .insns = insns, .catches = catches.items, .origins = origins };
+}
+
+fn followJump(insns: []const LirInsn, start: Target) Target {
+    var pc = start;
+    var hops: usize = 0;
+    while (pc < insns.len and insns[pc] == .jump and hops < insns.len) : (hops += 1) {
+        const next = insns[pc].jump.target;
+        if (next == pc) break;
+        pc = next;
+    }
+    return pc;
+}
+
+fn catchHandlerAt(catches: []const CatchEntry, pc: usize) ?u20 {
+    for (catches) |c| {
+        if (pc >= c.start_pc and pc < c.end_pc) return c.handler_pc;
+    }
+    return null;
+}
+
+/// Thread branch targets through `.jump` chains and drop fallthrough `.jump`s
+/// that don't cross a catch-table boundary.
+fn compactJumps(arena: std.mem.Allocator, out: *LirAssembler, catches: *std.ArrayList(CatchEntry)) !void {
+    const insns = out.insns.items;
+    const n = insns.len;
+    if (n <= 1) return;
+
+    for (insns) |*insn| {
+        switch (insn.*) {
+            .jump => |*x| x.target = followJump(insns, x.target),
+            inline .brif, .brcmp, .brcmpi => |*x| {
+                x.truthy = followJump(insns, x.truthy);
+                x.falsy = followJump(insns, x.falsy);
+            },
+            else => {},
+        }
+    }
+
+    const drop = try arena.alloc(bool, n);
+    @memset(drop, false);
+    var next_kept: usize = n;
+    var i: usize = n;
+    var any_dropped = false;
+    while (i > 0) {
+        i -= 1;
+        if (insns[i] == .jump and next_kept < n) {
+            const target = insns[i].jump.target;
+            const redundant = target == next_kept or
+                (insns[next_kept] == .jump and insns[next_kept].jump.target == target);
+            if (redundant and catchHandlerAt(catches.items, i) == catchHandlerAt(catches.items, next_kept)) {
+                drop[i] = true;
+                any_dropped = true;
+                continue;
+            }
+        }
+        next_kept = i;
+    }
+    if (!any_dropped) return;
+
+    const remap = try arena.alloc(Target, n + 1);
+    var write: usize = 0;
+    for (0..n) |pc| {
+        remap[pc] = @intCast(write);
+        if (drop[pc]) continue;
+        if (write != pc) {
+            insns[write] = insns[pc];
+            out.origins.items[write] = out.origins.items[pc];
+            if (check) out.symbols.items[write] = out.symbols.items[pc];
+        }
+        write += 1;
+    }
+    remap[n] = @intCast(write);
+    out.insns.shrinkRetainingCapacity(write);
+    out.origins.shrinkRetainingCapacity(write);
+    if (check) out.symbols.shrinkRetainingCapacity(write);
+
+    for (out.insns.items) |*insn| {
+        switch (insn.*) {
+            .jump => |*x| x.target = remap[x.target],
+            inline .brif, .brcmp, .brcmpi => |*x| {
+                x.truthy = remap[x.truthy];
+                x.falsy = remap[x.falsy];
+            },
+            else => {},
+        }
+    }
+
+    var cw: usize = 0;
+    for (catches.items) |row| {
+        const s: u20 = @intCast(remap[row.start_pc]);
+        const e: u20 = @intCast(remap[row.end_pc]);
+        if (s == e) continue;
+        catches.items[cw] = .{
+            .start_pc = s,
+            .end_pc = e,
+            .handler_pc = @intCast(remap[row.handler_pc]),
+            .kind = row.kind,
+        };
+        cw += 1;
+    }
+    catches.shrinkRetainingCapacity(cw);
 }
 
 const Move = struct {
@@ -2014,12 +2275,31 @@ fn immediate(comptime T: type, op: *Insn) ?T {
     return std.math.cast(T, @as(i64, @bitCast(def.data.loadi.val)));
 }
 
+fn callBinOpKind(x: anytype) ?BinOpKind {
+    if (x.params.len != 1 or x.block != null or x.flags.self_call or
+        x.flags.super or x.flags.has_splat or x.flags.has_forward or
+        x.flags.has_kwsplat or x.flags.kw_names.len != 0 or
+        x.flags.final != null or
+        x.flags.dispatch or x.flags.vcall) return null;
+    const kind = BinOpKind.fromName(x.name) orelse return null;
+    if (x.flags.static) |cls| {
+        const is_float_op = switch (kind) {
+            .add, .sub, .mul, .div, .lt, .le, .gt, .ge, .eq, .neq => true,
+            else => false,
+        };
+        if (!std.mem.eql(u8, cls, "Integer") and
+            !((kind == .shl or kind == .add) and std.mem.eql(u8, cls, "Array")) and
+            !(is_float_op and std.mem.eql(u8, cls, "Float"))) return null;
+    }
+    return kind;
+}
+
 const Fusion = struct {
     uses: []u8 = &.{},
     imm_uses: []u8 = &.{},
     branches: std.DynamicBitSetUnmanaged = .{},
 
-    fn plan(arena: std.mem.Allocator, blocks: []const *BasicBlock, insn_count: usize) !Fusion {
+    fn plan(arena: std.mem.Allocator, blocks: []const *BasicBlock, insn_count: usize, sealed: bool) !Fusion {
         var out: Fusion = .{
             .uses = try arena.alloc(u8, insn_count),
             .imm_uses = try arena.alloc(u8, insn_count),
@@ -2044,6 +2324,8 @@ const Fusion = struct {
                 defer prev = insn;
                 switch (insn.data) {
                     .add, .sub => |x| out.immediateUse(i16, x.rhs),
+                    .cget => |x| out.immediateUse(u8, x.key),
+                    .call => |x| if (sealed and callBinOpKind(x) != null) out.immediateUse(u8, x.params[0]),
                     .cond => |x| {
                         const p = prev orelse continue;
                         if (!p.isComparison() or x.condition.resolve() != p or out.uses[p.id] != 1) continue;
@@ -2121,6 +2403,7 @@ fn verify(insns: []const LirInsn) !void {
                 if (arg_depth < x.count + 1) return error.DropWithoutPush;
                 arg_depth -= x.count + 1;
             },
+            .binop, .binopi, .cget, .cgeti, .cset => {},
             else => if (insn.savedMask() != 0) try popSurvivors(&pushed, insn.savedMask(), arg_depth),
         }
     }
@@ -2445,6 +2728,12 @@ const Checker = struct {
                         if (stack.items.len < x.count + 1) return error.DropWithoutPush;
                         stack.items.len -= x.count + 1;
                     },
+                    .binop, .binopi, .cget, .cgeti, .cset => {
+                        const lost = insn.clobbered() & ~insn.savedMask();
+                        for (regs, 0..) |*r, i| {
+                            if ((lost >> @intCast(i)) & 1 != 0) r.* = .unknown;
+                        }
+                    },
                     else => {
                         const lost = insn.clobbered();
                         for (regs, 0..) |*r, i| {
@@ -2453,10 +2742,14 @@ const Checker = struct {
                     },
                 }
 
-                if (op.write) |w| regs[w.reg] = self.sym(w.orig);
-                if (insn.savedMask() != 0) {
-                    if (insn.savedMask() & (1 << ret) != 0) regs[ret_scratch] = regs[ret];
-                    try popRegs(stack, regs, insn.savedMask());
+                if (insn == .binop or insn == .binopi or insn == .cget or insn == .cgeti or insn == .cset) {
+                    if (op.write) |w| regs[w.reg] = self.sym(w.orig);
+                } else {
+                    if (op.write) |w| regs[w.reg] = self.sym(w.orig);
+                    if (insn.savedMask() != 0) {
+                        if (insn.savedMask() & (1 << ret) != 0) regs[ret_scratch] = regs[ret];
+                        try popRegs(stack, regs, insn.savedMask());
+                    }
                 }
             },
         }
@@ -2910,7 +3203,7 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             try writeReg(x.src, w);
         },
-        inline .add, .sub, .mul, .div => |x| {
+        inline .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |x| {
             try writeReg(x.dst, w);
             try w.print(", ", .{});
             try writeReg(x.lhs, w);
@@ -3066,6 +3359,11 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try writeReg(x.src, w);
             try w.print(" (\"{s}\")", .{x.name});
         },
+        .ashl => |x| {
+            try writeReg(x.recv, w);
+            try w.print(", ", .{});
+            try writeReg(x.value, w);
+        },
         .aset, .hset => |x| {
             try writeReg(x.recv, w);
             try w.print(", ", .{});
@@ -3080,10 +3378,38 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
             try w.print(", ", .{});
             try writeReg(x.key, w);
         },
-        .hget, .cget => |x| {
+        .hget => |x| {
             try writeReg(x.recv, w);
             try w.print(", ", .{});
             try writeReg(x.key, w);
+        },
+        .cget => |x| {
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.recv, w);
+            try w.print(", ", .{});
+            try writeReg(x.key, w);
+        },
+        .cgeti => |x| {
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.recv, w);
+            try w.print(", {d}", .{x.imm});
+        },
+        .binop => |x| {
+            try w.print("{s}, ", .{x.kind.methodName()});
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.lhs, w);
+            try w.print(", ", .{});
+            try writeReg(x.rhs, w);
+        },
+        .binopi => |x| {
+            try w.print("{s}, ", .{x.kind.methodName()});
+            try writeReg(x.dst, w);
+            try w.print(", ", .{});
+            try writeReg(x.lhs, w);
+            try w.print(", {d}", .{x.imm});
         },
         .cset => |x| {
             try writeReg(x.recv, w);
@@ -3794,7 +4120,7 @@ test "dump renders scratch registers, register sets, and branch targets" {
     const cfg = try function_mod.compileScope(allocator, "test",
         \\ a = 1
         \\ b = 2
-        \\ while a > 0
+        \\ while a.gt?(0)
         \\   t = a
         \\   a = b
         \\   b = t
@@ -3912,10 +4238,10 @@ test "a spilled call result is stored from ret_scratch once the call restores ov
 
     var with_pops: usize = 0;
     for (insns, 0..) |insn, i| {
-        if (insn != .call or i + 1 == insns.len) continue;
+        if ((insn != .call and insn != .binop and insn != .binopi) or i + 1 == insns.len) continue;
         const next = insns[i + 1];
         if (next != .strslot) continue;
-        if (insn.call.saved & (1 << ret) != 0) {
+        if (insn.savedMask() & (1 << ret) != 0) {
             try std.testing.expectEqual(ret_scratch, next.strslot.src);
             with_pops += 1;
         } else {

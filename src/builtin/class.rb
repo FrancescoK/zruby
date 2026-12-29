@@ -26,7 +26,6 @@ class Class
     Primitive.rb_class_superclass(self)
   end
 
-  # @frozen
   #: () -> Array[Class]
   def subclasses
     Primitive.rb_class_subclasses(self)

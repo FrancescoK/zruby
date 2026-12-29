@@ -1,2 +1,1 @@
-fails:Module#include detects cyclic includes
 fails:Module#include doesn't accept no-arguments

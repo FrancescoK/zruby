@@ -2,8 +2,8 @@
 
 module GC
   # @frozen
-  #: () -> nil
-  def self.start
+  #: (?full_mark: untyped, ?immediate_mark: untyped, ?immediate_sweep: untyped, ?global: untyped) -> nil
+  def self.start full_mark: true, immediate_mark: true, immediate_sweep: true, global: true
     Primitive.rb_gc_start
   end
 

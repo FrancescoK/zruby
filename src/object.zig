@@ -38,6 +38,9 @@ const RBlock = @import("method.zig").RBlock;
 const RISeq = @import("iseq.zig").RISeq;
 const RCallInfo = @import("iseq.zig").RCallInfo;
 const RIvarCacheTable = @import("iseq.zig").RIvarCacheTable;
+const RMethodCacheTable = @import("iseq.zig").RMethodCacheTable;
+const RMethodCacheEntry = @import("iseq.zig").RMethodCacheEntry;
+const RConstCacheEntry = @import("iseq.zig").RConstCacheEntry;
 const RException = @import("exception.zig").RException;
 const RData = @import("data.zig").RData;
 const RStruct = @import("struct.zig").RStruct;
@@ -71,6 +74,9 @@ pub const Layout = enum(u8) {
     iseq,
     call_info,
     ivar_cache_table,
+    method_cache_table,
+    method_cache_entry,
+    const_cache_entry,
     cref,
     block,
     object,
@@ -430,7 +436,8 @@ pub const ObjectHeader = extern struct {
     pub const Bits = bitpack struct(u64) {
         layout: Layout,
         /// Bit 0 `hash_from_address`, bit 1 `has_hash_field` (see `identityHash`), bit 2
-        /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`.
+        /// `shareable_flag`, bit 3 `fstring_flag`, bit 4 `has_finalizer_flag`, bit 5
+        /// `exact_builtin_flag`.
         flags: u8 = 0,
         payload: Payload = .{ .raw = 0 },
         shape: ShapeWord = .{ .id = .root, .layout = .none },
@@ -459,6 +466,7 @@ pub const ObjectHeader = extern struct {
     }
 
     pub fn setClass(self: *ObjectHeader, heap: *Heap, klass: Value) void {
+        _ = @atomicRmw(u8, flagsByte(Value.fromHeapPtr(self)), .And, ~exact_builtin_flag, .release);
         heap.publishRef(Value.fromHeapPtr(self), &self.class, klass);
     }
 
@@ -495,16 +503,34 @@ pub const ObjectHeader = extern struct {
     }
 
     pub fn fieldsBase(self: *ObjectHeader) []Value {
-        return switch (self.shape().layout) {
-            .embedded => self.fieldSlots(),
+        return self.fieldsBaseWith(self.shape());
+    }
+
+    pub inline fn fieldsBaseWith(self: *ObjectHeader, word: ShapeWord) []Value {
+        return switch (word.layout) {
+            .embedded => blk: {
+                const base: [*]u8 = @ptrCast(self);
+                const items: [*]Value = @ptrCast(@alignCast(base + @sizeOf(ObjectHeader)));
+                break :blk items[0..word.capacity];
+            },
             .spilled => self.spilledFields().cast(RFields).slots(),
+            .side_table, .none => unreachable,
+        };
+    }
+
+    pub inline fn fieldsOwnerWith(self: *ObjectHeader, word: ShapeWord) Value {
+        return switch (word.layout) {
+            .embedded => Value.fromHeapPtr(self),
+            .spilled => self.spilledFields(),
             .side_table, .none => unreachable,
         };
     }
 
     /// Its owner replaces the `RFields` with `publishRef` when it grows.
     fn spilledFields(self: *ObjectHeader) Value {
-        return @atomicLoad(Value, &self.fieldSlots()[0], .acquire);
+        const base: [*]u8 = @ptrCast(self);
+        const items: [*]Value = @ptrCast(@alignCast(base + @sizeOf(ObjectHeader)));
+        return @atomicLoad(Value, &items[0], .acquire);
     }
 
     /// Whether this object was bound with type arguments.
@@ -1331,9 +1357,9 @@ pub const RObject = struct {
         try rt.defineFrozenMethod(rt.mKernel, "hash", objHash);
         try rt.defineFrozenMethod(rt.mKernel, "object_id", objObjectId);
         try rt.defineFrozenMethod(rt.mKernel, "eql?", objEqual);
-        try rt.defineFinalMethod(rt.mKernel, "is_a?", objIsA);
+        try rt.defineFrozenMethod(rt.mKernel, "is_a?", objIsA);
         // Defined again rather than aliased, so `Method#inspect` doesn't show it as an alias.
-        try rt.defineFinalMethod(rt.mKernel, "kind_of?", objIsA);
+        try rt.defineFrozenMethod(rt.mKernel, "kind_of?", objIsA);
         try rt.defineFrozenMethod(rt.mKernel, "frozen?", objFrozenP);
         try rt.defineFrozenMethod(rt.mKernel, "freeze", objFreeze);
         try rt.defineFrozenMethod(rt.mKernel, "respond_to?", objRespondToRuby);
@@ -1524,6 +1550,8 @@ const shareable_flag: u8 = 1 << 2;
 const fstring_flag: u8 = 1 << 3;
 /// Set while the object has at least one finalizer registered (CRuby's `FL_FINALIZE`).
 const has_finalizer_flag: u8 = 1 << 4;
+/// Set on direct builtin instances (e.g. `Array`) when `!rt.relaxed`, cleared by `setClass`.
+pub const exact_builtin_flag: u8 = 1 << 5;
 
 /// Its own byte, so setting a flag can't clobber a shape another Ractor is storing.
 fn flagsByte(v: Value) *u8 {
@@ -1733,6 +1761,9 @@ fn baseSizeOf(v: Value) usize {
         ),
         .call_info => RCallInfo.cellSize(v.cast(RCallInfo).kw_len),
         .ivar_cache_table => RIvarCacheTable.cellSize(v.cast(RIvarCacheTable).len),
+        .method_cache_table => RMethodCacheTable.cellSize(v.cast(RMethodCacheTable).len),
+        .method_cache_entry => @sizeOf(RMethodCacheEntry),
+        .const_cache_entry => @sizeOf(RConstCacheEntry),
         // The hash handle is fixed-size; its entries/bins live in the store below.
         .hash => comptime blk: {
             // Every table with this layout answers to the one size.
@@ -2007,8 +2038,31 @@ fn forEachReferenceEx(
             if (iseq.call_infos.isHeapObject()) visit(ctx, &iseq.call_infos);
             if (iseq.kw_names.isHeapObject()) visit(ctx, &iseq.kw_names);
             if (iseq.ivar_caches.isHeapObject()) visit(ctx, &iseq.ivar_caches);
+            if (iseq.method_caches.isHeapObject()) visit(ctx, &iseq.method_caches);
+            if (iseq.const_caches.isHeapObject()) visit(ctx, &iseq.const_caches);
         },
         .call_info, .ivar_cache_table => {},
+        .method_cache_table => {
+            const tbl = v.cast(RMethodCacheTable);
+            for (tbl.hotSlots()) |*s| {
+                if (s.entry.isHeapObject()) visit(ctx, &s.entry);
+            }
+            for (tbl.coldSlots()) |*p| {
+                for (&p.entries) |*e| {
+                    if (e.isHeapObject()) visit(ctx, e);
+                }
+            }
+        },
+        .const_cache_entry => {
+            const e = v.cast(RConstCacheEntry);
+            if (e.owner.isHeapObject()) visit(ctx, &e.owner);
+            if (e.target.isHeapObject()) visit(ctx, &e.target);
+        },
+        .method_cache_entry => {
+            const e = v.cast(RMethodCacheEntry);
+            if (e.recv_class.isHeapObject()) visit(ctx, &e.recv_class);
+            if (e.target.isHeapObject()) visit(ctx, &e.target);
+        },
     }
 }
 
@@ -2066,7 +2120,7 @@ pub fn forEachWeakReference(
 
 pub fn finalize(v: Value) void {
     switch (v.header().bits.layout) {
-        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
+        .string, .array, .range, .array_buffer, .class, .module, .iclass, .id_table, .hash, .set, .st_hash, .method, .method_def, .bound_method, .iseq, .call_info, .ivar_cache_table, .method_cache_table, .method_cache_entry, .const_cache_entry, .cref, .block, .object, .fields, .exception, .match_data, .thread, .bignum, .weak_list, .fstring_table, .weak_map_table, .weak_map, .float, .struct_, .ivar_type, .method_type, .ractor, .port => {},
         .fiber => RFiber.finalize(v),
         .io => io.finalizeIO(v),
         .regexp => RRegexp.finalize(v),
@@ -2109,16 +2163,16 @@ test "Object#hash answers a Fixnum, the same one every time, and differs per obj
     const out = (try vm.evalString(mem,
         \\a = Object.new
         \\b = Object.new
-        \\[a.hash, a.hash, b.hash]
+        \\[a.hash, b.hash, a.hash]
     )).cast(RArray);
 
     // A Fixnum, not a raw u64: `hash` is Ruby-visible and has to answer an Integer.
     try testing.expect((try out.get(0)).isFixnum());
-    try testing.expectEqual(try out.get(0), try out.get(1));
+    try testing.expectEqual(try out.get(0), try out.get(2));
 
     // Two objects that are alike in every visible way still hash apart — this is
     // identity, which is what `Object#hash` is for.
-    try testing.expect((try out.get(0)) != try out.get(2));
+    try testing.expect((try out.get(0)) != try out.get(1));
 }
 
 test "the hash salt is seeded from the OS, not left at zero" {

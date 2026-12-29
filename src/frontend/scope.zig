@@ -14,6 +14,7 @@ const source = @import("../source.zig");
 const objm = @import("../object.zig");
 const Layout = objm.Layout;
 const TypeSet = objm.TypeSet;
+const MethodSite = @import("../coverage.zig").MethodSite;
 const Atom = objm.Atom;
 const assert = @import("std").debug.assert;
 const rbs = @import("rbs.zig");
@@ -149,6 +150,8 @@ pub const Scope = struct {
     block_level: u8 = 0,
     /// The atoms the entry guard on `self` asserts. See `Function.self_types`.
     self_types: TypeSet = .bottom,
+    /// See `RISeq.method_site`.
+    method_site: ?*const MethodSite = null,
     self_guard: ?TypeSet = null,
     exact_self_guards: std.ArrayList(*Insn) = .empty,
     /// The return type a user method declares, checked wherever it returns. With
@@ -500,6 +503,7 @@ pub const Scope = struct {
         cfg_ptr.origins = self.origins;
         cfg_ptr.kw_names = self.kw_names;
         cfg_ptr.self_types = self.self_types;
+        cfg_ptr.method_site = self.method_site;
         cfg_ptr.lock = self.lock;
         cfg_ptr.locals_escape = self.locals_escape;
         if (self.backrefAt()) |at| {
@@ -958,6 +962,10 @@ pub const Scope = struct {
 
     pub fn pushAget(self: *Scope, obj: *Insn, key: *Insn) !*Insn {
         return try self.pushInsn(.{ .aget = .{ .recv = obj, .key = key } });
+    }
+
+    pub fn pushAshl(self: *Scope, obj: *Insn, value: *Insn) !void {
+        _ = try self.pushInsn(.{ .ashl = .{ .recv = obj, .value = value } });
     }
 
     pub fn pushHset(self: *Scope, obj: *Insn, key: *Insn, value: *Insn) !void {

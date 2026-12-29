@@ -13,6 +13,7 @@ const source = @import("../source.zig");
 const heap_ssa = @import("heap_ssa.zig");
 const type_lattice = @import("type_lattice.zig");
 const TypeSet = type_lattice.TypeSet;
+const MethodSite = @import("../coverage.zig").MethodSite;
 const dominators = @import("dominators.zig");
 const primitive = @import("../primitive.zig");
 const Value = @import("../value.zig").Value;
@@ -295,6 +296,8 @@ pub const Function = struct {
     /// What the entry guard on `self` says, kept for the ISeq: guards are dropped
     /// before lowering.
     self_types: TypeSet = .bottom,
+    /// See `RISeq.method_site`.
+    method_site: ?*const MethodSite = null,
     /// What `self` is known to be: the type of a call's absent receiver.
     self_guard: TypeSet = .top,
     /// This method's declared keyword-parameter names, sorted by name. Borrowed from
@@ -482,6 +485,18 @@ pub const Function = struct {
         // via `target.name`.
         for (rpo_blocks, 0..) |b, i| b.name = i;
 
+        // `brif` tests truthiness itself, so a `tst` feeding only a `cond` is redundant.
+        for (rpo_blocks) |bb| {
+            const term = bb.finishInsn() orelse continue;
+            if (term.data == .cond) {
+                const cond = term.data.cond.condition.resolve();
+                if (cond.data == .tst) {
+                    term.data.cond.condition = cond.data.tst.in.resolve();
+                    changed = true;
+                }
+            }
+        }
+
         var marked = try BitMap.initEmpty(mem, insn_count);
         defer marked.deinit(mem);
 
@@ -571,7 +586,7 @@ pub const Function = struct {
                 // A block that jumps to itself is an empty infinite loop
                 // (`while true; end`) — it can't be spliced into its own
                 // predecessors, so leave it intact rather than thread it.
-                if (b.isEmpty() and !b.entry and b != target and canThreadEmptyBlock(b, target)) {
+                if (b.isEmpty() and !b.entry and !b.landing_pad and b != target and canThreadEmptyBlock(b, target)) {
                     const preds = b.predecessors.items;
                     const idx = target.predIndexOf(b);
 
@@ -601,7 +616,7 @@ pub const Function = struct {
                 // Only when both are protected by the same handler: the merged
                 // block gets one catch-table row, so combining across a region
                 // boundary would move code into or out of a `begin`.
-                if (b != target and target.predecessors.items.len == 1 and b.handler == target.handler) {
+                if (b != target and !target.entry and !target.landing_pad and target.predecessors.items.len == 1 and b.handler == target.handler) {
                     b.merge(mem, target);
                     removed.set(target.name);
                     changed = true;
@@ -757,6 +772,7 @@ pub const Function = struct {
 
             const changed = try cleanPass(mem, rpo, insn_count, false);
             if (!changed and forwarded == 0 and deduped == 0 and stores_removed == 0 and folded == 0 and mem_stores_removed == 0) {
+                if (try sinkEntryLoads(mem, rpo)) try log.record("sink entry loads", rpo);
                 if (std.debug.runtime_safety) assertNoEmptyPhis(rpo);
                 return current;
             }
@@ -766,6 +782,82 @@ pub const Function = struct {
             // The clean can free blocks, so it's recorded from the new order.
             if (changed) try log.record("clean", current.numbered.blocks);
         }
+    }
+
+    /// Sink frame-invariant entry loads (`loadcref`, `loadself`, `loadfrozencore`,
+    /// `loadrootcbase`) into a single non-loop basic block when all their uses live
+    /// there, keeping hot paths free of cold-branch setup and live registers.
+    fn sinkEntryLoads(mem: std.mem.Allocator, rpo: []const *BasicBlock) !bool {
+        if (rpo.len <= 1) return false;
+        const entry = rpo[0];
+
+        var candidates: std.ArrayList(*Insn) = .empty;
+        defer candidates.deinit(mem);
+        var entry_it = entry.instructionIter(.{});
+        while (entry_it.next()) |insn| switch (insn.data) {
+            .loadcref, .loadself, .loadfrozencore, .loadrootcbase => try candidates.append(mem, insn),
+            else => {},
+        };
+        if (candidates.items.len == 0) return false;
+
+        // Track each candidate's single use block: null = unseen, `entry` = disqualified.
+        const use_blocks = try mem.alloc(?*BasicBlock, candidates.items.len);
+        defer mem.free(use_blocks);
+        @memset(use_blocks, null);
+
+        for (rpo) |b| {
+            var it = b.instructionIter(.{});
+            while (it.next()) |insn| {
+                const is_phi = insn.data == .phi;
+                var inputs = insn.data.inputIter();
+                while (inputs.next()) |raw| {
+                    const op = raw.resolve();
+                    for (candidates.items, 0..) |cand, i| {
+                        if (op != cand) continue;
+                        if (is_phi or b == entry) {
+                            use_blocks[i] = entry;
+                        } else if (use_blocks[i] == null) {
+                            use_blocks[i] = b;
+                        } else if (use_blocks[i] != b) {
+                            use_blocks[i] = entry;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Conservative in-loop check: any block inside a back-edge span [header, latch] in RPO.
+        var in_loop = try std.DynamicBitSetUnmanaged.initEmpty(mem, rpo.len);
+        defer in_loop.deinit(mem);
+        for (rpo) |b| {
+            for (b.predecessors.items) |p| {
+                if (p.name >= b.name) {
+                    var k = b.name;
+                    while (k <= p.name) : (k += 1) in_loop.set(k);
+                }
+            }
+        }
+
+        var sunk = false;
+        for (candidates.items, use_blocks) |cand, maybe_target| {
+            const target = maybe_target orelse continue;
+            if (target == entry or in_loop.isSet(target.name)) continue;
+
+            // Place right after any leading phis in `target`.
+            var first_non_phi: ?*Insn = null;
+            var tit = target.instructionIter(.{});
+            while (tit.next()) |insn| {
+                if (insn.data != .phi) {
+                    first_non_phi = insn;
+                    break;
+                }
+            }
+            const anchor = first_non_phi orelse continue;
+            entry.insns.remove(&cand.node);
+            target.insns.insertBefore(&anchor.node, &cand.node);
+            sunk = true;
+        }
+        return sunk;
     }
 
     pub fn init(
@@ -1595,7 +1687,7 @@ pub const Function = struct {
                     },
                     inline .call, .callself => |c| if (c.flags.super or c.flags.has_forward) return false,
                     // Frame reads the splice replaces, and ordinary instructions.
-                    .alen, .aset, .aget, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
+                    .alen, .aset, .aget, .ashl, .hset, .hget, .cset, .cget, .eql, .checkblock, .blockself, .invokeblock, .invokebuiltin, .allocate, .add, .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr, .saturating_add, .fixsign, .getparam, .get_ep, .getlocal, .setlocal, .get_global, .set_global, .getiv, .setiv, .getselfiv, .setselfiv, .setclassiv, .get_constant, .set_constant, .loadi, .loadfloat, .loadstr, .loadbig, .loadencoding, .loadregexp, .loadarray, .loadrange, .toregexp, .dup, .anytostring, .concatstring, .loadsym, .loadnil, .loadtrue, .loadfalse, .loadfrozencore, .loadrootcbase, .loadcref, .loadself, .loadblock, .block_given, .new_hash, .new_array, .newrange, .phi, .tst, .istype, .isbuiltin, .bindtype, .guardtype, .demote, .checktype, .checkcmp, .checkenc, .checkdecl, .getboundtype, .getselfboundtype, .gte, .gt, .lte, .lt, .not, .intern, .jump, .cond, .getclassiv => {},
                 }
             }
         }
@@ -2130,18 +2222,18 @@ test "build intervals" {
     // r10: def → live through the loop → last use in exit (a + acc). With
     // fixpoint seeding, `a` is live-in to every loop block, so the per-block
     // ranges abut and merge into one contiguous range (no seam).
-    try expectRanges(intervals, f.a, &.{.{ .from = 18, .to = 52 }});
+    try expectRanges(intervals, f.a, &.{.{ .from = 18, .to = 50 }});
     // r11: def → dies on the entry→header edge (acc phi seed).
     try expectRanges(intervals, f.b, &.{.{ .from = 20, .to = 26 }});
-    // r12: header phi, last body use at 42, dead through the body tail, revived at
-    // the exit use (52) — the one value with a real lifetime hole [42, 50).
-    try expectRanges(intervals, f.acc, &.{ .{ .from = 26, .to = 42 }, .{ .from = 50, .to = 52 } });
+    // r12: header phi, last body use at 40, dead through the body tail, revived at
+    // the exit use (50) — the one value with a real lifetime hole [40, 48).
+    try expectRanges(intervals, f.acc, &.{ .{ .from = 26, .to = 40 }, .{ .from = 48, .to = 50 } });
     // r13: header phi → last body use (n - 1); no post-loop use, so no hole.
-    try expectRanges(intervals, f.n, &.{.{ .from = 26, .to = 46 }});
+    try expectRanges(intervals, f.n, &.{.{ .from = 26, .to = 44 }});
     // r14: body def → back edge (body.to).
-    try expectRanges(intervals, f.acc_next, &.{.{ .from = 42, .to = 50 }});
+    try expectRanges(intervals, f.acc_next, &.{.{ .from = 40, .to = 48 }});
     // r15: body def → back edge (body.to).
-    try expectRanges(intervals, f.n_next, &.{.{ .from = 46, .to = 50 }});
+    try expectRanges(intervals, f.n_next, &.{.{ .from = 44, .to = 48 }});
 }
 
 test "build intervals records use positions" {
@@ -2162,19 +2254,19 @@ test "build intervals records use positions" {
         }
     }.u;
 
-    // r10: written by getparam at 18, read by `a + acc` at 52.
-    try expectUses(intervals, f.a, &.{ 18, 52 });
+    // r10: written by getparam at 18, read by `a + acc` at 50.
+    try expectUses(intervals, f.a, &.{ 18, 50 });
     // r11: written at 20, and thereafter only feeds the `n` phi. Phi inputs get
     // no use position, so 20 is the whole list even though the interval runs to 26.
     try expectUses(intervals, f.b, &.{20});
     // r12: header phi, so no write position — read in the body (`acc * n`) and
     // again in the exit (`a + acc`). The gap between them is the lifetime hole.
-    try expectUses(intervals, f.acc, &.{ 42, 52 });
+    try expectUses(intervals, f.acc, &.{ 40, 50 });
     // r13: header phi, read by the loop condition and twice in the body.
-    try expectUses(intervals, f.n, &.{ 34, 42, 46 });
+    try expectUses(intervals, f.n, &.{ 34, 40, 44 });
     // r14/r15: written in the body, then only feed back-edge phis.
-    try expectUses(intervals, f.acc_next, &.{42});
-    try expectUses(intervals, f.n_next, &.{46});
+    try expectUses(intervals, f.acc_next, &.{40});
+    try expectUses(intervals, f.n_next, &.{44});
 
     // Ascending after the flip, and Figure 5's two accessors agree with the list.
     for (intervals) |*iv| {
@@ -2194,9 +2286,9 @@ test "build intervals records use positions" {
     }
 
     // r13's uses straddle r12's hole, so this walks past the first entry.
-    try std.testing.expectEqual(42, intervals[f.n.resolve().id].nextUseAfter(35));
+    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(35));
     // A use sitting exactly on the query position counts as "next".
-    try std.testing.expectEqual(42, intervals[f.n.resolve().id].nextUseAfter(42));
+    try std.testing.expectEqual(40, intervals[f.n.resolve().id].nextUseAfter(40));
 }
 
 test "loop header detection and loopEnd (Wimmer CFG)" {
@@ -4020,55 +4112,23 @@ test "is_a? is left alone in untrusted code" {
     try std.testing.expectEqual(1, countInsnsOf(body, .call));
 }
 
-test "is_a?(::C) narrows a union in sealed code, but not a bare C or a receiver that may be a BasicObject" {
+test "is_a?(::C) stays a call in sealed code, where a subclass may override it" {
     const allocator = std.testing.allocator;
 
-    // `Kernel#is_a?` is final when sealed, so the String-or-Integer union folds to an
-    // `istype` and the else arm sees only the Integer: `abs` and `to_s` bind to it.
-    const union_ = try compileSealedScope(allocator, "<test>",
+    const cfg = try compileSealedScope(allocator, "<test>",
         \\ #: (String|Integer) -> String
         \\ def f(x)
-        \\   if x.is_a?(::String) then x else x.abs.to_s end
+        \\   if x.is_a?(::String) then x else x.to_s end
         \\ end
     );
-    defer union_.deinit();
-    const body = union_.children[0];
-    try std.testing.expectEqual(1, countInsnsOf(body, .istype));
-    var bound: usize = 0;
-    for (body.blockList()) |b| {
-        var iter = b.instructionIter(.{});
-        while (iter.next()) |insn| {
-            if (insn.data != .call) continue;
-            try std.testing.expectEqualStrings("Integer", insn.data.call.flags.static.?);
-            bound += 1;
-        }
-    }
-    try std.testing.expectEqual(2, bound);
-
-    // A BasicObject has no `is_a?`, so the call has to stay and raise.
-    const unknown = try compileSealedScope(allocator, "<test>",
-        \\ def f(x)
-        \\   x.is_a?(::Array)
-        \\ end
-    );
-    defer unknown.deinit();
-    try std.testing.expectEqual(0, countInsnsOf(unknown.children[0], .istype));
-
-    // A bare name could be the program's own `String`, nested where the call is.
-    const bare = try compileSealedScope(allocator, "<test>",
-        \\ #: (String|Integer) -> bool
-        \\ def f(x)
-        \\   x.is_a?(String)
-        \\ end
-    );
-    defer bare.deinit();
-    try std.testing.expectEqual(0, countInsnsOf(bare.children[0], .istype));
+    defer cfg.deinit();
+    try std.testing.expectEqual(0, countInsnsOf(cfg.children[0], .istype));
 }
 
 test "::C === x narrows x in sealed code, in a case too" {
     const allocator = std.testing.allocator;
 
-    // `Module#===` is final when sealed, so the test is an `istype` on the argument,
+    // `String.===` can't be redefined when sealed, so the test is an `istype` on the argument,
     // and the arm that misses the String sees only the Integer.
     inline for (.{
         \\ #: (String|Integer) -> String
@@ -4464,11 +4524,11 @@ test "linearize" {
     const inner = outer_cfg.children[0];
     const insns = try inner.linearize(allocator);
     defer allocator.free(insns);
-    // 18 flat insns: two getparams (x, y — self is unused and DCE'd), the
-    // outer cond (tst+cond) and its else `loadi 3`+jump, the inner `y < 3`
-    // (loadi+call+tst+cond), both inner arms (call+jump each), the inner-merge
+    // 16 flat insns: two getparams (x, y — self is unused and DCE'd), the
+    // outer cond and its else `loadi 3`+jump, the inner `y < 3`
+    // (loadi+call+cond), both inner arms (call+jump each), the inner-merge
     // phi+jump, and the outer-merge phi+leave.
-    try std.testing.expectEqual(18, insns.len);
+    try std.testing.expectEqual(16, insns.len);
 }
 
 fn findBBWithInsn(cfg: *Function, name: ir.InstructionName) !?*BasicBlock {

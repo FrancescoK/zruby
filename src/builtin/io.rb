@@ -99,21 +99,231 @@ class IO
   ].freeze
   private_constant :SHELL_KEYWORDS
 
-  # @frozen
-  #: (String) -> Array[untyped]?
-  def self.__shell_command cmd
-    if cmd.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
-      return ["/bin/sh", ["sh", "-c", cmd]]
+  # What to run for `prog` and `args`: a name for errors, the program's path or nil if there
+  # isn't one, and its arguments. `path` is where to look, rather than `ENV["PATH"]`.
+  #: (untyped, Array, ?String?) -> [String, String?, Array[String]]
+  def self.__exec_command prog, args, path = nil
+    if Primitive.rb_builtin_is_array(prog) || Primitive.rb_respond_to(prog, :to_ary)
+      pair = Primitive.coerce_to(prog, :array)
+      raise ArgumentError, "wrong first argument" unless pair.size == 2
+      name = __exec_string(pair[0])
+      argv = [__exec_string(pair[1])]
+    else
+      name = __exec_string(prog)
+      argv = [name]
+      if args.empty?
+        return [name, "/bin/sh", ["sh", "-c", name]] if name.b.match?(/[*?{}\[\]<>()~&|\\$;'`"\n#]/n)
+        argv = name.b.split(/[ \t]+/n)
+        argv.shift if argv[0] == ""
+        first = argv[0] || ""
+        return [name, "/bin/sh", ["sh", "-c", name]] if first.include?("=".b) || SHELL_KEYWORDS.include?(first)
+        name = first
+      end
     end
-    argv = cmd.b.split(/[ \t]+/n)
-    argv.shift if argv[0] == ""
-    return nil if argv.empty?
-    if argv[0].include?("=".b) || SHELL_KEYWORDS.include?(argv[0])
-      return ["/bin/sh", ["sh", "-c", cmd]]
-    end
-    [nil, argv]
+    args.each { |arg| argv << __exec_string(arg) }
+    [name, __find_program(name, path || ENV["PATH"] || "/usr/local/bin:/usr/bin:/bin:."), argv]
   end
-  private_class_method :__shell_command
+
+  #: (untyped) -> String
+  def self.__exec_string obj
+    str = Primitive.coerce_to(obj, :str)
+    raise ArgumentError, "string contains null byte" if str.b.include?("\0")
+    str
+  end
+
+  #: (String, String) -> String?
+  def self.__find_program name, path
+    return name if name.include?("/")
+    return nil if name.empty?
+    path.split(":", -1).each do |dir|
+      file = "#{dir.empty? ? "." : dir}/#{name}"
+      return file if File.file?(file) && File.executable?(file)
+    end
+    nil
+  end
+
+  # The names and values in `env`, one after the other.
+  #: (Hash) -> Array[String?]
+  def self.__exec_env env
+    pairs = []
+    env.each do |k, v|
+      k = Primitive.coerce_to(k, :str)
+      raise ArgumentError, "environment name contains a equal : #{k}" if k.include?("=")
+      pairs << __exec_string(k) << (v.nil? ? nil : __exec_string(v))
+    end
+    pairs
+  end
+
+  #: (untyped) -> bool
+  def self.__exec_option? key
+    case key
+    when Symbol
+      EXEC_OPTIONS.include?(key) || !__exec_limit(key).nil?
+    when Integer, IO, Array then true
+    else false
+    end
+  end
+
+  # The resource an option such as `:rlimit_core` limits.
+  #: (Symbol) -> Integer?
+  def self.__exec_limit key
+    name = key.name
+    Primitive.rb_process_rlimit_resource(name.delete_prefix("rlimit_").upcase) if name.start_with?("rlimit_") && name == name.downcase
+  end
+
+  # Turns the options of `spawn` into what `rb_builtin_io_popen` takes, and yields that. `piped`
+  # has the child's descriptors that are to be a pipe. The files it opens are closed afterwards.
+  #: (Hash, ?Array[Integer]) { (Array) -> untyped } -> untyped
+  def self.__exec_options opts, piped = []
+    chdir = unsetenv = close_others = pgroup = umask = nil
+    limits = []
+    # From the child's descriptors to ours, `:close`, `[:child, fd]` or `[:open, path, mode, perm]`.
+    fds = {}
+    opts.each do |key, val|
+      case key
+      when :in, :out, :err, Integer, IO, Array
+        source = __exec_redirect(key, val)
+        (key.is_a?(Array) ? key : [key]).each do |k|
+          fd = __exec_fd(k)
+          raise ArgumentError, "fd #{fd} specified twice" if fds.key?(fd)
+          fds[fd] = source
+        end
+      when :chdir then chdir = File.path(val)
+      when :unsetenv_others then unsetenv = __exec_flag(key, val)
+      when :close_others then close_others = __exec_flag(key, val)
+      when :umask then umask = __exec_int(val) & 0o7777
+      when :pgroup
+        if val
+          pgroup = val == true ? 0 : __exec_int(val)
+          raise ArgumentError, "negative process group ID : #{pgroup}" if pgroup < 0
+        end
+      when :exception then raise ArgumentError, "exception option is not allowed"
+      when Symbol
+        resource = __exec_limit(key)
+        raise ArgumentError, "wrong exec option symbol: #{key}" if resource.nil?
+        values = Array === val ? val : [val]
+        raise ArgumentError, "wrong exec rlimit option" unless values.size.between?(1, 2)
+        limits << resource << __exec_limit_value(values[0]) << __exec_limit_value(values[-1])
+      else raise ArgumentError, "wrong exec option: #{key.class}"
+      end
+    end
+    piped.each do |fd|
+      raise ArgumentError, "fd #{fd} specified twice" if fds.key?(fd)
+      fds[fd] = -1
+    end
+
+    # A child's descriptor is what it was itself redirected to.
+    children = fds.select { |_, source| source.is_a?(Array) && source[0] == :child }
+    children.each do |fd, source|
+      depth = 0
+      while source.is_a?(Array) && source[0] == :child
+        raise ArgumentError, "cyclic child fd redirection from #{children[fd][1]}" if depth > children.size
+        depth += 1
+        source = fds[source[1]]
+      end
+      raise ArgumentError, "child fd #{children[fd][1]} is not redirected" if source.nil? || source == :close
+      children[fd] = [source]
+    end
+    children.each { |fd, source| fds[fd] = source[0] }
+
+    # Opened once for each option, so that `[:out, :err] => path` shares an offset.
+    opened = {}.compare_by_identity
+    begin
+      redirects = []
+      closes = []
+      fds.each do |fd, source|
+        if source == :close
+          closes << fd
+        else
+          source = (opened[source] ||= __exec_open(source)).fileno if source.is_a?(Array)
+          redirects << fd << source
+        end
+      end
+      yield [chdir, unsetenv, close_others, pgroup, umask, limits, redirects, closes]
+    ensure
+      opened.each_value(&:close)
+    end
+  end
+
+  #: (Array) -> File
+  def self.__exec_open source
+    File.open(source[1], source[2], source[3])
+  rescue SystemCallError => e
+    raise SystemCallError.new(source[1], e.errno)
+  end
+
+  #: (untyped) -> Integer
+  def self.__exec_int val
+    val = val.to_i if Float === val
+    val = Primitive.coerce_to(val, :long)
+    raise RangeError, "integer #{val} too #{val < 0 ? "small" : "big"} to convert to 'int'" unless val.between?(-(2**31), 2**31 - 1)
+    val
+  end
+
+  #: (Symbol, untyped) -> bool?
+  def self.__exec_flag key, val
+    raise ArgumentError, "expected true or false as #{key}: #{val.inspect}" unless val.nil? || val == true || val == false
+    val
+  end
+
+  #: (untyped) -> Integer
+  def self.__exec_limit_value val
+    val = Primitive.coerce_to(val, :long) unless Integer === val
+    Process.__send__(:rlimit_value, val)
+  end
+
+  # What a redirect option gives the child, as `__exec_options` keeps it.
+  #: (untyped, untyped) -> (Integer | Symbol | Array)
+  def self.__exec_redirect key, val
+    case val
+    when :close then return :close
+    when Symbol
+      raise ArgumentError, "wrong exec redirect symbol: #{val}" unless STDIO_FDS.key?(val)
+      return STDIO_FDS[val]
+    when Integer, IO then return __exec_fd(val)
+    when Array
+      return [:child, __exec_fd(val[1])] if val.size == 2 && val[0] == :child
+      return [:open, File.path(val[0]), val[1].nil? ? "r" : val[1], val[2].nil? ? 0o644 : val[2]]
+    when String
+      # Opened for writing only if every target is an output.
+      write = (key.is_a?(Array) ? key : [key]).all? { |k| __exec_fd(k).between?(1, 2) }
+      return [:open, File.path(val), write ? "w" : "r", 0o644]
+    end
+    io = IO.try_convert(val)
+    return __exec_fd(io) if io
+    if Primitive.rb_respond_to(val, :to_path) || Primitive.rb_respond_to(val, :to_str)
+      return __exec_redirect(key, File.path(val))
+    end
+    raise ArgumentError, "wrong exec redirect action"
+  end
+
+  #: (untyped) -> Integer
+  def self.__exec_fd obj
+    fd = STDIO_FDS[obj] if obj.is_a?(Symbol)
+    fd ||= obj.is_a?(Integer) ? __exec_int(obj) : IO.try_convert(obj)&.fileno
+    raise ArgumentError, "wrong exec redirect" if fd.nil?
+    raise ArgumentError, "negative file descriptor" if fd < 0
+    fd
+  end
+
+  # Runs a program with `rb_builtin_io_popen` and returns what that does, or raises if it
+  # didn't start. `names` are what to call the steps that can fail.
+  #: (untyped, String?, Array, Array?, untyped, Array, Hash) -> untyped
+  def self.__exec_start klass, program, argv, env, mode, options, names
+    $stdout.flush
+    $stderr.flush
+    result = Primitive.rb_builtin_io_popen(klass, program, argv, env, mode, options)
+    return result unless Primitive.rb_builtin_is_array(result)
+    pid, errno, step = result
+    $? = Process::Status.new(pid, 127 << 8) if pid
+    raise SystemCallError.new(names[step.to_sym] || step, errno)
+  end
+
+  STDIO_FDS = { in: 0, out: 1, err: 2 }.freeze
+  EXEC_OPTIONS = %i[in out err chdir unsetenv_others close_others umask pgroup].freeze
+  private_constant :STDIO_FDS, :EXEC_OPTIONS
+  private_class_method :__exec_command, :__exec_string, :__find_program, :__exec_env, :__exec_option?, :__exec_limit,
+    :__exec_options, :__exec_open, :__exec_int, :__exec_flag, :__exec_limit_value, :__exec_redirect, :__exec_fd, :__exec_start
 
   # `wait(events, timeout)` returns the ready events. The older forms, with mode
   # symbols or only a timeout, return the IO.
@@ -411,55 +621,29 @@ class IO
       end
     end
 
-    exe = nil
-    argv = nil
-    cmd_str = nil
+    cmd_args = []
     if Primitive.rb_builtin_is_array(cmd) || Primitive.rb_respond_to(cmd, :to_ary)
-      cmd_ary = Primitive.coerce_to(cmd, :array).dup
-      raise ArgumentError, "empty command" if cmd_ary.empty?
-      if cmd_ary.size >= 2 && (cmd_ary[0].is_a?(Hash) || Primitive.rb_respond_to(cmd_ary[0], :to_hash))
-        h = cmd_ary.shift
+      cmd_args = Primitive.coerce_to(cmd, :array).dup
+      raise ArgumentError, "empty command" if cmd_args.empty?
+      if cmd_args.size >= 2 && (cmd_args[0].is_a?(Hash) || Primitive.rb_respond_to(cmd_args[0], :to_hash))
+        h = cmd_args.shift
         inner_env = h.is_a?(Hash) ? h : h.to_hash
         env = env ? env.merge(inner_env) : inner_env
+        # Only looked at in here, not in an env that comes before the command.
+        path = inner_env["PATH"]
       end
-      if cmd_ary.size >= 2 && (cmd_ary[-1].is_a?(Hash) || Primitive.rb_respond_to(cmd_ary[-1], :to_hash))
-        h = cmd_ary.pop
+      if cmd_args.size >= 2 && (cmd_args[-1].is_a?(Hash) || Primitive.rb_respond_to(cmd_args[-1], :to_hash))
+        h = cmd_args.pop
         opts = (h.is_a?(Hash) ? h : h.to_hash).merge(opts)
       end
-      prog = cmd_ary.shift
-      if Primitive.rb_builtin_is_array(prog) || Primitive.rb_respond_to(prog, :to_ary)
-        pair = Primitive.coerce_to(prog, :array)
-        raise ArgumentError, "wrong first element" unless pair.size == 2
-        exe = Primitive.coerce_to(pair[0], :str)
-        argv0 = Primitive.coerce_to(pair[1], :str)
-      else
-        argv0 = Primitive.coerce_to(prog, :str)
-      end
-      argv = [argv0]
-      i = 0
-      while i < cmd_ary.size
-        argv << Primitive.coerce_to(cmd_ary[i], :str)
-        i += 1
-      end
+      cmd = cmd_args.shift
+      # Never a command line, even without arguments.
+      cmd = [cmd, cmd] if cmd_args.empty? && !(Primitive.rb_builtin_is_array(cmd) || Primitive.rb_respond_to(cmd, :to_ary))
     else
-      cmd_str = Primitive.coerce_to(cmd, :str)
+      cmd = Primitive.coerce_to(cmd, :str)
     end
 
-    if opts.key?(:unsetenv_others)
-      v = opts[:unsetenv_others]
-      raise ArgumentError, "expected true or false" unless v.nil? || v == true || v == false
-      unsetenv = v == true
-    else
-      unsetenv = false
-    end
-    if opts.key?(:close_others)
-      v = opts[:close_others]
-      raise ArgumentError, "expected true or false" unless v.nil? || v == true || v == false
-    end
-    chdir = opts[:chdir].nil? ? nil : File.path(opts[:chdir])
-    err_to_out = opts[:err] == [:child, :out]
-
-    if cmd_str == "-"
+    if cmd == "-"
       r, w = IO.pipe
       pid = Process.fork
       if pid.nil?
@@ -477,7 +661,19 @@ class IO
           $stdout.reopen(w)
           w.close
         end
-        return block_given? ? yield(nil) : nil
+        return nil unless block_given?
+        # The child ends with the block, whichever way the block ends: no `ensure` or
+        # `at_exit` of the parent runs in it, and its status is always 0.
+        begin
+          yield(nil)
+        ensure
+          begin
+            $stdout.flush
+            $stderr.flush
+          ensure
+            Kernel.exit!(0)
+          end
+        end
       else
         writable = if Primitive.rb_builtin_is_fixnum(mode)
           (mode & 0x3) != 0
@@ -501,38 +697,18 @@ class IO
       end
     end
 
-    unless argv
-      pair = __shell_command(cmd_str)
-      raise Errno::ENOENT, cmd_str unless pair
-      exe = pair[0]
-      argv = pair[1]
-    end
-    env_pairs = nil
-    if env
-      env_pairs = []
-      env.each do |k, v|
-        env_pairs << Primitive.coerce_to(k, :str)
-        env_pairs << (v.nil? ? nil : Primitive.coerce_to(v, :str))
-      end
-    end
-
-    err_file = nil
-    err_to_out = if opts[:err] == [:child, :out] || opts[:err] == :out
-      true
-    elsif opts[:err].is_a?(IO)
-      opts[:err].fileno
-    elsif opts[:err].is_a?(Integer)
-      opts[:err]
-    elsif opts[:err]
-      err_file = File.open(File.path(opts[:err]), "w")
-      err_file.fileno
+    env_pairs = __exec_env(env) if env
+    name, program, argv = __exec_command(cmd, cmd_args, path)
+    exec_opts, opts = opts.partition { |k, _| __exec_option?(k) }.map(&:to_h)
+    piped = if Primitive.rb_builtin_is_fixnum(mode)
+      [[1], [0], [0, 1]][mode & 3]
+    elsif mode.include?("+")
+      [0, 1]
     else
-      false
+      mode.start_with?("r") ? [1] : [0]
     end
-    begin
-      io = Primitive.rb_builtin_io_popen(self, argv, exe, env_pairs, mode, chdir, err_to_out, unsetenv)
-    ensure
-      err_file.close if err_file && !err_file.closed?
+    io = __exec_options(exec_opts, piped || []) do |options|
+      __exec_start(self, program, argv, env_pairs, mode, options, { exec: name })
     end
     Primitive.rb_builtin_io_apply_open_opts(io, mode, opts)
     return io unless block_given?
@@ -1487,13 +1663,10 @@ module Kernel
   #: (untyped) -> String
   def ` cmd
     cmd = Primitive.coerce_to(cmd, :str)
-    pair = IO.__send__(:__shell_command, cmd)
-    raise Errno::ENOENT, cmd unless pair
-    exe = pair[0]
-    argv = pair[1]
-    $stdout.flush
-    $stderr.flush
-    io = Primitive.rb_builtin_io_popen(IO, argv, exe, nil, "r", nil, false, false)
+    name, program, argv = IO.__send__(:__exec_command, cmd, [])
+    io = IO.__send__(:__exec_options, {}, [1]) do |options|
+      IO.__send__(:__exec_start, IO, program, argv, nil, "r", options, { exec: name })
+    end
     begin
       io.read
     ensure
@@ -1524,94 +1697,23 @@ module Kernel
       env = args.shift
       env = env.to_hash unless env.is_a?(Hash)
     end
-    if args.size >= 2 && (args[-1].is_a?(Hash) || Primitive.rb_respond_to(args[-1], :to_hash))
+    if opts.empty? && !args.empty? && (args[-1].is_a?(Hash) || Primitive.rb_respond_to(args[-1], :to_hash))
       h = args.pop
-      opts = (h.is_a?(Hash) ? h : h.to_hash).merge(opts)
+      opts = h.is_a?(Hash) ? h : h.to_hash
     end
     raise ArgumentError, "wrong number of arguments (given 0, expected 1+)" if args.empty?
 
-    exe = nil
-    prog = args.shift
-    if Primitive.rb_builtin_is_array(prog) || Primitive.rb_respond_to(prog, :to_ary)
-      pair = Primitive.coerce_to(prog, :array)
-      raise ArgumentError, "wrong first element" unless pair.size == 2
-      exe = Primitive.coerce_to(pair[0], :str)
-      argv = [Primitive.coerce_to(pair[1], :str)]
-      name = exe
-      unless exe.include?("/")
-        dir = (ENV["PATH"] || "").split(":").find { |d| File.executable?("#{d}/#{exe}") && !File.directory?("#{d}/#{exe}") }
-        exe = "#{dir}/#{exe}" if dir
-      end
-    else
-      cmd = Primitive.coerce_to(prog, :str)
-      name = cmd
-      if !args.empty?
-        argv = [cmd]
-      else
-        pair = IO.__send__(:__shell_command, cmd)
-        unless pair
-          raise Errno::ENOENT, cmd if exception
-          return nil
-        end
-        exe = pair[0]
-        argv = pair[1]
-      end
-    end
-    args.each { |a| argv << Primitive.coerce_to(a, :str) }
-
-    unsetenv = false
-    chdir = nil
-    redirects = [nil, nil, nil]
-    opened = []
-    begin
-      opts.each do |k, v|
-        case k
-        when :unsetenv_others then unsetenv = v == true
-        when :chdir then chdir = File.path(v)
-        when :close_others, :pgroup, :umask
-        when :in, :out, :err, Integer, IO, Array
-          __spawn_redirect(k, v, redirects, opened)
-        else raise ArgumentError, "wrong exec option symbol: #{k}"
-        end
-      end
-      # `[:child, fd]` names the child's fd after its own redirection.
-      redirects.map!.with_index do |r, i|
-        next r unless r.is_a?(Array)
-        target = r[1]
-        raise ArgumentError, "wrong exec redirect action" if target == i
-        resolved = redirects[target]
-        raise ArgumentError, "wrong exec redirect action" if resolved.is_a?(Array)
-        resolved.nil? ? target : resolved
-      end
-      redirects = false if redirects == [nil, nil, nil]
-
-      env_pairs = nil
-      if env
-        env_pairs = []
-        env.each do |k, v|
-          k = Primitive.coerce_to(k, :str)
-          raise ArgumentError, "environment name contains a equal : #{k}" if k.include?("=")
-          raise ArgumentError, "string contains null byte" if k.include?("\0")
-          v = Primitive.coerce_to(v, :str) unless v.nil?
-          raise ArgumentError, "string contains null byte" if v&.include?("\0")
-          env_pairs << k << v
-        end
-      end
-
-      $stdout.flush
-      $stderr.flush
-      if mode == :exec
-        Primitive.rb_builtin_io_popen(IO, argv, exe, env_pairs, false, chdir, redirects, unsetenv)
-      end
-      begin
-        pid = Primitive.rb_builtin_io_popen(IO, argv, exe, env_pairs, nil, chdir, redirects, unsetenv)
-      rescue SystemCallError
-        raise if exception
-        $? = Process::Status.new(-1, 127 << 8)
-        return nil
-      end
-    ensure
-      opened.each { |f| f.close unless f.closed? }
+    env_pairs = IO.__send__(:__exec_env, env) if env
+    path = env_pairs.each_slice(2).to_h["PATH"] if env_pairs
+    name, program, argv = IO.__send__(:__exec_command, args.shift, args, path)
+    pid = IO.__send__(:__exec_options, opts) do |options|
+      # `system` always blames the program.
+      names = Hash.new(name) if mode == :system
+      names ||= { exec: name, chdir: options[0] }
+      IO.__send__(:__exec_start, IO, program, argv, env_pairs, mode == :exec ? false : nil, options, names)
+    rescue SystemCallError
+      raise if exception
+      return nil
     end
     return pid if mode == :spawn
     Process.waitpid(pid)
@@ -1621,74 +1723,6 @@ module Kernel
       raise RuntimeError, "Command failed with SIG#{Signal.signame($?.termsig)} (signal #{$?.termsig}): #{name}"
     end
     false
-  end
-
-  # Records one `spawn` redirect option into `redirects` (indexed by the
-  # child's fd) as a parent fd, or `[:child, fd]` for one of the child's own.
-  #: (untyped, untyped, Array, Array) -> untyped
-  def __spawn_redirect key, val, redirects, opened
-    keys = key.is_a?(Array) ? key : [key]
-    raise ArgumentError, "wrong exec redirect symbol: #{key.inspect}" if keys.empty?
-    targets = keys.map do |t|
-      fd = __spawn_redirect_fd(t)
-      raise ArgumentError, "wrong exec redirect symbol: #{t.inspect}" if fd.nil?
-      fd
-    end
-    # Only stdio redirects are supported; our other fds are close-on-exec,
-    # so closing them in the child already happens.
-    if val != :close && (high = targets.find { |fd| fd > 2 })
-      raise NotImplementedError, "spawn redirect of fd #{high} is not supported"
-    end
-    targets = targets.select { |fd| fd <= 2 }
-    return if targets.empty?
-    # Opened once, so `[:out, :err] => path` shares one file offset. Like
-    # CRuby, a path is opened for writing only if no target is stdin.
-    src = __spawn_redirect_source(targets.include?(0) ? 0 : targets[0], val, opened)
-    targets.each { |fd| redirects[fd] = src }
-  end
-
-  #: (untyped) -> Integer?
-  def __spawn_redirect_fd v
-    case v
-    when :in then 0
-    when :out then 1
-    when :err then 2
-    when Integer
-      raise ArgumentError, "wrong exec redirect: #{v}" unless v >= 0 && v <= 0x7fff_ffff
-      v
-    when IO then v.fileno
-    else
-      io = IO.try_convert(v) if Primitive.rb_respond_to(v, :to_io)
-      io&.fileno
-    end
-  end
-
-  #: (Integer, untyped, Array) -> (Integer | Array)
-  def __spawn_redirect_source fd, val, opened
-    if val.is_a?(Array) && val[0] == :child
-      raise ArgumentError, "wrong exec redirect action" unless val.size == 2
-      child = __spawn_redirect_fd(val[1])
-      raise ArgumentError, "wrong exec redirect action" if child.nil? || child > 2
-      return [:child, child]
-    end
-    raise NotImplementedError, "spawn redirect to :close is not supported" if val == :close
-    src = __spawn_redirect_fd(val)
-    return src unless src.nil?
-    if val.is_a?(Array)
-      path, mode, perm = val
-      mode ||= "r"
-      perm ||= 0o644
-    else
-      path = val
-      mode = fd == 0 ? "r" : "w"
-      perm = 0o644
-    end
-    unless path.is_a?(String) || Primitive.rb_respond_to(path, :to_path) || Primitive.rb_respond_to(path, :to_str)
-      raise ArgumentError, "wrong exec redirect action"
-    end
-    f = File.open(File.path(path), mode, perm)
-    opened << f
-    f.fileno
   end
 
   # @frozen
@@ -1721,7 +1755,7 @@ module Kernel
   end
 
   module_function :open, :system, :exec, :spawn
-  private :__run_command, :__spawn_redirect, :__spawn_redirect_fd, :__spawn_redirect_source
+  private :__run_command
 end
 
 STDERR.sync = true

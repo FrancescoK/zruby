@@ -607,8 +607,8 @@ module Enumerable
     group = []
     each do |item, argc|
       Primitive.pack_args
-      group << item
-      if group.length >= n
+      Primitive.static(Array, group) << item
+      if Primitive.static(Array, group).length >= n
         yield group
         group = []
       end

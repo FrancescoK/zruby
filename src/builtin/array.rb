@@ -337,25 +337,18 @@ class Array
 
   alias collect! map!
 
+  # @frozen
   #: (Array) -> Array
   def + other
     other = Primitive.coerce_to(other, :array)
     out = Primitive.rb_ary_new_capa(length + other.length)
-    i = 0
-    until i >= length
-      out << self[i]
-      i = i.saturating_succ
-    end
-    i = 0
-    until i >= other.length
-      out << other[i]
-      i = i.saturating_succ
-    end
-    out
+    Primitive.rb_ary_append_slice(out, self, 0, length)
+    Primitive.rb_ary_append_slice(out, other, 0, other.length)
   end
 
   # Small arrays are scanned with `eql?`, larger ones go through a Set, the same
   # split CRuby makes, so which of `hash` and `eql?` gets called matches too.
+  # @frozen
   #: (Array) -> Array
   def - other
     other = Primitive.coerce_to(other, :array)
@@ -388,6 +381,7 @@ class Array
     out
   end
 
+  # @frozen
   #: (Array) -> Array
   def & other
     other = Primitive.coerce_to(other, :array)
@@ -407,6 +401,7 @@ class Array
     out
   end
 
+  # @frozen
   #: (Array) -> Array
   def | other
     union other
@@ -530,23 +525,19 @@ class Array
   #: (*Array) -> Array
   def concat *others
     raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
+    return self if others.length == 0
+    if others.length == 1
+      part = Primitive.coerce_to(others[0], :array)
+      return Primitive.rb_ary_append_slice(self, part, 0, part.length)
+    end
     items = []
     i = 0
     until i >= others.length
       part = Primitive.coerce_to(others[i], :array)
-      j = 0
-      until j >= part.length
-        items << part[j]
-        j = j.saturating_succ
-      end
+      Primitive.rb_ary_append_slice(items, part, 0, part.length)
       i = i.saturating_succ
     end
-    i = 0
-    until i >= items.length
-      self << items[i]
-      i = i.saturating_succ
-    end
-    self
+    Primitive.rb_ary_append_slice(self, items, 0, items.length)
   end
 
   # @frozen
@@ -791,8 +782,7 @@ class Array
     other = Primitive.coerce_to(other, :array)
     return self if equal? other
     Primitive.rb_ary_set_len self, 0
-    concat other
-    self
+    Primitive.rb_ary_append_slice(self, other, 0, other.length)
   end
 
   # @frozen
@@ -905,7 +895,7 @@ class Array
     begin
       until arys.length.equal? 0
         top = arys.length.pred
-        ary = arys[top]
+        ary = Primitive.static(Array, arys[top])
         idx = idxs[top]
         if idx < ary.length
           idxs[top] = idx.saturating_succ
@@ -1167,25 +1157,15 @@ class Array
     return [] if len == 0
     out = Primitive.rb_ary_new_capa(len)
     start = count % len
-    i = start
-    while i < len
-      out << self[i]
-      i = i.saturating_succ
-    end
-    i = 0
-    while i < start
-      out << self[i]
-      i = i.saturating_succ
-    end
-    out
+    Primitive.rb_ary_append_slice(out, self, start, len - start)
+    Primitive.rb_ary_append_slice(out, self, 0, start)
   end
 
   # @frozen
   #: (?Integer) -> self
   def rotate! count = 1
     count = Primitive.coerce_to(count, :long)
-    raise FrozenError, "can't modify frozen #{self.class}: #{inspect}" if frozen?
-    replace rotate(count)
+    Primitive.rb_ary_rotate_bang(self, count)
   end
 
   # @frozen
@@ -1787,6 +1767,107 @@ class Array
     self[0, length].shuffle!(random: random)
   end
 
+  # @frozen
+  #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
+  def max n = nil, &block
+    super
+  end
+
+  # @frozen
+  #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
+  def min n = nil, &block
+    super
+  end
+
+  # @frozen
+  #: (?untyped) ?{ (untyped) -> untyped } -> untyped
+  def sum init = 0
+    # CRuby's ary_sum: Integers and Rationals add exactly; from the first Float
+    # on, numbers add with Kahan-Babuska compensation, which keeps a small term
+    # that a large one cancelling out would otherwise take with it; anything
+    # else drops back to plain +.
+    v = init
+    float = v.is_a?(Float)
+    f = float ? v : 0.0
+    c = 0.0
+    has_block = block_given?
+    i = 0
+    while i < length
+      e = has_block ? yield(self[i]) : self[i]
+      if !float && e.is_a?(Float) && (v.is_a?(Integer) || v.is_a?(Rational))
+        float = true
+        f = v.to_f
+      end
+      if !float
+        v = v + e
+      elsif e.is_a?(Float) || e.is_a?(Integer) || e.is_a?(Rational)
+        x = e.to_f
+        if f.nan?
+        elsif x.nan?
+          f = x
+        elsif x.infinite?
+          f = f.infinite? && (x > 0) != (f > 0) ? Float::NAN : x
+        elsif !f.infinite?
+          t = f + x
+          c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
+          f = t
+        end
+      else
+        # As CRuby does, the compensation so far is dropped here.
+        float = false
+        v = f + e
+      end
+      i = i.saturating_succ
+    end
+    float ? f + c : v
+  end
+
+  # @frozen
+  #: (*(Integer | Range[Integer])) -> Array[untyped]
+  def values_at *selectors
+    out = []
+    len = length
+    selectors.each do |sel|
+      if sel.is_a?(Range)
+        beg = sel.begin.nil? ? 0 : Primitive.coerce_to(sel.begin, :long)
+        beg += len if beg < 0
+        raise RangeError, "#{sel} out of range" if beg < 0
+        fin = sel.end.nil? ? len - 1 : Primitive.coerce_to(sel.end, :long)
+        fin += len if fin < 0 && !sel.end.nil?
+        fin -= 1 if sel.exclude_end? && !sel.end.nil?
+        k = beg
+        while k <= fin
+          out << (k < len ? self[k] : nil)
+          k += 1
+        end
+      else
+        out << self[Primitive.coerce_to(sel, :long)]
+      end
+    end
+    out
+  end
+
+  # @frozen
+  #: (Integer) -> Array
+  #: (String) -> String
+  def * arg
+    if Primitive.rb_respond_to(arg, :to_str)
+      return join(Primitive.coerce_to(arg, :str))
+    end
+    n = Primitive.coerce_to(arg, :long)
+    raise ArgumentError, "negative argument" if n < 0
+    len = length
+    return [] if n == 0 || len == 0
+    raise ArgumentError, "argument too big" if n > (1 << 30) / len
+    res = Primitive.rb_ary_new_capa(len * n)
+    i = 0
+    while i < n
+      Primitive.rb_builtin_ary_concat(res, self)
+      i = i.saturating_succ
+    end
+    res
+  end
+
   private
 
   ARY_MAX_SIZE = (1 << 60) - 1
@@ -1941,86 +2022,6 @@ class Array
   end
 
   # @frozen
-  #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
-  public def max n = nil, &block
-    super
-  end
-
-  # @frozen
-  #: (?untyped) ?{ (untyped, untyped) -> untyped } -> untyped
-  public def min n = nil, &block
-    super
-  end
-
-  # @frozen
-  #: (?untyped) ?{ (untyped) -> untyped } -> untyped
-  public def sum init = 0
-    # CRuby's ary_sum: Integers and Rationals add exactly; from the first Float
-    # on, numbers add with Kahan-Babuska compensation, which keeps a small term
-    # that a large one cancelling out would otherwise take with it; anything
-    # else drops back to plain +.
-    v = init
-    float = v.is_a?(Float)
-    f = float ? v : 0.0
-    c = 0.0
-    has_block = block_given?
-    i = 0
-    while i < length
-      e = has_block ? yield(self[i]) : self[i]
-      if !float && e.is_a?(Float) && (v.is_a?(Integer) || v.is_a?(Rational))
-        float = true
-        f = v.to_f
-      end
-      if !float
-        v = v + e
-      elsif e.is_a?(Float) || e.is_a?(Integer) || e.is_a?(Rational)
-        x = e.to_f
-        if f.nan?
-        elsif x.nan?
-          f = x
-        elsif x.infinite?
-          f = f.infinite? && (x > 0) != (f > 0) ? Float::NAN : x
-        elsif !f.infinite?
-          t = f + x
-          c += f.abs >= x.abs ? (f - t) + x : (x - t) + f
-          f = t
-        end
-      else
-        # As CRuby does, the compensation so far is dropped here.
-        float = false
-        v = f + e
-      end
-      i = i.saturating_succ
-    end
-    float ? f + c : v
-  end
-
-  # @frozen
-  #: (*(Integer | Range[Integer])) -> Array[untyped]
-  public def values_at *selectors
-    out = []
-    len = length
-    selectors.each do |sel|
-      if sel.is_a?(Range)
-        beg = sel.begin.nil? ? 0 : Primitive.coerce_to(sel.begin, :long)
-        beg += len if beg < 0
-        raise RangeError, "#{sel} out of range" if beg < 0
-        fin = sel.end.nil? ? len - 1 : Primitive.coerce_to(sel.end, :long)
-        fin += len if fin < 0 && !sel.end.nil?
-        fin -= 1 if sel.exclude_end? && !sel.end.nil?
-        k = beg
-        while k <= fin
-          out << (k < len ? self[k] : nil)
-          k += 1
-        end
-      else
-        out << self[Primitive.coerce_to(sel, :long)]
-      end
-    end
-    out
-  end
-
-  # @frozen
   #: (untyped) -> Array?
   private def __slice_aseq__ aseq
     step = aseq.step.nil? ? 1 : Primitive.coerce_to(aseq.step, :long)
@@ -2078,26 +2079,5 @@ class Array
       end
     end
     out
-  end
-
-  # @frozen
-  #: (Integer) -> Array
-  #: (String) -> String
-  public def * arg
-    if Primitive.rb_respond_to(arg, :to_str)
-      return join(Primitive.coerce_to(arg, :str))
-    end
-    n = Primitive.coerce_to(arg, :long)
-    raise ArgumentError, "negative argument" if n < 0
-    len = length
-    return [] if n == 0 || len == 0
-    raise ArgumentError, "argument too big" if n > (1 << 30) / len
-    res = Primitive.rb_ary_new_capa(len * n)
-    i = 0
-    while i < n
-      Primitive.rb_builtin_ary_concat(res, self)
-      i = i.saturating_succ
-    end
-    res
   end
 end

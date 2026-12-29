@@ -202,7 +202,7 @@ class TestModuleClone < ZRuby::TestCase
   def test_refinement_dup_and_clone_preserve_target_and_defined_at
     ref = RefinedHost.module_eval do
       refine Integer do
-        def / other
+        def custom_op other
           :refined
         end
       end
@@ -225,7 +225,7 @@ class TestModuleClone < ZRuby::TestCase
 
     anon_ref = Module.new.module_eval do
       refine Integer do
-        def / other
+        def custom_op other
           :refined
         end
       end
