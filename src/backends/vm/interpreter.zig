@@ -2437,7 +2437,7 @@ pub const VM = struct {
         const regs = &self.ec.regs;
         var missing: ?SymbolId = null;
         const pre_serial: u64 = if (use_mc) mc_recv_class.cast(RClass).methodSerial() else 0;
-        var mv = if (static_target) |m| static: {
+        const found_method: ?Value = if (static_target) |m| static: {
             if (m.isNil()) return self.rt.raiseNoMethod(regs[0], info.name);
             break :static m;
         } else if (info.flags.is_super) sup: {
@@ -2467,7 +2467,15 @@ pub const VM = struct {
                 }
                 return self.rt.raiseNoSuperMethod(regs[0], id);
             };
-        } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref) orelse mm: {
+        } else if (self.rt.relaxed and isBinOp(x.op)) relaxed: {
+            // Only builtins compile to these when relaxed, and they ignore monkey patches.
+            const class = self.rt.classOf(regs[0]);
+            if (class == self.rt.cArray or class == self.rt.cInteger or class == self.rt.cFloat) {
+                if (self.rt.findBuiltinInstanceMethod(class, info.name)) |m| break :relaxed m;
+            }
+            break :relaxed self.rt.findMethodWithCref(regs[0], info.name, frame_cref);
+        } else self.rt.findMethodWithCref(regs[0], info.name, frame_cref);
+        var mv = found_method orelse mm: {
             missing = info.name;
             break :mm self.rt.findMethodMissing(regs[0]) orelse
                 return if (info.flags.vcall) self.rt.raiseUndefinedName(regs[0], info.name) else self.rt.raiseNoMethod(regs[0], info.name);
@@ -3149,6 +3157,11 @@ pub const VM = struct {
                 const a = scope.hold(RArray, regs[x.recv]);
                 const val = scope.holdRef(regs[x.value]);
                 _ = try a.ptr().put(self.rt, regs[x.key], val.get());
+            },
+            .ashl => {
+                const x: Ashl = @bitCast(word);
+                self.ec.sp = sp;
+                _ = try RArray.arrayPush(self.rt, regs[x.recv], regs[x.value]);
             },
             .hset => {
                 const x: Aset = @bitCast(word);
@@ -3929,15 +3942,11 @@ pub const VM = struct {
                         }
                     }
                 } else if (comptime op == .binop_shl) {
-                    if (lhs.isExactArray() and !lhs.isFrozen() and lhs.header().shape().id == .root) {
-                        const buf = lhs.cast(RArray).buf.cast(ArrayBuffer);
-                        if (buf.start + buf.len < buf.cap) {
-                            buf.push(self.rt.heap, rhs);
-                            regs[x.dst] = lhs;
-                            pc += 1;
-                            word = v.fetch(publish, pc);
-                            continue :vm opOf(word);
-                        }
+                    if (lhs.isExactArray() and pushInPlace(self.rt, lhs, rhs)) {
+                        regs[x.dst] = lhs;
+                        pc += 1;
+                        word = v.fetch(publish, pc);
+                        continue :vm opOf(word);
                     }
                 }
                 continue :vm .binop;
@@ -4084,6 +4093,16 @@ pub const VM = struct {
                     word = v.fetch(publish, pc);
                     continue :vm opOf(word);
                 };
+                pc += 1;
+                word = v.fetch(publish, pc);
+                continue :vm opOf(word);
+            },
+            .ashl => {
+                const x: Ashl = @bitCast(word);
+                const ary = regs[x.recv];
+                std.debug.assert(ary.isArray());
+
+                if (!pushInPlace(self.rt, ary, regs[x.value])) continue :vm .aset;
                 pc += 1;
                 word = v.fetch(publish, pc);
                 continue :vm opOf(word);
@@ -5487,7 +5506,12 @@ inline fn lookupIndexMethod(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Value, fr
 
 noinline fn lookupIndexMethodMiss(rt: *Runtime, iseq: *RISeq, ci: u16, recv: Value, recv_class: Value, frame_cref: Value) IndexMethodResult {
     const pre_serial = recv_class.cast(RClass).methodSerial();
-    const mv = rt.findMethodWithCref(recv, CallInfo.fromValue(iseq.callInfoSlice()[ci]).name, frame_cref) orelse return .{ .mv = null };
+    const name = CallInfo.fromValue(iseq.callInfoSlice()[ci]).name;
+    const builtin = if (rt.relaxed and iseq.trusted and (recv_class == rt.cArray or recv_class == rt.cHash))
+        rt.findBuiltinInstanceMethod(recv_class, name)
+    else
+        null;
+    const mv = builtin orelse rt.findMethodWithCref(recv, name, frame_cref) orelse return .{ .mv = null };
     if (mv.cast(RMethod).visibility == .public and mv.cast(RMethod).body().kind != .zsuper) {
         return .{ .mv = installMethodCache(rt, iseq, ci, recv_class, mv, pre_serial), .installed = true };
     }
@@ -6038,6 +6062,7 @@ pub const NewArray = bitpack struct(u64) { op: Op, dst: u8, size: u8, _pad: u40 
 pub const NewRange = bitpack struct(u64) { op: Op, dst: u8, begin: u8, end: u8, exclude: u1, _pad: u31 = 0 };
 pub const Aset = bitpack struct(u64) { op: Op, recv: u8, key: u8, value: u8, _pad: u32 = 0 };
 pub const Aget = bitpack struct(u64) { op: Op, dst: u8, recv: u8, key: u8, _pad: u32 = 0 };
+pub const Ashl = bitpack struct(u64) { op: Op, recv: u8, value: u8, _pad: u40 = 0 };
 /// Answers in `ret`, the way a call does.
 pub const Hget = bitpack struct(u64) { op: Op, recv: u8, key: u8, _pad: u24 = 0, saved: u16 = 0 };
 /// `cget`/`cset`. `ci` and `saved` sit where `Call` has them, so the fallback runs
@@ -6046,6 +6071,16 @@ pub const Index = bitpack struct(u64) { op: Op, ci: u16, recv: u8, key: u8, valu
 /// `binop_*`. `ci` and `saved` sit where `Call` has them, so the fallback runs
 /// the `call` handler on this same word.
 pub const BinOp = bitpack struct(u64) { op: Op, ci: u16, dst: u8, lhs: u8, rhs: u8, saved: u16 = 0 };
+
+/// Whether `ary` had room for `val` and nothing to check first: it isn't frozen, and a
+/// root shape has no declared element type.
+inline fn pushInPlace(rt: *Runtime, ary: Value, val: Value) bool {
+    if (ary.isFrozen() or ary.header().shape().id != .root) return false;
+    const buf = ary.cast(RArray).buf.cast(ArrayBuffer);
+    if (buf.start + buf.len >= buf.cap) return false;
+    buf.push(rt.heap, val);
+    return true;
+}
 
 inline fn isBinOp(op: Op) bool {
     const first = @backingInt(Op.binop_add);
@@ -6165,6 +6200,7 @@ pub const Encoded = union(Op) {
     newrange: NewRange,
     aset: Aset,
     aget: Aget,
+    ashl: Ashl,
     hset: Aset,
     hget: Hget,
     cset: Index,
@@ -6337,6 +6373,7 @@ pub fn decode(word: u64) error{InvalidOpcode}!Encoded {
         .newrange => .{ .newrange = @bitCast(word) },
         .aset => .{ .aset = @bitCast(word) },
         .aget => .{ .aget = @bitCast(word) },
+        .ashl => .{ .ashl = @bitCast(word) },
         .hset => .{ .hset = @bitCast(word) },
         .hget => .{ .hget = @bitCast(word) },
         .cset => .{ .cset = @bitCast(word) },
@@ -7013,6 +7050,7 @@ const Pools = struct {
                 .recv = try p.reg(x.recv),
                 .key = try p.reg(x.key),
             }),
+            .ashl => |x| @bitCast(Ashl{ .op = .ashl, .recv = try p.reg(x.recv), .value = try p.reg(x.value) }),
             .hset => |x| @bitCast(Aset{
                 .op = .hset,
                 .recv = try p.reg(x.recv),
@@ -7928,6 +7966,7 @@ pub fn toLir(mem: std.mem.Allocator, rt: *Runtime, iseq: *RISeq, word: u64) !lir
         .newrange => |x| .{ .newrange = .{ .dst = x.dst, .begin = x.begin, .end = x.end, .exclude = x.exclude != 0 } },
         .aset => |x| .{ .aset = .{ .recv = x.recv, .key = x.key, .value = x.value } },
         .aget => |x| .{ .aget = .{ .dst = x.dst, .recv = x.recv, .key = x.key } },
+        .ashl => |x| .{ .ashl = .{ .recv = x.recv, .value = x.value } },
         .hset => |x| .{ .hset = .{ .recv = x.recv, .key = x.key, .value = x.value } },
         .hget => |x| .{ .hget = .{ .recv = x.recv, .key = x.key, .saved = x.saved } },
         .cset => |x| .{ .cset = .{ .recv = x.recv, .key = x.key, .value = x.value, .saved = x.saved } },
@@ -8582,6 +8621,7 @@ test "every instruction survives a trip through the ISeq" {
         .{ .newrange = .{ .dst = 1, .begin = 2, .end = 3, .exclude = true } },
         .{ .aset = .{ .recv = 1, .key = 2, .value = 3 } },
         .{ .aget = .{ .dst = 1, .recv = 2, .key = 3 } },
+        .{ .ashl = .{ .recv = 1, .value = 2 } },
         .{ .hset = .{ .recv = 1, .key = 2, .value = 3 } },
         .{ .hget = .{ .recv = 1, .key = 2 } },
         .{ .alias = .{ .cref = 1, .new_name = 2, .old_name = 3 } },

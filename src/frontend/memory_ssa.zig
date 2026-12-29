@@ -403,7 +403,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
         .setiv => |x| .{ .slot = .{ .ivar = .{ .base = .{ .object = x.recv }, .name = x.name } } },
         .setselfiv => |x| .{ .slot = .{ .ivar = .{ .base = .self, .name = x.name } } },
         .setclassiv => |x| .{ .slot = .{ .ivar = .{ .base = .{ .object = x.recv }, .name = x.name } } },
-        .aset, .hset => .element,
+        .aset, .ashl, .hset => .element,
 
         // Global writes may target an aliased setter (e.g. `$@`, `$stdout`, `$VERBOSE`)
         // that runs Ruby or transforms the stored value, so treat them as opaque.
@@ -510,7 +510,7 @@ fn storeTarget(insn: *Insn) ?StoreTarget {
     };
 }
 
-/// The value a store puts in memory. `aset` and `hset` are excluded: nothing loads an element,
+/// The value a store puts in memory. `aset`, `ashl` and `hset` are excluded: nothing loads an element,
 /// and returning its value would forward a hash store to an ivar read.
 fn storedValue(insn: *Insn) ?*Insn {
     return switch (insn.data) {

@@ -471,6 +471,7 @@ fn transfer(insn: *Insn, types: []const TypeSet, returns: ReturnTable, bind: Bin
         .allocate,
         .aset,
         .aget,
+        .ashl,
         .hset,
         .hget,
         .cset,
@@ -1225,7 +1226,16 @@ pub fn fold(arena: std.mem.Allocator, rpo: []const *BasicBlock, types: []const T
                                 folded += 1;
                             }
                         },
-                        inline .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |op| if (call.params.len == 1 and
+                        inline .sub, .mul, .div, .mod, .bitand, .bitor, .bitxor, .shl, .shr => |op| if (op == .shl and
+                            call.params.len == 1 and recv_type.isOnly(.array))
+                        {
+                            const recv = try recvValue(arena, block, insn, call, bind.self);
+                            const push = try arena.create(Insn);
+                            push.* = .{ .node = .{}, .id = 0, .data = .{ .ashl = .{ .recv = recv, .value = call.params[0] } }, .origin = insn.origin };
+                            block.insns.insertBefore(&insn.node, &push.node);
+                            insn.data = .{ .guardtype = .{ .in = recv, .types = .initOne(.array) } };
+                            folded += 1;
+                        } else if (call.params.len == 1 and
                             isInteger(recv_type) and
                             isInteger(types[call.params[0].resolve().id]))
                         {

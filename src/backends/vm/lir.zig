@@ -308,6 +308,7 @@ pub const LirInsn = union(enum) {
     newrange: struct { dst: Reg, begin: Reg, end: Reg, exclude: bool },
     aset: Store,
     aget: struct { dst: Reg, recv: Reg, key: Reg },
+    ashl: struct { recv: Reg, value: Reg },
     hset: Store,
     hget: Fetch,
     cset: struct { recv: Reg, key: Reg, value: Reg, saved: u16 = 0 },
@@ -376,6 +377,10 @@ pub const LirInsn = union(enum) {
                 op.read(x.recv);
                 op.read(x.key);
                 op.writes(x.dst);
+            },
+            .ashl => |x| {
+                op.read(x.recv);
+                op.read(x.value);
             },
             .hget => |x| {
                 op.read(x.recv);
@@ -1031,6 +1036,10 @@ const LirAssembler = struct {
                 .dst = site.write(insn),
                 .recv = try site.read(x.recv),
                 .key = try site.read(x.key),
+            } }),
+            .ashl => |x| try self.append(mem, insn, .{ .ashl = .{
+                .recv = try site.read(x.recv),
+                .value = try site.read(x.value),
             } }),
             .hset => |x| try self.append(mem, insn, .{ .hset = .{
                 .recv = try site.read(x.recv),
@@ -3349,6 +3358,11 @@ fn printInsn(insn: LirInsn, w: *std.Io.Writer) !void {
         .strglobal => |x| {
             try writeReg(x.src, w);
             try w.print(" (\"{s}\")", .{x.name});
+        },
+        .ashl => |x| {
+            try writeReg(x.recv, w);
+            try w.print(", ", .{});
+            try writeReg(x.value, w);
         },
         .aset, .hset => |x| {
             try writeReg(x.recv, w);

@@ -892,7 +892,7 @@ class Array
     begin
       until arys.length.equal? 0
         top = arys.length.pred
-        ary = arys[top]
+        ary = Primitive.static(Array, arys[top])
         idx = idxs[top]
         if idx < ary.length
           idxs[top] = idx.saturating_succ

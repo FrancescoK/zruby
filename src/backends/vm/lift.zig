@@ -638,6 +638,10 @@ const Lifter = struct {
                 try scope.pushAset(args[0], args[1], args[2]);
                 break :blk null;
             },
+            .ashl => blk: {
+                try scope.pushAshl(args[0], args[1]);
+                break :blk null;
+            },
             .hget => try scope.pushHget(args[0], args[1]),
             .hset => blk: {
                 try scope.pushHset(args[0], args[1], args[2]);

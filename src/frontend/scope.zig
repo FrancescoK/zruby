@@ -961,6 +961,10 @@ pub const Scope = struct {
         return try self.pushInsn(.{ .aget = .{ .recv = obj, .key = key } });
     }
 
+    pub fn pushAshl(self: *Scope, obj: *Insn, value: *Insn) !void {
+        _ = try self.pushInsn(.{ .ashl = .{ .recv = obj, .value = value } });
+    }
+
     pub fn pushHset(self: *Scope, obj: *Insn, key: *Insn, value: *Insn) !void {
         _ = try self.pushInsn(.{ .hset = .{ .recv = obj, .key = key, .value = value } });
     }

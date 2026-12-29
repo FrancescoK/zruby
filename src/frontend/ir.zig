@@ -122,6 +122,7 @@ pub const InstructionName = enum {
     alias,
     aset,
     aget,
+    ashl,
     hset,
     hget,
     cset,
@@ -308,6 +309,11 @@ pub const Instruction = union(InstructionName) {
     aget: struct {
         recv: *Insn,
         key: *Insn,
+    },
+    /// Direct `recv << value` on an Array, with no method dispatch. The result is `recv`.
+    ashl: struct {
+        recv: *Insn,
+        value: *Insn,
     },
     /// Direct `recv[key] = value` on a Hash — no method dispatch. `key` must be one
     /// whose `hash`/`eql?` runs no Ruby (see `heap_ssa.isSafeHashKey`).
@@ -1000,6 +1006,7 @@ pub const Instruction = union(InstructionName) {
             },
 
             .aset, .hset, .setiv, .setselfiv, .setclassiv => Effect.promote(.Heap),
+            .ashl => .{ .read = .{ .b = effect.bits.Heap }, .write = .{ .b = effect.bits.Heap | effect.bits.Raise | effect.bits.Allocator } },
             .getiv, .getselfiv => Effect.readOnly(.Heap),
             .getclassiv => Effect.readOnly(.Heap),
             .getboundtype, .getselfboundtype => Effect.readOnly(.Heap),

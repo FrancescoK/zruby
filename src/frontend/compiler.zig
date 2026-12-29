@@ -5631,6 +5631,8 @@ pub const Compiler = struct {
 
         if (std.mem.eql(u8, name, "coerce_to")) return cc.compilePrimitiveCoerceTo(scope, node);
 
+        if (std.mem.eql(u8, name, "static")) return cc.compilePrimitiveStatic(scope, node);
+
         if (std.mem.eql(u8, name, "yield_pair")) return cc.compilePrimitiveYieldPair(scope, node);
 
         if (std.mem.eql(u8, name, "pack_args")) return cc.compilePrimitivePackArgs(scope, node);
@@ -5788,6 +5790,22 @@ pub const Compiler = struct {
         const in = try cc.compileNode(scope, args[0]);
         if (t.helper) |helper| return cc.coerceVia(scope, in, t.atom, helper);
         return try scope.pushCheckType(in, .initOne(t.atom));
+    }
+
+    /// `Primitive.static(Array, x)`: `x`, which the caller knows is an Array, so calls
+    /// on it go to the builtin methods and ignore monkey patches. Nothing checks it at
+    /// run time. `coerce_to` does.
+    fn compilePrimitiveStatic(cc: *Compiler, scope: *Scope, node: *const c.pm_call_node_t) !*Insn {
+        const argnode = node.*.arguments orelse return cc.notImplemented(@ptrCast(node), "`Primitive.static` without arguments");
+        const args = argnode.*.arguments.nodes[0..argnode.*.arguments.size];
+        try cc.checkPrimitiveArity(@ptrCast(node), "static", args.len, 2);
+
+        if (c.PM_NODE_TYPE(args[0]) != c.PM_CONSTANT_READ_NODE) return cc.notImplemented(args[0], "`Primitive.static` with a class that is not a constant");
+        const read: *const c.pm_constant_read_node_t = @ptrCast(@alignCast(args[0]));
+        const class = cc.stringFromId(read.*.name);
+        const types = type_lattice.typeSetForClassName(class) orelse
+            return cc.reportNotImplemented(args[0], "unknown `Primitive.static` class {s}", .{class});
+        return try scope.pushGuardType(try cc.compileNode(scope, args[1]), types);
     }
 
     fn checkPrimitiveArity(cc: *Compiler, node: *const c.pm_node_t, name: []const u8, given: usize, want: u8) error{NotImplementedError}!void {
